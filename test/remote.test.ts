@@ -99,7 +99,7 @@ describe("remote server", () => {
     expect(r.whois.length).toBe(1);
   });
 
-  it("shares one whois between requests that arrive together, and never sends error details off the Mac", async () => {
+  it("shares one whois between requests that arrive together, and never sends error details off Klyro's machine", async () => {
     let release: (() => void) | undefined;
     const gate = new Promise<void>((resolve) => (release = resolve));
     const r = await remote(async () => {
@@ -119,7 +119,7 @@ describe("remote server", () => {
     expect(failed.body).not.toContain("/Users/");
   });
 
-  it("answers a decision without a passkey, and sends a passkey one to the Mac", async () => {
+  it("answers a decision without a passkey, and sends a passkey one to the localhost page", async () => {
     const r = await remote();
     const plain = await r.inbox.post(sampleDecision({ id: "cache" }));
     const ok = await r.call("/api/decisions/cache/answer", { body: { chosen: "disk", note: "ok", digest: plain.decision.digest } });
@@ -128,7 +128,7 @@ describe("remote server", () => {
     const risky = await r.inbox.post(sampleDecision({ id: "deploy", askFirst: "production" }));
     const refused = await r.call("/api/decisions/deploy/answer", { body: { chosen: "disk", digest: risky.decision.digest } });
     expect(refused.status).toBe(403);
-    expect(refused.body).toContain("on your Mac");
+    expect(refused.body).toContain("localhost page");
   });
 
   it("refuses another login, a tagged node, a failed whois, a wrong Host and another page", async () => {

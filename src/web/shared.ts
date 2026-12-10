@@ -188,7 +188,7 @@ export interface DecisionViewJson {
 export interface DecisionsResponse {
   readonly decisions: readonly DecisionViewJson[];
   readonly passkey: boolean;
-  /** Served over Tailscale: answers that need a passkey are given on the Mac. */
+  /** Served over Tailscale: answers that need a passkey are given on the localhost page. */
   readonly remote?: boolean;
 }
 

@@ -66,8 +66,8 @@ export interface SessionServiceDeps {
   readonly pluginDir?: string;
   /** The Node binary the plugin's hooks and `klyro` shim run with. */
   readonly node?: string;
-  /** Wraps the session's command so the machine does not idle-sleep while it works (caffeinate on macOS). */
-  readonly keepAwake?: (argv: readonly string[]) => string[];
+  /** Wraps the session's command so the machine does not idle-sleep while it works (caffeinate on macOS, systemd-inhibit on Linux). */
+  readonly keepAwake?: (argv: readonly string[]) => string[] | Promise<string[]>;
 }
 
 export interface StartOptions {
@@ -268,7 +268,7 @@ export class SessionService {
       "--",
       input.prompt,
     ];
-    const command = this.deps.keepAwake !== undefined ? this.deps.keepAwake(claude) : claude;
+    const command = this.deps.keepAwake !== undefined ? await this.deps.keepAwake(claude) : claude;
     const ref = input.ref;
     const record: SessionRecord = {
       name: input.name,

@@ -34,7 +34,7 @@ export interface RemoteServerDeps {
   /** Tests bind loopback and stand in for the tailnet check. */
   readonly isTailnet?: (ip: string) => boolean;
   readonly uiDir?: string;
-  /** Where failures are written on the Mac. */
+  /** Where failures are written on Klyro's machine. */
   readonly log?: (line: string) => void;
 }
 
@@ -49,7 +49,8 @@ export interface RunningRemoteServer {
  * The inbox and the session list for the owner's other devices, on this
  * machine's Tailscale address only. Each request must come from a tailnet
  * address whose `tailscale whois` login is the one recorded at setup, and name
- * this machine in its Host header. Answers that need a passkey stay on the Mac.
+ * this machine in its Host header. Answers that need a passkey are given on
+ * the localhost page of the machine Klyro runs on.
  */
 export async function startRemoteServer(deps: RemoteServerDeps): Promise<RunningRemoteServer> {
   if (deps.address === "0.0.0.0" || deps.address === "::" || deps.address === "") throw new Error("the remote listener needs one Tailscale address");
@@ -83,9 +84,9 @@ export async function startRemoteServer(deps: RemoteServerDeps): Promise<Running
 
   const server: Server = createServer((req, res) => {
     handle(req, res, deps, admit).catch((error: unknown) => {
-      // The details stay in the Mac's log; the other device hears only that it failed.
+      // The details stay in Klyro's log; the other device hears only that it failed.
       deps.log?.(`remote request ${req.method ?? "?"} ${req.url ?? "?"} failed: ${(error as Error).message}`);
-      if (!res.headersSent) send(res, 500, { error: "something went wrong on the Mac; its inbox log has the details" });
+      if (!res.headersSent) send(res, 500, { error: "something went wrong on Klyro's machine; its inbox log has the details" });
     });
   });
   await listen(server, deps.port, deps.address);
@@ -130,9 +131,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: RemoteSer
     if (match === null) return send(res, 404, { error: "not found" });
     const input = parse(answerBody, await readJson(req));
     const id = match[1] ?? "";
-    // The passkey is bound to the Mac's localhost page: such answers are given there.
+    // The passkey is bound to the localhost page: such answers are given there.
     if ((await deps.inbox.viewOf(await deps.inbox.store.get(id))).needsSignature) {
-      return send(res, 403, { error: "this answer needs your passkey; give it on your Mac" });
+      return send(res, 403, { error: "this answer needs your passkey; give it on the localhost page of the machine Klyro runs on" });
     }
     const result = await deps.inbox.answer(id, { chosen: input.chosen, note: input.note, digest: input.digest, by: "remote" });
     return send(res, 200, { ...result.view, told: result.told });

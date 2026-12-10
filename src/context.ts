@@ -24,7 +24,7 @@ import { TrackRegistry } from "./tracks/registry.js";
 import { TrackService } from "./tracks/service.js";
 import { runDoctor } from "./doctor.js";
 import { AwayMode } from "./away.js";
-import { detectPlatform } from "./platform/index.js";
+import { detectPlatform, type Platform } from "./platform/index.js";
 import { SettingsService } from "./settings.js";
 import { WebViews } from "./web/views.js";
 
@@ -130,14 +130,25 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
   });
 }
 
-/** The platform's keep-awake wrapper; none where the platform is not supported yet. */
-function withKeepAwake(deps: ContextDeps): { keepAwake?: (argv: readonly string[]) => string[] } {
+/**
+ * The platform's keep-awake wrapper. Where it may not work here, it is probed
+ * when the first session starts, not before: a runner that starts nothing
+ * never pays for it.
+ */
+function withKeepAwake(deps: ContextDeps): { keepAwake?: (argv: readonly string[]) => Promise<string[]> } {
+  let platform: Platform;
   try {
-    const platform = detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths });
-    return { keepAwake: (argv) => platform.keepAwake.wrap(argv) };
+    platform = detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths, env: deps.env });
   } catch {
     return {};
   }
+  let works: Promise<boolean> | undefined;
+  return {
+    keepAwake: async (argv) => {
+      works ??= platform.keepAwake.available?.().catch(() => false) ?? Promise.resolve(true);
+      return (await works) ? platform.keepAwake.wrap(argv) : [...argv];
+    },
+  };
 }
 
 /** The decision inbox, with its store, passkey, events and blind pick. */

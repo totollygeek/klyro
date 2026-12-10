@@ -100,10 +100,20 @@ describe("detectPlatform", () => {
     expect(platform.keepAwake.wrap(["claude", "-p"])).toEqual(["/usr/bin/caffeinate", "-i", "claude", "-p"]);
   });
 
-  it("says Linux is planned and other platforms are not supported", async () => {
+  it("returns Linux with systemd user units and systemd-inhibit, and refuses other platforms", async () => {
     const paths = await tempPaths();
     const run = fakeRunner(() => ({})).run;
-    expect(() => detectPlatform({ platform: "linux", run, paths })).toThrow(/phase 9/);
+    const linux = detectPlatform({ platform: "linux", run, paths, home: "/home/me", uid: 1000 });
+    expect(linux.name).toBe("linux");
+    expect(linux.scheduler.kind).toBe("systemd");
+    expect(linux.keepAwake.wrap(["claude"])).toEqual([
+      "systemd-inhibit",
+      "--what=idle:sleep",
+      "--who=klyro",
+      "--why=a Klyro session is working",
+      "--mode=block",
+      "claude",
+    ]);
     expect(() => detectPlatform({ platform: "win32", run, paths })).toThrow(UnsupportedPlatformError);
   });
 });

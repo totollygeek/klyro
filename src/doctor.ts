@@ -7,7 +7,7 @@ import { ensurePrivateDir } from "./fsutil.js";
 import { createGitHubClient, fetchViewer, type GitHubClientOptions } from "./github/client.js";
 import { resolveToken } from "./github/token.js";
 import type { Env, KlyroPaths } from "./paths.js";
-import { JOBS } from "./install.js";
+import { JOBS, LINGER_HINT } from "./install.js";
 import { detectPlatform } from "./platform/index.js";
 import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from "./snapshot.js";
 
@@ -25,7 +25,7 @@ export interface DoctorDeps {
   readonly run: Runner;
   readonly platform: NodeJS.Platform;
   readonly nodeVersion: string;
-  /** Home directory, where launchd agents live; tests pass a temporary one. */
+  /** Home directory, where launchd agents and systemd user units live; tests pass a temporary one. */
   readonly home?: string;
   /** Now, in epoch ms; tests pass a fixed time. */
   readonly now?: number;
@@ -48,7 +48,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
   const checks: Array<Promise<CheckResult>> = [
     guard("node", async () => checkNode(deps.nodeVersion)),
     guard("platform", async () => {
-      const platform = detectPlatform({ platform: deps.platform, run: deps.run, paths: deps.paths });
+      const platform = detectPlatform({ platform: deps.platform, run: deps.run, paths: deps.paths, env: deps.env });
       return { status: "ok", detail: `${platform.name}, jobs via ${platform.scheduler.kind}` };
     }),
     ...TOOLS.map(([tool, flag, why]) =>
@@ -81,15 +81,17 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
         platform: deps.platform,
         run: deps.run,
         paths: deps.paths,
+        env: deps.env,
         ...(deps.home !== undefined ? { home: deps.home } : {}),
       });
       const statuses = await Promise.all(JOBS.map((job) => scheduler.status(job.name)));
       const missing = statuses.filter((s) => !s.installed || !s.loaded).map((s) => s.name);
       const failing = statuses.filter((s) => s.lastExitCode !== undefined && s.lastExitCode !== 0);
-      if (missing.length > 0) return { status: "warn", detail: `${missing.join(", ")} not scheduled; run \`klyro install\`` };
-      if (failing.length > 0) {
-        return { status: "warn", detail: failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}` };
-      }
+      const warnings: string[] = [];
+      if (missing.length > 0) warnings.push(`${missing.join(", ")} not scheduled; run \`klyro install\``);
+      else if (failing.length > 0) warnings.push(failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}`);
+      if (scheduler.survivesLogout !== undefined && !(await scheduler.survivesLogout())) warnings.push(LINGER_HINT.replace(/^warning: /, ""));
+      if (warnings.length > 0) return { status: "warn", detail: warnings.join(" ") };
       return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
     guard("snapshots", () => checkSnapshots(deps)),

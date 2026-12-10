@@ -186,7 +186,7 @@ export function registerExtraCommands(program: Command, deps: ContextDeps, io: C
       const { config } = await loadConfig(deps.paths.configFile);
       const host = self.dnsName !== "" ? self.dnsName : self.ipv4;
       print(`Remote access is on for ${self.login}. Within 30 seconds the running inbox serves it; open http://${host}:${config.remote.port}/decisions on a device signed in to Tailscale as ${self.login}.`);
-      print("Only that login gets in, only over Tailscale. Answers that need your passkey are given on this Mac.");
+      print("Only that login gets in, only over Tailscale. Answers that need your passkey are given on this machine's localhost page.");
     });
   remote
     .command("off")

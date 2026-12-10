@@ -8,7 +8,7 @@ This document records what v1 is and why. It is the source of truth for scope. A
 
 - One person and their repos on GitHub. No other tracker.
 - Written in TypeScript only. No Python, anywhere.
-- Mac first. Built so that a Linux box can run it later with one platform adapter (see "Platform layer").
+- Runs on macOS or on a Linux box, through one platform adapter (see "Platform layer").
 - Cheap to leave running: shell-level waiting and checking, not model calls.
 
 ## Non-goals for v1
@@ -107,7 +107,7 @@ A session that needs the owner posts a decision instead of asking in chat:
 - its recommendation first, with the evidence that decides it;
 - for decisions marked important, a fresh agent that never saw the recommendation picks too, and both picks are shown.
 
-The session keeps working on other things and picks up the answer when it arrives. Answers that approve a risky action are signed with a passkey (WebAuthn). On a Mac the passkey prompt is Touch ID; on another machine the owner signs from a laptop or phone browser.
+The session keeps working on other things and picks up the answer when it arrives. Answers that approve a risky action are signed with a passkey (WebAuthn). On a Mac the passkey prompt is Touch ID. When Klyro runs on a Linux box, the owner opens the page through an SSH tunnel (see "Platform layer") and signs with their laptop's passkey.
 
 - A session posts with `klyro decision post`, waits with `klyro decision wait <id>`, and the track's manager also gets a `decision-answered` event. It acts only on an answer `klyro decision verify` accepts, then records `klyro decision acted`, which freezes the answer.
 - An `askFirst` decision (merge, production, delete-data, message-people, loosen-access, breaking-changes) needs a signed answer while the track's `require_signature` is on. The challenge is a random nonce followed by a hash of the decision's digest and the chosen answer, so the signature covers that exact question and option. Challenges are single-use and expire after two minutes. `verify` checks the signature again from the files, so an answer or question changed after signing no longer counts.
@@ -133,7 +133,7 @@ Each request must:
 - belong, by `tailscale whois`, to the recorded login on a node with no tags. A yes is kept for 30 seconds per address; a refusal is never kept;
 - name this machine (its MagicDNS name or Tailscale address) in its Host header. An API call also needs the `X-Klyro: 1` header, and a POST needs an Origin that matches.
 
-Over Tailscale the web app shows only Decisions (open ones) and Sessions. An answer that needs the passkey is refused there and given on the Mac, because the passkey is bound to the `localhost` page. Now, Shipped, Settings and passkey registration are not served. When Klyro runs on a headless box later, this is how the owner reaches it.
+Over Tailscale the web app shows only Decisions (open ones) and Sessions. An answer that needs the passkey is refused there and given on the `localhost` page, because the passkey is bound to it: on the Mac itself, or through an SSH tunnel to a Linux box. Now, Shipped, Settings and passkey registration are not served. When Klyro runs on a headless box, this is how the owner reaches it from a phone.
 
 ### Away and night mode
 
@@ -142,7 +142,7 @@ The owner is away when they said so (`klyro away on`, a flag file in the state d
 - The runner and the clerk run at all hours; away hours change nothing for them.
 - While the owner is away, the plugin's PreToolUse hook refuses `AskUserQuestion`. Sessions decide what the evidence decides and post the rest to the decision inbox. A session that starts while the owner is away is told so in its first context.
 - The UserPromptSubmit hook marks each prompt the owner types. A prompt the owner types ends a flag the owner set, and the session is told to report what was decided and what waits. Klyro records a digest of each message it types into a session (`sent/`), so its own messages never count as the owner.
-- Every session runs under the platform's keep-awake wrapper (`caffeinate -i` on macOS), so the machine does not idle-sleep while a session works.
+- Every session runs under the platform's keep-awake wrapper (`caffeinate -i` on macOS, `systemd-inhibit` on Linux), so the machine does not idle-sleep while a session works. Where the machine refuses the lock, sessions run without it.
 
 ### Self-improvement loop
 
@@ -170,15 +170,24 @@ The `daily` job writes `klyro-snapshot-<YYYY-MM-DD>.tar.gz` once a day, dated in
 
 Everything that differs between macOS and Linux sits behind `src/platform/`. The rest of the code never calls an OS-specific tool directly.
 
-| Concern | macOS | Linux (later) |
+| Concern | macOS | Linux |
 | --- | --- | --- |
 | Scheduled jobs | launchd agents | systemd user timers and services |
-| Keeping awake while working | `caffeinate -i` | `systemd-inhibit` |
+| Keeping awake while working | `caffeinate -i` | `systemd-inhibit --what=idle:sleep`, used only when a probe shows it works |
 | Paths | XDG layout on both: `~/.config/klyro`, `~/.local/state/klyro` | same |
-| Signing | WebAuthn passkeys on both | same |
+| Signing | WebAuthn passkeys on `http://localhost:<inbox.port>` | same, reached through an SSH tunnel |
 | Sessions | `claude` CLI under tmux on both | same |
 
 `klyro install` writes the units for the platform it runs on. `klyro doctor` checks them.
+
+### Linux
+
+- Jobs are systemd user units in `$XDG_CONFIG_HOME/systemd/user` as the user's systemd sees it (default `~/.config/systemd/user`), named `klyro-<job>`. A job with an interval is a oneshot service plus a timer: it first runs 10 seconds after the timer starts, then every interval. A run that takes over 2 hours has hung: it is stopped and counts as failed. The kept-running `inbox` job is a service restarted 10 seconds after it exits. Output is appended to `logs/<job>.out.log` and `.err.log`, as on macOS.
+- Unit files hold no secrets: a variable whose name looks like one is refused, and the token comes from `gh auth token` at run time. Arguments are quoted, with `$` and `%` kept literal.
+- `klyro install` reloads systemd, enables each unit and restarts it, so a changed unit takes effect at once. `klyro uninstall` disables and removes them.
+- User services stop when the owner's last login ends unless lingering is on. `klyro install` and `klyro doctor` warn when it is off; the owner runs `loginctl enable-linger $USER`.
+- The decision inbox listens on the box's loopback addresses only. To answer and sign from a laptop: `ssh -L <inbox.port>:localhost:<inbox.port> <box>`, then open `http://localhost:<inbox.port>/decisions` on the laptop. The local port must be the same as `inbox.port`, because the page accepts only that Host and the passkey is bound to that origin. Passkey registration works the same way. From a phone, remote access over Tailscale serves the answers that need no passkey.
+- Klyro assumes the box is the owner's: other accounts on a shared box can reach its loopback port, as on any machine (see the threat model: the machine is trusted). Answers that need a passkey still need the owner's signature.
 
 ## Data and state
 
