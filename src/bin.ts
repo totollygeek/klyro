@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { buildProgram } from "./cli.js";
-import { ConfigError } from "./config.js";
+import { safeText } from "./text.js";
 
 try {
   await buildProgram().parseAsync(process.argv);
 } catch (error) {
-  const message = error instanceof ConfigError ? error.message : (error as Error).stack ?? String(error);
-  process.stderr.write(`klyro: ${message}\n`);
+  // Messages are written for the owner; a stack trace only with KLYRO_DEBUG=1.
+  const message = error instanceof Error ? error.message : String(error);
+  const detail = process.env.KLYRO_DEBUG && error instanceof Error ? (error.stack ?? message) : message;
+  process.stderr.write(`klyro: ${safeText(detail)}\n`);
   process.exitCode = 1;
 }
