@@ -37,6 +37,14 @@ Open it as a draft from your branch to the default branch:
 
 A PR must close exactly one ticket, or the clerk will not merge it.
 
+If an installed skill covers opening or describing a PR, open it through that skill. Keep `Closes <owner/repo>#<n>` on its own line and the two sections above outside any region the skill manages, as the Klyro rules' "Installed skills and plugins" says.
+
+If a push fails with `Connection reset` on port 22 after a long pre-push hook, GitHub dropped the idle SSH connection. Push again over HTTPS with the GitHub CLI's credentials:
+
+```bash
+git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.com/.insteadOf=ssh://git@github.com/ -c credential.helper= -c 'credential.helper=!gh auth git-credential' push
+```
+
 ## 4. CI, then review
 
 - Read every check yourself: `gh pr checks <pr>`. Fix failures your change caused. Re-run one that also fails on the default branch, up to 3 times, and say so.

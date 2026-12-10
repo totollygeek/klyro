@@ -1,7 +1,10 @@
-import { open, readFile, rm } from "node:fs/promises";
+import { open, readFile, rm, stat } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { Clock } from "./clock.js";
 import { ensurePrivateDir } from "./fsutil.js";
+
+/** An empty lock file older than this was left by a holder that died before writing its pid. */
+export const EMPTY_LOCK_STALE_MS = 10_000;
 
 export class LockTimeoutError extends Error {
   constructor(file: string, holder: string) {
@@ -41,8 +44,13 @@ export async function withLock<T>(file: string, options: LockOptions, fn: () => 
       if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
       const text = (await readFile(file, "utf8").catch(() => "")).trim();
       const holder = Number(text);
-      // An empty file is a holder that has not written its pid yet: wait for it.
-      if (text !== "" && (!Number.isInteger(holder) || holder <= 0 || !isAlive(holder))) {
+      // An empty file is a holder that has not written its pid yet: wait for it,
+      // unless it has stayed empty long enough that its holder must have died.
+      const dead =
+        text === ""
+          ? await stat(file).then((s) => Date.now() - s.mtimeMs > EMPTY_LOCK_STALE_MS, () => false)
+          : !Number.isInteger(holder) || holder <= 0 || !isAlive(holder);
+      if (dead) {
         await rm(file, { force: true });
         continue;
       }

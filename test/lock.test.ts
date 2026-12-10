@@ -1,7 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { LockTimeoutError, withLock } from "../src/lock.js";
+import { EMPTY_LOCK_STALE_MS, LockTimeoutError, withLock } from "../src/lock.js";
 import { FakeClock, tempDir } from "./helpers.js";
 
 describe("withLock", () => {
@@ -19,6 +19,16 @@ describe("withLock", () => {
     const file = join(await tempDir(), "x.lock");
     await writeFile(file, "999999\n");
     expect(await withLock(file, { clock: new FakeClock(), isAlive: () => false }, async () => "ran")).toBe("ran");
+  });
+
+  it("takes over an empty lock left by a holder that died before writing its pid, but waits for a new one", async () => {
+    const file = join(await tempDir(), "x.lock");
+    await writeFile(file, "");
+    const clock = new FakeClock();
+    await expect(withLock(file, { clock, waitMs: 1_000, retryMs: 500 }, async () => {})).rejects.toThrow(/\(starting\)/);
+    const old = new Date(Date.now() - EMPTY_LOCK_STALE_MS - 1_000);
+    await utimes(file, old, old);
+    expect(await withLock(file, { clock }, async () => "ran")).toBe("ran");
   });
 
   it("waits for a live holder, then gives up", async () => {
