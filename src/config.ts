@@ -9,6 +9,18 @@ const clockTime = z
 
 const timeZone = z.string().refine(isValidTimeZone, "must be an IANA time zone such as Europe/Sofia");
 
+/** Claude Code's `--permission-mode` choices. */
+export const PERMISSION_MODES = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"] as const;
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+/** Model and effort for one role; unset leaves Claude Code's own default. */
+const roleSettings = z
+  .strictObject({
+    model: z.string().min(1).nullable().default(null),
+    effort: z.enum(EFFORT_LEVELS).nullable().default(null),
+  })
+  .prefault({});
+
 export const configSchema = z.strictObject({
   version: z.literal(1).default(1),
   /** IANA time zone for away hours and daily jobs. Defaults to the machine's. */
@@ -17,6 +29,16 @@ export const configSchema = z.strictObject({
   maxWorkingSessions: z.number().int().min(1).max(20).default(3),
   /** When set, sessions route questions to the inbox in this window. */
   awayHours: z.strictObject({ start: clockTime, end: clockTime }).nullable().default(null),
+  sessions: z
+    .strictObject({
+      /** The Claude Code CLI to run; a name on PATH or an absolute path. */
+      claude: z.string().min(1).default("claude"),
+      /** Passed as `--permission-mode`; unset leaves Claude Code's own default. */
+      permissionMode: z.enum(PERMISSION_MODES).nullable().default(null),
+      manager: roleSettings,
+      worker: roleSettings,
+    })
+    .prefault({}),
   github: z
     .strictObject({
       /** Pause between two GitHub searches, so bursts stay under the search limit. */

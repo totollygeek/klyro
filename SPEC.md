@@ -152,6 +152,8 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 
 - Config: `~/.config/klyro/config.json`, validated against a schema on every read.
 - State, events, logs and the local cache: `~/.local/state/klyro/`.
+- Sessions: `sessions.json` in the state directory lists the sessions Klyro started. They run on Klyro's own tmux server (`tmux -L klyro`). Each repo is cloned once under `repos/<owner>/<repo>`, apart from any checkout the owner works in. Each worker gets a worktree under `worktrees/<owner>/<repo>/<n>` on branch `klyro/<n>`. Stopping a worker removes its worktree, unless it has uncommitted changes, and keeps the branch.
+- Claude Code asks once per repo whether to trust a new folder. Klyro never answers that prompt: it shows the session as `needs-trust` and sends nothing until the owner has answered.
 - None of it lives in the repo. The repo holds code, playbooks, templates and the plugin.
 
 ## Threat model
