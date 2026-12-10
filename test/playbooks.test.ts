@@ -269,9 +269,12 @@ describe("guardBash", () => {
     ['gh api -X PUT "repos/o/r/pulls/1/merge"', "worker"],
     ['gh api "repos/o/r/issues/2/labels" -f labels[]=x', "worker"],
     ["git push origin 'main'", "worker"],
+    ["git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.com/.insteadOf=ssh://git@github.com/ -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin main", "worker"],
+    ["git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.com/.insteadOf=ssh://git@github.com/ -c credential.helper= -c 'credential.helper=!gh auth git-credential' push -f", "worker"],
   ];
   const allowed: Array<[string, string | undefined]> = [
     ["git push --force-with-lease origin klyro/2", "worker"],
+    ["git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.com/.insteadOf=ssh://git@github.com/ -c credential.helper= -c 'credential.helper=!gh auth git-credential' push", "worker"],
     ["git push -u origin klyro/2", "worker"],
     ["gh pr view 12 --json mergeStateStatus", "worker"],
     ["gh pr ready 12", "worker"],
@@ -360,6 +363,29 @@ describe("plugin files", () => {
       expect(text).toMatch(new RegExp(`^---\\nname: ${skill}\\ndescription: .+\\n`));
     }
     expect((await stat(join(root, "bin", "klyro"))).mode & 0o111).not.toBe(0);
+  });
+});
+
+describe("rules for installed skills and model cost", () => {
+  it("lets an installed skill cover a step while Klyro's contract wins", async () => {
+    const rules = await readFile(join(pluginDir(), "rules", "KLYRO-RULES.md"), "utf8");
+    for (const phrase of ["When one covers the step", "Klyro's contract wins on what Klyro reads or gates", "The skill wins on everything else", "do not follow that part of the skill"]) {
+      expect(rules).toContain(phrase);
+    }
+    for (const item of ["`Closes <owner/repo>#<n>`", "`BLOCKED:`", "`READY FOR MERGE:`", "the decision inbox"]) expect(rules).toContain(item);
+    const worker = await readFile(join(pluginDir(), "skills", "worker", "SKILL.md"), "utf8");
+    expect(worker).toContain("If an installed skill covers opening or describing a PR");
+    expect(worker).toContain("credential.helper=!gh auth git-credential");
+  });
+
+  it("makes every model token bring value, and tells reviewers what to flag", async () => {
+    const agents = await readFile(join(pluginDir(), "..", "AGENTS.md"), "utf8");
+    const section = agents.split("\n## Token cost\n")[1]?.split("\n## ")[0] ?? "";
+    expect(section).toContain("never a clock alone");
+    expect(section).toContain("An empty run spends no model tokens.");
+    const flags = section.split("A reviewer flags a change that:")[1] ?? "";
+    expect(flags).toContain("- calls a model on a timer, or polls through a model;");
+    expect(flags).toContain("without a threshold, a cost report or a stop rule;");
   });
 });
 

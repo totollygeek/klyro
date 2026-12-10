@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { NeedItem, NowView, TrackBoard } from "../../../src/web/shared";
+import type { NeedItem, NowView, TicketCard, TrackBoard } from "../../../src/web/shared";
 import { TICKET_STATUSES } from "../../../src/web/shared";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
@@ -7,6 +7,23 @@ import { SessionTable } from "./Sessions";
 
 /** Done tickets are many and old; the board shows the newest few. */
 const DONE_SHOWN = 5;
+/** Working and review show this many cards per track, the ones that most need a look first. */
+const ACTIVE_SHOWN = 5;
+const CAPPED: ReadonlySet<string> = new Set(["working", "review"]);
+
+/** A problem first, then blocked, then asks before merge; otherwise the board's own order. */
+function needsLook(card: TicketCard): number {
+  if (card.problem !== undefined) return 0;
+  if (card.blocked) return 1;
+  if (card.askBeforeMerge) return 2;
+  return 3;
+}
+
+function shownCards(status: string, cards: readonly TicketCard[]): readonly TicketCard[] {
+  if (status === "done") return cards.slice(-DONE_SHOWN).reverse();
+  if (!CAPPED.has(status)) return cards;
+  return [...cards].sort((a, b) => needsLook(a) - needsLook(b)).slice(0, ACTIVE_SHOWN);
+}
 
 export function Now() {
   const polled = usePoll(() => api<NowView>("/api/now"), 30_000);
@@ -109,7 +126,7 @@ function Board({ board }: { board: TrackBoard }) {
       <div className="columns">
         {TICKET_STATUSES.map((status) => {
           const cards = board.columns[status];
-          const shown = status === "done" ? cards.slice(-DONE_SHOWN).reverse() : cards;
+          const shown = shownCards(status, cards);
           return (
             <section key={status} className={`column column-${status}`} aria-label={`${status}, ${cards.length}`}>
               <h3>
@@ -127,7 +144,13 @@ function Board({ board }: { board: TrackBoard }) {
                   )}
                 </a>
               ))}
-              {status === "done" && cards.length > DONE_SHOWN && <p className="muted small">and {cards.length - DONE_SHOWN} more</p>}
+              {cards.length > shown.length && (
+                <p className="muted small">
+                  <a href={board.url} target="_blank" rel="noreferrer">
+                    and {cards.length - shown.length} more
+                  </a>
+                </p>
+              )}
             </section>
           );
         })}

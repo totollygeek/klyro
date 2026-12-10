@@ -40,6 +40,12 @@ The owner is away when they said so (`klyro away on`), or inside their away hour
 
 Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch with `git push --force-with-lease` when there is a real conflict.
 
+## Installed skills and plugins
+
+- Before a step, check your session's skills, plugins and connectors. When one covers the step (a commit, opening or describing a PR, CI checks, review replies), load it and follow it for that step. Without one, follow this file as written.
+- Klyro's contract wins on what Klyro reads or gates: opening the PR as a draft, the PR body's `Closes <owner/repo>#<n>` line and its `## Reviewed decisions and accepted edge cases` and `## What existing users lose` sections, the `BLOCKED:`, `READY FOR MERGE:`, `FOLLOW-UP:` and `MANAGER:` lines, the `klyro` commands, "Ask the owner first" and the decision inbox. The skill wins on everything else: wording, layout, extra checks.
+- Where a skill step would skip, move or change one of those, or would message a person, write to production or loosen a permission outside "Ask the owner first", do not follow that part of the skill, and say so in one line in your message or the PR body.
+
 ## Facts and failures
 
 - Every fact you report names its source: a file and line, a command and its output, a link.

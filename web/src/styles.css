@@ -108,11 +108,11 @@ textarea { width: 100%; min-height: 4rem; margin: 0.75rem 0 0.25rem; }
 .column { background: var(--bg); border-radius: 8px; padding: 0.4rem; min-height: 4rem; }
 .column h3 { margin: 0.1rem 0.2rem 0.4rem; display: flex; justify-content: space-between; }
 .count { font-weight: 400; }
-.ticket { display: block; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.5rem; margin-bottom: 0.35rem; color: var(--text); text-decoration: none; font-size: 0.88rem; }
+.ticket { display: block; min-width: 0; overflow-wrap: anywhere; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.5rem; margin-bottom: 0.35rem; color: var(--text); text-decoration: none; font-size: 0.88rem; }
 .ticket:hover { border-color: var(--accent); }
 .ticket-ref { color: var(--muted); font-family: var(--mono); font-size: 0.8rem; }
 .ticket-flags { display: flex; flex-wrap: wrap; gap: 0.25rem; margin-top: 0.3rem; }
-.flag { font-size: 0.72rem; padding: 0 0.4rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
+.flag { min-width: 0; overflow-wrap: anywhere; font-size: 0.72rem; padding: 0 0.4rem; border-radius: 999px; background: var(--accent-soft); color: var(--accent); }
 .flag.warn { background: var(--warn-soft); color: var(--warn); }
 .column-held h3 { color: var(--good); }
 

@@ -1,4 +1,4 @@
-import { chmod, mkdir } from "node:fs/promises";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createGitHubClient } from "../src/github/client.js";
@@ -103,6 +103,43 @@ describe("SearchCache", () => {
     });
     expect(called).toBe(false);
     expect(later.fresh).toBe(false);
+  });
+
+  it("never moves the last search time back when a job that started earlier finishes later", async () => {
+    const clock = new FakeClock();
+    const dir = await tempDir();
+    const slow = new SearchCache({ dir, clock, spacingMs: 2000 });
+    const fast = new SearchCache({ dir, clock, spacingMs: 2000 });
+    const startedAt = clock.now();
+    // The slow job's search ends first in wall time but at an earlier clock time than the fast one's.
+    await slow.search("a", async () => {
+      clock.advance(1000);
+      await fast.search("b", async () => {
+        clock.advance(5000);
+        return 2;
+      });
+      clock.time = startedAt + 1000;
+      return 1;
+    });
+    clock.time = startedAt + 6000;
+    clock.sleeps.length = 0;
+    await new SearchCache({ dir, clock, spacingMs: 2000 }).search("c", async () => 3);
+    expect(clock.sleeps).toEqual([2000]);
+  });
+
+  it("still serves the kept answer when the pause cannot be saved", async () => {
+    const clock = new FakeClock();
+    const dir = await tempDir();
+    const warnings: string[] = [];
+    const cache = new SearchCache({ dir, clock, spacingMs: 0, onWarn: (m) => warnings.push(m) });
+    await cache.search("q", async () => ["pr-1"]);
+    // A live holder keeps the times lock for good, so saving the pause times out.
+    await writeFile(join(dir, "github-times.lock"), `${process.pid}\n`);
+    const result = await cache.search("q", async () => {
+      throw rateLimitError({});
+    });
+    expect(result).toMatchObject({ value: ["pr-1"], fresh: false });
+    expect(warnings.some((w) => w.includes("still holds"))).toBe(true);
   });
 
   it("says GitHub is unavailable when rate limited with nothing kept", async () => {

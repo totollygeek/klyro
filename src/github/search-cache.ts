@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Clock } from "../clock.js";
+import { withLock } from "../lock.js";
 import { ensurePrivateDir, isNotFound, writeFileAtomic } from "../fsutil.js";
 
 export interface SearchResult<T> {
@@ -41,6 +42,7 @@ interface CacheEntry<T> {
 
 const PAUSE_FILE = "github-pause.json";
 const LAST_SEARCH_FILE = "github-last-search.json";
+const TIMES_LOCK = "github-times.lock";
 
 /**
  * Runs GitHub searches one at a time, a few seconds apart, and keeps the last
@@ -49,8 +51,10 @@ const LAST_SEARCH_FILE = "github-last-search.json";
  *
  * The pause and the end time of the last search are kept on disk, so Klyro's
  * separate scheduled jobs (clerk, runner) honour each other's pause and
- * spacing. Two jobs that start in the same instant can still overlap once;
- * the throttling in the GitHub client covers that edge.
+ * spacing. Both files only move forward: each write reads, takes the later
+ * time and saves under one lock, so a job never shortens another's pause.
+ * Two jobs that start in the same instant can still overlap once; the
+ * throttling in the GitHub client covers that edge.
  */
 export class SearchCache {
   private queue: Promise<unknown> = Promise.resolve();
@@ -79,15 +83,17 @@ export class SearchCache {
     } catch (error) {
       const until = rateLimitedUntil(error, clock.now(), this.options.defaultPauseMs ?? 60_000);
       if (until === undefined) throw error;
-      // Never shorten a longer pause another job already recorded.
-      const longest = Math.max(until, await this.readTime(PAUSE_FILE));
-      await this.writeTime(PAUSE_FILE, longest);
+      // A pause that cannot be saved still holds for this answer.
+      const longest = await this.extendTime(PAUSE_FILE, until).catch((saveError: unknown) => {
+        this.warn(saveError);
+        return until;
+      });
       // Await here: `finally` below awaits a write, and an un-awaited rejection
       // would be reported as unhandled in the meantime.
       return await this.fromCache<T>(key, longest);
     } finally {
       this.lastEnd = clock.now();
-      await this.writeTime(LAST_SEARCH_FILE, this.lastEnd).catch((error: unknown) => this.warn(error));
+      await this.extendTime(LAST_SEARCH_FILE, this.lastEnd).catch((error: unknown) => this.warn(error));
     }
 
     const entry: CacheEntry<T> = { key, fetchedAt: new Date(clock.now()).toISOString(), value };
@@ -107,9 +113,15 @@ export class SearchCache {
     return typeof data?.at === "number" ? data.at : Number.NEGATIVE_INFINITY;
   }
 
-  private async writeTime(file: string, at: number): Promise<void> {
+  /** Saves `at` unless the file already holds a later time, under a lock the other jobs share; returns the time kept. */
+  private async extendTime(file: string, at: number): Promise<number> {
     await ensurePrivateDir(this.options.dir);
-    await writeFileAtomic(join(this.options.dir, file), JSON.stringify({ at }));
+    const lock = { clock: this.options.clock, waitMs: 30_000, retryMs: 50 };
+    return withLock(join(this.options.dir, TIMES_LOCK), lock, async () => {
+      const kept = Math.max(at, await this.readTime(file));
+      await writeFileAtomic(join(this.options.dir, file), JSON.stringify({ at: kept }));
+      return kept;
+    });
   }
 
   private entryFile(key: string): string {

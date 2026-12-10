@@ -236,4 +236,32 @@ describe("Now", () => {
     expect(within(working).getByRole("link").textContent).toContain("Parser");
     expect(screen.getByText("No sessions are running.")).toBeTruthy();
   });
+
+  it("shows the first 5 review cards per track, the ones that need a look first", async () => {
+    at("/now");
+    const card = (n: number, extra: Partial<NowView["tracks"][number]["columns"]["review"][number]> = {}) => ({
+      ref: `o/r#${n}`,
+      title: `T${n}`,
+      url: `https://github.com/o/r/issues/${n}`,
+      askBeforeMerge: false,
+      blocked: false,
+      ...extra,
+    });
+    const review = [card(10), card(11), card(12), card(13), card(14, { askBeforeMerge: true }), card(15, { blocked: true }), card(16, { problem: "checks failed" })];
+    const empty = { new: [], ready: [], working: [], review: [], held: [], done: [] };
+    routes["GET /api/now"] = {
+      at: new Date().toISOString(),
+      needsYou: [],
+      tracks: [{ ref: "o/r#1", title: "Cache work", url: "https://github.com/o/r/issues/1", paused: false, fresh: true, columns: { ...empty, review } }],
+      sessions: [],
+      health: [],
+    } satisfies NowView;
+    render(<App />);
+    const column = await screen.findByRole("region", { name: "review, 7" });
+    const titles = within(column)
+      .getAllByRole("link")
+      .map((a) => a.textContent ?? "");
+    expect(titles.slice(0, 5).map((t) => /T\d+/.exec(t)?.[0])).toEqual(["T16", "T15", "T14", "T10", "T11"]);
+    expect(titles[5]).toBe("and 2 more");
+  });
 });
