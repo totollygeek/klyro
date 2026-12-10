@@ -1,0 +1,151 @@
+import { readFile } from "node:fs/promises";
+import { dirname } from "node:path";
+import { z } from "zod";
+import { ensurePrivateDir, isNotFound, writeFileAtomic } from "./fsutil.js";
+
+const clockTime = z
+  .string()
+  .regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be a 24-hour time such as 23:00");
+
+const timeZone = z.string().refine(isValidTimeZone, "must be an IANA time zone such as Europe/Sofia");
+
+export const configSchema = z.strictObject({
+  version: z.literal(1).default(1),
+  /** IANA time zone for away hours and daily jobs. Defaults to the machine's. */
+  timeZone: timeZone.default(() => systemTimeZone()),
+  /** Most worker sessions working at once, across all tracks. */
+  maxWorkingSessions: z.number().int().min(1).max(20).default(3),
+  /** When set, sessions route questions to the inbox in this window. */
+  awayHours: z.strictObject({ start: clockTime, end: clockTime }).nullable().default(null),
+  github: z
+    .strictObject({
+      /** Pause between two GitHub searches, so bursts stay under the search limit. */
+      searchSpacingMs: z.number().int().min(0).max(60_000).default(2_000),
+    })
+    .prefault({}),
+});
+
+export type KlyroConfig = z.infer<typeof configSchema>;
+
+/**
+ * The config file as written: only the settings the owner set. Defaults are
+ * never written into it, so a changed default, or the machine's own time
+ * zone, still applies to every setting left unset.
+ */
+export type RawConfig = Record<string, unknown>;
+
+export class ConfigError extends Error {
+  constructor(
+    readonly file: string,
+    detail: string,
+  ) {
+    super(`${file}: ${detail}`);
+    this.name = "ConfigError";
+  }
+}
+
+export interface LoadedConfig {
+  /** Settings in use, defaults filled in. */
+  readonly config: KlyroConfig;
+  /** What the file holds. */
+  readonly raw: RawConfig;
+  /** False when no config file exists yet and the defaults are in use. */
+  readonly exists: boolean;
+}
+
+export async function loadConfig(file: string): Promise<LoadedConfig> {
+  let text: string;
+  try {
+    text = await readFile(file, "utf8");
+  } catch (error) {
+    if (isNotFound(error)) return { config: parseConfig({}, file), raw: {}, exists: false };
+    throw error;
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch (error) {
+    throw new ConfigError(file, `not valid JSON (${(error as Error).message})`);
+  }
+  if (!isPlainObject(raw)) throw new ConfigError(file, "must hold a JSON object");
+  return { config: parseConfig(raw, file), raw, exists: true };
+}
+
+export function parseConfig(raw: unknown, file = "config"): KlyroConfig {
+  const result = configSchema.safeParse(raw);
+  if (!result.success) throw new ConfigError(file, `\n${z.prettifyError(result.error)}`);
+  return result.data;
+}
+
+/** Validates `raw` and writes it, without filling in defaults. */
+export async function saveConfig(file: string, raw: RawConfig): Promise<void> {
+  parseConfig(raw, file);
+  await ensurePrivateDir(dirname(file));
+  await writeFileAtomic(file, `${JSON.stringify(raw, null, 2)}\n`);
+}
+
+/**
+ * Returns a copy of `raw` with the setting at a dotted key path set, after
+ * checking that the result is valid. `value` is parsed as JSON when it parses,
+ * otherwise it is taken as text, so `set maxWorkingSessions 4` and
+ * `set timeZone Europe/Sofia` both work.
+ */
+export function setConfigValue(raw: RawConfig, keyPath: string, value: string): RawConfig {
+  const keys = keyPath.split(".");
+  if (keys.some((key) => key === "" || key === "__proto__" || key === "constructor" || key === "prototype")) {
+    throw new ConfigError("config", `"${keyPath}" is not a valid key`);
+  }
+  // A key is a setting when the full config, defaults included, has it.
+  getConfigValue(parseConfig({}), keyPath);
+
+  const copy = structuredClone(raw);
+  let node: RawConfig = copy;
+  for (const key of keys.slice(0, -1)) {
+    const next = node[key];
+    if (next === undefined || next === null) {
+      node[key] = {};
+    } else if (!isPlainObject(next)) {
+      throw new ConfigError("config", `"${keyPath}" is not a setting`);
+    }
+    node = node[key] as RawConfig;
+  }
+  node[keys.at(-1) as string] = parseValue(value);
+  parseConfig(copy);
+  return copy;
+}
+
+export function getConfigValue(config: KlyroConfig, keyPath: string): unknown {
+  let node: unknown = config;
+  for (const key of keyPath.split(".")) {
+    if (!isPlainObject(node) || !Object.hasOwn(node, key)) {
+      throw new ConfigError("config", `"${keyPath}" is not a setting`);
+    }
+    node = node[key];
+  }
+  return node;
+}
+
+function parseValue(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
+function isPlainObject(value: unknown): value is RawConfig {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isValidTimeZone(zone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: zone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function systemTimeZone(): string {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone;
+}

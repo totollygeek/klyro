@@ -1,0 +1,33 @@
+{
+  "name": "klyro",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Runs Claude Code sessions on your machine and takes GitHub issues from a brief to a merged pull request.",
+  "type": "module",
+  "bin": {
+    "klyro": "dist/bin.js"
+  },
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm test"
+  },
+  "dependencies": {
+    "commander": "^15.1.0",
+    "octokit": "^5.0.7",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
+  },
+  "files": [
+    "dist"
+  ]
+}
