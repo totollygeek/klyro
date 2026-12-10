@@ -39,16 +39,40 @@ describe("runDoctor", () => {
     expect(results.find((r) => r.name === "tmux")?.detail).toBe("tmux 1.0");
   });
 
-  it("fails an old Node, a missing tool, a broken config and Linux", async () => {
+  it("fails an old Node, a missing tool, a broken config and an unsupported platform", async () => {
     const d = await deps({
       nodeVersion: "v24.11.0",
-      platform: "linux",
+      platform: "win32",
       run: fakeRunner((program) => (program === "tmux" ? undefined : allToolsWork(program))).run,
     });
     await mkdir(dirname(d.paths.configFile), { recursive: true });
     await writeFile(d.paths.configFile, '{"maxWorkingSessions": "lots"}');
     const failed = (await runDoctor(d)).filter((r) => r.status === "fail").map((r) => r.name);
     expect(failed).toEqual(["node", "platform", "tmux", "config", "jobs"]);
+  });
+
+  it("passes on Linux with the systemd units enabled, and warns when lingering is off", async () => {
+    let linger = "yes";
+    const show = "LoadState=loaded\nActiveState=active\nSubState=waiting\nUnitFileState=enabled\nExecMainStatus=0\nExecMainExitTimestampMonotonic=5\n";
+    const run = fakeRunner((program, args) => {
+      if (program === "systemctl") return { code: 0, stdout: show };
+      if (program === "loginctl") return { code: 0, stdout: `${linger}\n` };
+      return allToolsWork(program);
+    }).run;
+    const d = await deps({ platform: "linux", run });
+    const home = dirname(d.paths.configDir);
+    const units = join(home, ".config", "systemd", "user");
+    await mkdir(units, { recursive: true });
+    for (const job of ["runner", "clerk", "inbox", "daily"]) await writeFile(join(units, `klyro-${job}.service`), "");
+    for (const job of ["runner", "clerk", "daily"]) await writeFile(join(units, `klyro-${job}.timer`), "");
+    const results = await runDoctor({ ...d, home });
+    expect(results.filter((r) => r.status !== "ok")).toEqual([]);
+    expect(results.find((r) => r.name === "platform")?.detail).toBe("linux, jobs via systemd");
+    linger = "no";
+    expect((await runDoctor({ ...d, home })).find((r) => r.name === "jobs")).toMatchObject({
+      status: "warn",
+      detail: expect.stringContaining("loginctl enable-linger"),
+    });
   });
 
   it("warns when the scheduled jobs are not installed", async () => {

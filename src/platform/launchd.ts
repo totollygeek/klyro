@@ -1,12 +1,11 @@
-import { readFile, rm } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { rm } from "node:fs/promises";
+import { join } from "node:path";
 import type { Runner } from "../exec.js";
-import { ensurePrivateDir, isNotFound, writeFileAtomic } from "../fsutil.js";
+import { ensurePrivateDir, writeFileAtomic } from "../fsutil.js";
+import { exists, validateJob } from "./common.js";
 import { assertJobName, type JobSpec, type JobStatus, type Scheduler } from "./types.js";
 
 export const LABEL_PREFIX = "dev.klyro.";
-
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL/i;
 
 export interface LaunchdOptions {
   readonly run: Runner;
@@ -25,19 +24,7 @@ export function labelFor(name: string): string {
 /** Renders a launchd property list for a job. */
 export function renderPlist(job: JobSpec, logsDir: string): string {
   const label = labelFor(job.name);
-  if (!isAbsolute(job.program[0])) {
-    // launchd runs jobs with a minimal PATH, so a bare name would not be found.
-    throw new Error(`Job "${job.name}": the program must be an absolute path, not "${job.program[0]}".`);
-  }
-  for (const name of Object.keys(job.env ?? {})) {
-    if (SECRET_NAME.test(name)) {
-      // Agent plists are world-readable; secrets come from `gh auth token` at run time.
-      throw new Error(`Job "${job.name}": "${name}" looks like a secret and must not go into a plist.`);
-    }
-  }
-  if (job.intervalSeconds !== undefined && (!Number.isInteger(job.intervalSeconds) || job.intervalSeconds < 1)) {
-    throw new Error(`Job "${job.name}": intervalSeconds must be a positive whole number.`);
-  }
+  validateJob(job, "plist");
   const lines = [
     `<?xml version="1.0" encoding="UTF-8"?>`,
     `<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">`,
@@ -121,16 +108,6 @@ export function parseLaunchctlPrint(name: string, installed: boolean, output: st
     running: state === "running",
     ...(exit !== undefined ? { lastExitCode: Number(exit) } : {}),
   };
-}
-
-async function exists(file: string): Promise<boolean> {
-  try {
-    await readFile(file);
-    return true;
-  } catch (error) {
-    if (isNotFound(error)) return false;
-    throw error;
-  }
 }
 
 function key(name: string, value: string): string {

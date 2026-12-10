@@ -43,6 +43,10 @@ export function jobSpecs(deps: Pick<InstallDeps, "env" | "node" | "bin">): JobSp
   }));
 }
 
+/** systemd stops a user's services at logout unless lingering is on. */
+export const LINGER_HINT =
+  "warning: these jobs stop when you log out. Run `loginctl enable-linger $USER` (it may ask for a password) so they keep running, and after a reboot.";
+
 export async function installJobs(deps: InstallDeps): Promise<string[]> {
   const scheduler = deps.scheduler();
   const lines: string[] = [];
@@ -53,6 +57,7 @@ export async function installJobs(deps: InstallDeps): Promise<string[]> {
     );
   }
   lines.push(`logs in ${deps.paths.logsDir}`);
+  if (scheduler.survivesLogout !== undefined && !(await scheduler.survivesLogout())) lines.push(LINGER_HINT);
   return lines;
 }
 

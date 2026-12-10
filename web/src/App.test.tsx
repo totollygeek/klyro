@@ -92,7 +92,7 @@ describe("app", () => {
 });
 
 describe("over Tailscale", () => {
-  it("offers only Decisions and Sessions, and sends a passkey answer to the Mac", async () => {
+  it("offers only Decisions and Sessions, and sends a passkey answer to the localhost page", async () => {
     expect(isRemote("localhost")).toBe(false);
     expect(isRemote("mac.tail1234.ts.net")).toBe(true);
     expect(viewFor("/settings", true)).toBe("/decisions");
@@ -107,7 +107,7 @@ describe("over Tailscale", () => {
     const nav = screen.getByRole("navigation", { name: "Views" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Decisions", "Sessions"]);
     const deploy = await screen.findByRole("article", { name: "Question deploy?" });
-    expect(within(deploy).getByText("This answer needs your passkey. Give it on your Mac.")).toBeTruthy();
+    expect(within(deploy).getByText("This answer needs your passkey. Give it on the localhost page of the machine Klyro runs on.")).toBeTruthy();
     expect(within(deploy).queryAllByRole("button")).toEqual([]);
     expect(within(screen.getByRole("article", { name: "Question plain?" })).getAllByRole("button").length).toBe(2);
     expect(screen.queryByText(/No passkey yet/)).toBeNull();

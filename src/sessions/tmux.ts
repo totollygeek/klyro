@@ -86,7 +86,7 @@ export class Tmux {
   async newSession(options: NewSessionOptions): Promise<void> {
     await this.scrubServer();
     // PATH comes from this call, not the server, so a server first started
-    // under launchd's short PATH still finds claude, gh and git.
+    // under a scheduled job's short PATH still finds claude, gh and git.
     const vars = { ...(this.env.PATH !== undefined ? { PATH: this.env.PATH } : {}), ...options.env };
     const env = Object.entries(vars).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
     // Several arguments after `--` are run directly, not through a shell.

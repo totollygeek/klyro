@@ -105,8 +105,8 @@ function DecisionCard({
   const p = d.posted;
   const [note, setNote] = useState(d.answer?.note ?? "");
   const open = d.status !== "withdrawn" && d.acted === undefined;
-  // The passkey is bound to the Mac's localhost page; signed answers are given there.
-  const macOnly = remote && view.needsSignature;
+  // The passkey is bound to the localhost page; signed answers are given there.
+  const localhostOnly = remote && view.needsSignature;
   const chosen = d.answer?.chosen;
   const blind = d.blindPick;
   const ordered = [...p.options].sort((a, b) => (a.id === p.recommended ? -1 : b.id === p.recommended ? 1 : 0));
@@ -169,7 +169,7 @@ function DecisionCard({
           </p>
           <p>{o.effect}</p>
           <p className="example">Example: {o.example}</p>
-          {open && !macOnly && (
+          {open && !localhostOnly && (
             <button type="button" className={o.id === p.recommended ? "" : "secondary"} disabled={busy} onClick={() => onAnswer(o.id, note)}>
               {view.needsSignature ? "Sign: " : "Choose: "}
               {o.label}
@@ -177,8 +177,8 @@ function DecisionCard({
           )}
         </div>
       ))}
-      {open && macOnly && <p className="notice">This answer needs your passkey. Give it on your Mac.</p>}
-      {open && !macOnly ? (
+      {open && localhostOnly && <p className="notice">This answer needs your passkey. Give it on the localhost page of the machine Klyro runs on.</p>}
+      {open && !localhostOnly ? (
         <textarea aria-label="Note for the session" placeholder="Note for the session (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       ) : (
         d.answer?.note && <p className="meta">Note: {d.answer.note}</p>

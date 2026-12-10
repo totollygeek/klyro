@@ -19,30 +19,30 @@ export interface JobStatus {
 }
 
 export interface Scheduler {
-  readonly kind: "launchd";
+  readonly kind: "launchd" | "systemd";
   install(job: JobSpec): Promise<void>;
   uninstall(name: string): Promise<void>;
   status(name: string): Promise<JobStatus>;
+  /** Whether jobs keep running after the owner logs out; absent where they always do. */
+  survivesLogout?(): Promise<boolean>;
 }
 
 export interface KeepAwake {
   /** Returns argv that runs `argv` while keeping the machine from idle sleep. */
   wrap(argv: readonly string[]): string[];
+  /** Whether the wrapper works here; absent where it always does. A session is never started under one that fails. */
+  available?(): Promise<boolean>;
 }
 
 export interface Platform {
-  readonly name: "macos";
+  readonly name: "macos" | "linux";
   readonly scheduler: Scheduler;
   readonly keepAwake: KeepAwake;
 }
 
 export class UnsupportedPlatformError extends Error {
   constructor(readonly platform: string) {
-    super(
-      platform === "linux"
-        ? "Linux is not supported yet. It is phase 9 of the build plan in SPEC.md."
-        : `Klyro does not run on ${platform}. It supports macOS now and Linux later.`,
-    );
+    super(`Klyro does not run on ${platform}. It runs on macOS and Linux.`);
     this.name = "UnsupportedPlatformError";
   }
 }

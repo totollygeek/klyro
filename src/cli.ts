@@ -115,7 +115,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   registerTrackCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerSessionCommands(program, deps, { out: deps.out, fail: deps.fail, interactive: deps.interactive });
   const install: InstallDeps = deps.install ?? {
-    scheduler: () => detectPlatform({ platform: process.platform, run: deps.run, paths }).scheduler,
+    scheduler: () => detectPlatform({ platform: process.platform, run: deps.run, paths, env: deps.env }).scheduler,
     env: deps.env,
     paths,
     node: process.execPath,
