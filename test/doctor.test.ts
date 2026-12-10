@@ -1,5 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatReport, runDoctor, type DoctorDeps } from "../src/doctor.js";
 import { createGitHubClient, fetchViewer } from "../src/github/client.js";
@@ -26,9 +26,13 @@ async function deps(overrides: Partial<DoctorDeps> = {}): Promise<DoctorDeps> {
 
 describe("runDoctor", () => {
   it("passes every check on a healthy setup", async () => {
-    const results = await runDoctor(await deps());
+    const d = await deps();
+    const home = dirname(d.paths.configDir);
+    await mkdir(join(home, "Library", "LaunchAgents"), { recursive: true });
+    for (const job of ["runner", "clerk"]) await writeFile(join(home, "Library", "LaunchAgents", `dev.klyro.${job}.plist`), "");
+    const results = await runDoctor({ ...d, home });
     expect(results.filter((r) => r.status !== "ok")).toEqual([]);
-    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "github"]);
+    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "github"]);
     expect(results.find((r) => r.name === "github")?.detail).toBe(
       "signed in as octo (token from GITHUB_TOKEN); 4900/5000 API points left",
     );
@@ -44,7 +48,13 @@ describe("runDoctor", () => {
     await mkdir(dirname(d.paths.configFile), { recursive: true });
     await writeFile(d.paths.configFile, '{"maxWorkingSessions": "lots"}');
     const failed = (await runDoctor(d)).filter((r) => r.status === "fail").map((r) => r.name);
-    expect(failed).toEqual(["node", "platform", "tmux", "config"]);
+    expect(failed).toEqual(["node", "platform", "tmux", "config", "jobs"]);
+  });
+
+  it("warns when the runner and clerk are not scheduled", async () => {
+    const d = await deps();
+    const results = await runDoctor({ ...d, home: dirname(d.paths.configDir) });
+    expect(results.find((r) => r.name === "jobs")).toMatchObject({ status: "warn", detail: "runner, clerk not scheduled; run `klyro install`" });
   });
 
   it("warns when the API points are nearly used up", async () => {

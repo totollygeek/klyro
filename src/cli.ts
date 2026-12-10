@@ -1,13 +1,17 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
+import { registerPipelineCommands } from "./commands/pipeline.js";
 import { registerSessionCommands } from "./commands/sessions.js";
 import { registerTrackCommands } from "./commands/tracks.js";
 import type { ContextDeps } from "./context.js";
 import { runProcess } from "./exec.js";
+import type { InstallDeps } from "./install.js";
 import { resolvePaths } from "./paths.js";
+import { detectPlatform } from "./platform/index.js";
 
 function packageVersion(): string {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -20,6 +24,8 @@ export interface ProgramDeps extends ContextDeps {
   readonly fail: () => void;
   /** Runs a program attached to this terminal and resolves with its exit code. */
   readonly interactive: (argv: readonly string[]) => Promise<number>;
+  /** What `klyro install` schedules with; tests pass a fake scheduler. */
+  readonly install?: InstallDeps;
 }
 
 function defaultDeps(): ProgramDeps {
@@ -103,6 +109,14 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
 
   registerTrackCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerSessionCommands(program, deps, { out: deps.out, fail: deps.fail, interactive: deps.interactive });
+  const install: InstallDeps = deps.install ?? {
+    scheduler: () => detectPlatform({ platform: process.platform, run: deps.run, paths }).scheduler,
+    env: deps.env,
+    paths,
+    node: process.execPath,
+    bin: fileURLToPath(new URL("./bin.js", import.meta.url)),
+  };
+  registerPipelineCommands(program, deps, { out: deps.out, fail: deps.fail, install });
 
   return program;
 }

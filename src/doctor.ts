@@ -7,6 +7,7 @@ import { ensurePrivateDir } from "./fsutil.js";
 import { createGitHubClient, fetchViewer, type GitHubClientOptions } from "./github/client.js";
 import { resolveToken } from "./github/token.js";
 import type { Env, KlyroPaths } from "./paths.js";
+import { JOBS } from "./install.js";
 import { detectPlatform } from "./platform/index.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -23,6 +24,8 @@ export interface DoctorDeps {
   readonly run: Runner;
   readonly platform: NodeJS.Platform;
   readonly nodeVersion: string;
+  /** Home directory, where launchd agents live; tests pass a temporary one. */
+  readonly home?: string;
   /** Lets tests reach a fake GitHub. */
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
 }
@@ -69,6 +72,22 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       await writeFile(probe, "ok");
       await rm(probe, { force: true });
       return { status: "ok", detail: `${deps.paths.stateDir} is writable` };
+    }),
+    guard("jobs", async () => {
+      const { scheduler } = detectPlatform({
+        platform: deps.platform,
+        run: deps.run,
+        paths: deps.paths,
+        ...(deps.home !== undefined ? { home: deps.home } : {}),
+      });
+      const statuses = await Promise.all(JOBS.map((job) => scheduler.status(job.name)));
+      const missing = statuses.filter((s) => !s.installed || !s.loaded).map((s) => s.name);
+      const failing = statuses.filter((s) => s.lastExitCode !== undefined && s.lastExitCode !== 0);
+      if (missing.length > 0) return { status: "warn", detail: `${missing.join(", ")} not scheduled; run \`klyro install\`` };
+      if (failing.length > 0) {
+        return { status: "warn", detail: failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}` };
+      }
+      return { status: "ok", detail: `${statuses.map((s) => s.name).join(" and ")} scheduled` };
     }),
     checkGitHub(deps),
   ];

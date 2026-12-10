@@ -1,0 +1,621 @@
+import { appendFile, readFile, rm } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { buildProgram } from "../src/cli.js";
+import { EventBus, type KlyroEvent } from "../src/events/bus.js";
+import { createGitHubClient } from "../src/github/client.js";
+import { closeIssue, fetchLinkedPulls, squashMerge } from "../src/github/pulls.js";
+import { SearchCache } from "../src/github/search-cache.js";
+import { jobSpecs } from "../src/install.js";
+import { BLOCKED_REPORT_MS, Clerk, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
+import { PipelineRunner } from "../src/pipeline/runner.js";
+import { ClerkStateStore } from "../src/pipeline/state.js";
+import type { JobSpec, Scheduler } from "../src/platform/types.js";
+import type { SessionView } from "../src/sessions/service.js";
+import { parseIssueRef, type IssueRef } from "../src/tickets/ref.js";
+import { TrackRegistry } from "../src/tracks/registry.js";
+import { TrackService } from "../src/tracks/service.js";
+import { FakeGitHub } from "./fake-github.js";
+import { FakeClock, tempDir, tempPaths } from "./helpers.js";
+
+const TRACK = "o/r#1";
+const HEAD = "a".repeat(40);
+const NEW_HEAD = "b".repeat(40);
+
+/** A track o/r#1 with tickets o/r#2..; the labels Klyro needs already exist. */
+async function world(tickets: Record<string, string[]> = {}, switches: Record<string, string> = {}) {
+  const gh = new FakeGitHub();
+  for (const name of ["new", "ready", "working", "review", "held", "done", "track", "ask-before-merge"]) {
+    gh.repoLabels.set("o/r", (gh.repoLabels.get("o/r") ?? new Set()).add(`klyro:${name}`));
+  }
+  gh.addIssue(TRACK, { labels: ["klyro:track"], subIssues: Object.keys(tickets) });
+  for (const [ref, labels] of Object.entries(tickets)) gh.addIssue(ref, { labels });
+  const dir = await tempDir();
+  const clock = new FakeClock();
+  const client = createGitHubClient({ token: "t", fetch: gh.fetch, throttle: false, onWarn: () => {} });
+  const registry = new TrackRegistry(join(dir, "tracks.json"));
+  await registry.add(parseIssueRef(TRACK), new Date(clock.now()));
+  for (const [name, value] of Object.entries(switches)) await registry.setSwitch(parseIssueRef(TRACK), name, value);
+  const tracks = new TrackService({
+    client,
+    registry,
+    cache: new SearchCache({ dir: join(dir, "cache"), clock, spacingMs: 0 }),
+    clock,
+  });
+  const events = new EventBus({ dir: join(dir, "events"), clock, waitForChange: async () => {} });
+  const sessions: SessionView[] = [];
+  const started: IssueRef[] = [];
+  let startError: Error | undefined;
+  const sessionHost = {
+    list: async () => sessions,
+    startWorker: async (ref: IssueRef) => {
+      if (startError) throw startError;
+      started.push(ref);
+      const view: SessionView = {
+        record: { name: `w-${ref.number}`, role: "worker", ref: `${ref.owner}/${ref.repo}#${ref.number}`, cwd: "/w", startedAt: new Date(clock.now()).toISOString() },
+        state: "running",
+      };
+      sessions.push(view);
+      return view;
+    },
+  };
+  const state = new ClerkStateStore(join(dir, "clerk.json"));
+  const clerk = (dryRun = false) =>
+    new Clerk({
+      tracks,
+      registry,
+      sessions: sessionHost,
+      events,
+      pulls: {
+        linked: (t) => fetchLinkedPulls(client, t),
+        merge: (p, sha) => squashMerge(client, p, sha),
+        closeIssue: (r) => closeIssue(client, r),
+        viewer: async () => "owner",
+      },
+      state,
+      stateDir: dir,
+      clock,
+      dryRun,
+    });
+  const runner = (max = 3) =>
+    new PipelineRunner({ tracks, registry, sessions: sessionHost, events, config: { maxWorkingSessions: max }, stateDir: dir, clock });
+  /** The track's events; pr-opened, which every PR gets once, is left out unless asked for. */
+  const log = async (withOpened = false): Promise<KlyroEvent[]> =>
+    (await events.read(parseIssueRef(TRACK))).filter((e) => withOpened || e.type !== "pr-opened");
+  return {
+    gh,
+    dir,
+    clock,
+    clerk,
+    runner,
+    log,
+    sessions,
+    started,
+    failStart: (e: Error) => {
+      startError = e;
+    },
+    labels: (ref: string) => gh.issue(ref).labels.filter((l) => l !== "klyro:track"),
+  };
+}
+
+describe("runner", () => {
+  it("claims the first startable ticket, starts its worker and writes an event", async () => {
+    const w = await world({ "o/r#2": ["klyro:new"], "o/r#3": ["klyro:ready"], "o/r#4": ["klyro:ready"] });
+    const outcome = await w.runner().run();
+    expect(outcome).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#3")], failed: [] });
+    expect(w.labels("o/r#3")).toEqual(["klyro:working"]);
+    expect(w.labels("o/r#4")).toEqual(["klyro:ready"]);
+    expect((await w.log()).map((e) => [e.type, e.ticket])).toEqual([["claimed", "o/r#3"]]);
+  });
+
+  it("skips a blocked ticket and one that already has a live worker", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"], "o/r#3": ["klyro:ready"], "o/r#4": ["klyro:ready"] });
+    w.gh.issue("o/r#2").blockedBy = ["o/r#9"];
+    w.gh.addIssue("o/r#9");
+    w.sessions.push({ record: { name: "x", role: "worker", ref: "o/r#3", cwd: "/", startedAt: new Date().toISOString() }, state: "running" });
+    const peek = await w.runner().peek();
+    expect(peek.candidates.map((c) => c.ticket.ref.number)).toEqual([4]);
+  });
+
+  it("claims nothing on a paused track or when every slot is taken", async () => {
+    const paused = await world({ "o/r#2": ["klyro:ready"] }, { paused: "true" });
+    expect(await paused.runner().run()).toEqual({ kind: "nothing", notes: ["o/r#1: paused"] });
+
+    const full = await world({ "o/r#2": ["klyro:ready"] });
+    full.sessions.push({ record: { name: "x", role: "worker", ref: "o/r#7", cwd: "/", startedAt: new Date().toISOString() }, state: "needs-trust" });
+    expect(await full.runner(1).run()).toEqual({ kind: "full", working: 1, limit: 1 });
+    expect(full.labels("o/r#2")).toEqual(["klyro:ready"]);
+  });
+
+  it("claims nothing from a cached copy while GitHub is rate limited", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    await w.runner().peek(); // caches a good copy
+    w.gh.rateLimitedUntilEpochSeconds = Math.floor(w.clock.now() / 1000) + 600;
+    const outcome = await w.runner().run();
+    expect(outcome.kind).toBe("nothing");
+    expect(w.started).toEqual([]);
+  });
+
+  it("gives the ticket back when its worker does not start", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    w.failStart(new Error("tmux: not found"));
+    const outcome = await w.runner().run();
+    expect(outcome).toMatchObject({ kind: "ran", claimed: [], failed: ["o/r#2: worker did not start: tmux: not found"] });
+    expect(w.labels("o/r#2")).toEqual(["klyro:ready"]);
+    expect((await w.log()).map((e) => e.type)).toEqual(["claim-failed"]);
+  });
+
+  it("keeps a started worker's claim when its event cannot be written", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    await appendFile(join(w.dir, "events"), "not a folder");
+    const outcome = await w.runner().run();
+    expect(outcome).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#2")] });
+    expect(w.labels("o/r#2")).toEqual(["klyro:working"]);
+  });
+
+  it("exits at once while another runner holds the lock", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    await appendFile(join(w.dir, "runner.lock"), `${process.pid}\n`);
+    expect(await w.runner().run()).toEqual({ kind: "busy" });
+    expect(w.labels("o/r#2")).toEqual(["klyro:ready"]);
+  });
+});
+
+describe("clerk", () => {
+  it("moves a working ticket with an open PR to review, and says so once", async () => {
+    const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], checks: "PENDING" });
+    await w.clerk().run();
+    await w.clerk().run();
+    expect(w.labels("o/r#2")).toEqual(["klyro:review"]);
+    expect((await w.log(true)).map((e) => e.type)).toEqual(["pr-opened"]);
+  });
+
+  it("leaves a draft PR's ticket working", async () => {
+    const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], isDraft: true });
+    await w.clerk().run();
+    expect(w.labels("o/r#2")).toEqual(["klyro:working"]);
+  });
+
+  it("merges a green, approved PR only after it settles on one head, then closes the ticket as done", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+
+    // A push during the settle window starts it over.
+    w.clock.advance(SETTLE_MS);
+    pull.headRefOid = NEW_HEAD;
+    pull.reviews = [{ state: "APPROVED", oid: NEW_HEAD }];
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: NEW_HEAD }]);
+    expect(w.gh.issue("o/r#2").state).toBe("CLOSED");
+    expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
+    expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
+  });
+
+  it("does not count an approval on an older commit, by a reader without write access, or by the author", async () => {
+    for (const review of [
+      { state: "APPROVED", oid: "c".repeat(40) },
+      { state: "APPROVED", oid: HEAD, writer: false },
+      { state: "APPROVED", oid: HEAD, by: "owner" },
+    ]) {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+      w.gh.addPull("o/r#10", { closes: ["o/r#2"], reviewDecision: null, reviews: [review] });
+      for (let i = 0; i < 3; i += 1) {
+        await w.clerk().run();
+        w.clock.advance(SETTLE_MS);
+      }
+      expect(w.gh.merges).toEqual([]);
+    }
+  });
+
+  it("does not merge with failing checks or conflicts, and reports each once per head", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    const pull = w.gh.addPull("o/r#10", {
+      closes: ["o/r#2"],
+      checks: "FAILURE",
+      mergeable: "CONFLICTING",
+      mergeStateStatus: "DIRTY",
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+    }
+    expect(w.gh.merges).toEqual([]);
+    expect((await w.log()).map((e) => e.type)).toEqual(["conflicts", "ci-failed"]);
+    pull.headRefOid = NEW_HEAD;
+    await w.clerk().run();
+    expect((await w.log()).map((e) => e.type)).toEqual(["conflicts", "ci-failed", "conflicts", "ci-failed"]);
+  });
+
+  it("ignores a PR someone else opened, even a newer one, and merges the owner's", async () => {
+    const w = await world({ "o/r#2": ["klyro:working"], "o/r#3": ["klyro:working"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    w.gh.addPull("o/r#11", { closes: ["o/r#2"], author: "mallory" });
+    w.gh.addPull("o/r#12", { closes: ["o/r#3"], author: "mallory", state: "MERGED" });
+    for (let i = 0; i < 3; i += 1) {
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+    }
+    expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: HEAD }]);
+    expect(w.labels("o/r#3")).toEqual(["klyro:working"]);
+    expect(w.gh.issue("o/r#3").state).toBe("OPEN");
+  });
+
+  it("never merges a PR into another branch, or one that closes several tickets", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"], "o/r#3": ["klyro:review"], "o/r#4": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#11", { closes: ["o/r#2"], baseRefName: "release" });
+    w.gh.addPull("o/r#12", { closes: ["o/r#3", "o/r#4"] });
+    for (let i = 0; i < 3; i += 1) {
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+    }
+    expect(w.gh.merges).toEqual([]);
+    expect((await w.log()).map((e) => [e.type, e.pr])).toEqual([
+      ["merge-blocked", "o/r#11"],
+      ["merge-blocked", "o/r#12"],
+    ]);
+  });
+
+  it("leaves a ticket reopened for more work alone, though its old PR merged", async () => {
+    const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], state: "MERGED" });
+    w.sessions.push({ record: { name: "x", role: "worker", ref: "o/r#2", cwd: "/", startedAt: new Date().toISOString() }, state: "running" });
+    await w.clerk().run();
+    expect(w.gh.issue("o/r#2").state).toBe("OPEN");
+    expect(w.labels("o/r#2")).toEqual(["klyro:working"]);
+    expect(await w.log()).toEqual([]);
+  });
+
+  it("writes events again on the next run when they could not be written", async () => {
+    const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], checks: "PENDING" });
+    const blocker = join(w.dir, "events");
+    await appendFile(blocker, "not a folder");
+    const report = await w.clerk().run();
+    expect(report.notes.some((n) => n.includes("events could not be written"))).toBe(true);
+    expect(w.labels("o/r#2")).toEqual(["klyro:review"]);
+    await rm(blocker);
+    await w.clerk().run();
+    expect((await w.log(true)).map((e) => e.type)).toEqual(["pr-opened"]);
+  });
+
+  it("holds for the owner when autoMerge is off, and merges once approved at the current head", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { readyFloor: "0" });
+    const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.labels("o/r#2")).toEqual(["klyro:held"]);
+    expect((await w.log()).map((e) => e.type)).toEqual(["merge-needs-approval"]);
+
+    await w.clerk().approveMerge(parseIssueRef("o/r#2"));
+    // A push after the approval needs a new one.
+    pull.headRefOid = NEW_HEAD;
+    pull.reviews = [{ state: "APPROVED", oid: NEW_HEAD }];
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+    expect((await w.log()).map((e) => e.type)).toEqual(["merge-needs-approval", "merge-needs-approval"]);
+
+    await w.clerk().approveMerge(parseIssueRef("o/r#2"));
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: NEW_HEAD }]);
+    expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
+  });
+
+  it("asks first for a ticket labelled klyro:ask-before-merge even with autoMerge on", async () => {
+    const w = await world({ "o/r#2": ["klyro:review", "klyro:ask-before-merge"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+    expect(w.labels("o/r#2").sort()).toEqual(["klyro:ask-before-merge", "klyro:held"]);
+  });
+
+  it("leaves a ticket the manager held alone", async () => {
+    const w = await world({ "o/r#2": ["klyro:held"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+    expect(await w.log()).toEqual([]);
+  });
+
+  it("finishes a ticket GitHub closed when its PR merged elsewhere", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { readyFloor: "0" });
+    w.gh.issue("o/r#2").state = "CLOSED";
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], state: "MERGED" });
+    await w.clerk().run();
+    expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
+    expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
+    await w.clerk().run();
+    expect((await w.log()).length).toBe(1);
+  });
+
+  it("reports a closed PR and a working ticket that lost its worker, once each", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"], "o/r#3": ["klyro:working"] }, { readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], state: "CLOSED" });
+    await w.clerk().run();
+    expect((await w.log()).map((e) => [e.type, e.ticket])).toEqual([["pr-closed", "o/r#2"]]);
+    w.clock.advance(WORKER_GRACE_MS);
+    await w.clerk().run();
+    await w.clerk().run();
+    expect((await w.log()).map((e) => [e.type, e.ticket])).toEqual([
+      ["pr-closed", "o/r#2"],
+      ["worker-gone", "o/r#3"],
+    ]);
+  });
+
+  it("reports an approved, green PR GitHub keeps blocking after a while", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], mergeStateStatus: "BLOCKED" });
+    await w.clerk().run();
+    w.clock.advance(BLOCKED_REPORT_MS);
+    await w.clerk().run();
+    await w.clerk().run();
+    expect((await w.log()).map((e) => e.type)).toEqual(["merge-blocked"]);
+  });
+
+  it("tells the manager about a merge on a later run when the event could not be written at once", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run(); // starts the settle window and writes pr-opened
+    await rm(join(w.dir, "events"), { recursive: true });
+    await appendFile(join(w.dir, "events"), "not a folder");
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
+    await rm(join(w.dir, "events"));
+    await w.clerk().run();
+    expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
+  });
+
+  it("does not finish a ticket whose PR was merged by hand into another branch", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], state: "MERGED", baseRefName: "release" });
+    await w.clerk().run();
+    expect(w.gh.issue("o/r#2").state).toBe("OPEN");
+    expect(w.labels("o/r#2")).toEqual(["klyro:review"]);
+  });
+
+  it("treats a later hold as the owner's once the clerk's hold has ended", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { readyFloor: "0" });
+    const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.labels("o/r#2")).toEqual(["klyro:held"]);
+    // The owner sends it back for more work, then later holds it themselves with autoMerge on.
+    w.gh.issue("o/r#2").labels = ["klyro:working"];
+    pull.isDraft = true;
+    await w.clerk().run();
+    w.gh.issue("o/r#2").labels = ["klyro:held"];
+    pull.isDraft = false;
+    await new TrackRegistry(join(w.dir, "tracks.json")).setSwitch(parseIssueRef(TRACK), "autoMerge", "true");
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+  });
+
+  it("reports an approved PR GitHub blocks while a check stays pending", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], checks: "EXPECTED", mergeStateStatus: "BLOCKED" });
+    await w.clerk().run();
+    w.clock.advance(BLOCKED_REPORT_MS);
+    await w.clerk().run();
+    expect((await w.log()).map((e) => e.type)).toEqual(["merge-blocked"]);
+  });
+
+  it("reports an approved PR no check ever reported on", async () => {
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"], checks: null });
+    await w.clerk().run();
+    w.clock.advance(BLOCKED_REPORT_MS);
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+    expect((await w.log()).map((e) => e.detail)).toEqual(["o/r#10 is approved but no check has reported on it; Klyro merges only a PR whose checks passed"]);
+  });
+
+  it("wakes the manager once when startable tickets drop below the floor", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"], "o/r#3": ["klyro:new"] });
+    await w.clerk().run();
+    await w.clerk().run();
+    expect((await w.log()).map((e) => e.type)).toEqual(["ready-low"]);
+  });
+
+  it("changes nothing on a dry run", async () => {
+    const w = await world({ "o/r#2": ["klyro:working"] }, { autoMerge: "true" });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    const report = await w.clerk(true).run();
+    expect(report.actions).toEqual(["would move o/r#2 to review (o/r#10 is open)"]);
+    expect(w.labels("o/r#2")).toEqual(["klyro:working"]);
+    expect(await w.log()).toEqual([]);
+    await expect(readFile(join(w.dir, "clerk.json"))).rejects.toThrow();
+  });
+});
+
+describe("ClerkStateStore", () => {
+  it("drops timers and keys a month old", async () => {
+    const dir = await tempDir();
+    const store = new ClerkStateStore(join(dir, "clerk.json"));
+    const now = Date.UTC(2026, 11, 10);
+    const old = now - 31 * 24 * 60 * 60_000;
+    const state = await store.read();
+    state.sent = { a: old, b: now };
+    state.readySince = { x: { head: "h", since: old }, y: { head: "h", since: now } };
+    state.blockedSince = { x: { head: "h", since: old } };
+    await store.write(state, now);
+    const back = await store.read();
+    expect(Object.keys(back.sent)).toEqual(["b"]);
+    expect(Object.keys(back.readySince)).toEqual(["y"]);
+    expect(back.blockedSince).toEqual({});
+  });
+});
+
+describe("EventBus", () => {
+  const track = parseIssueRef(TRACK);
+
+  it("numbers events per track and reads those after an id", async () => {
+    const bus = new EventBus({ dir: await tempDir(), clock: new FakeClock() });
+    await bus.append(track, [{ type: "merged", detail: "a" }, { type: "ready-low", detail: "b" }]);
+    await bus.append(track, [{ type: "claimed", detail: "c" }]);
+    expect((await bus.read(track)).map((e) => e.id)).toEqual([1, 2, 3]);
+    expect((await bus.read(track, 2)).map((e) => e.detail)).toEqual(["c"]);
+  });
+
+  it("waits until an event arrives, and returns nothing on timeout", async () => {
+    const clock = new FakeClock();
+    const dir = await tempDir();
+    let woken = 0;
+    const bus: EventBus = new EventBus({
+      dir,
+      clock,
+      waitForChange: async (_dir, ms) => {
+        woken += 1;
+        if (woken === 2) await bus.append(track, [{ type: "merged", detail: "x" }]);
+        else clock.advance(ms);
+      },
+    });
+    expect((await bus.wait(track, 0, 120_000)).map((e) => e.detail)).toEqual(["x"]);
+    expect(await bus.wait(track, 1, 60_000)).toEqual([]);
+  });
+
+  it("keeps the cursor a reader acknowledged", async () => {
+    const bus = new EventBus({ dir: await tempDir(), clock: new FakeClock() });
+    expect(await bus.cursor(track)).toBe(0);
+    await bus.setCursor(track, 7);
+    expect(await bus.cursor(track)).toBe(7);
+  });
+
+  it("skips a torn line and keeps numbering after trimming", async () => {
+    const dir = await tempDir();
+    const bus = new EventBus({ dir, clock: new FakeClock() });
+    await bus.append(track, [{ type: "merged", detail: "a" }]);
+    await appendFile(join(dir, "o__r__1.jsonl"), '{"id":2,"at":');
+    expect((await bus.read(track)).length).toBe(1);
+    const many = Array.from({ length: 2100 }, (_, i) => ({ type: "claimed" as const, detail: String(i) }));
+    const added = await bus.append(track, many);
+    const kept = await bus.read(track);
+    expect(kept.length).toBe(1000);
+    expect(kept.at(-1)?.id).toBe(added.at(-1)?.id);
+    expect(kept.at(-1)?.id).toBe(2101);
+  });
+});
+
+describe("linked pull requests", () => {
+  it("reads checks, reviews and merge state, and counts an approval only on the head", async () => {
+    const gh = new FakeGitHub();
+    gh.addIssue("o/r#2");
+    gh.addPull("o/r#10", { closes: ["o/r#2"], reviews: [{ state: "APPROVED", oid: "old" }], checks: null, mergeStateStatus: "SOMETHING_NEW" });
+    gh.addPull("o/r#11", { closes: ["o/r#2"], state: "CLOSED" });
+    const client = createGitHubClient({ token: "t", fetch: gh.fetch, throttle: false });
+    const pulls = await fetchLinkedPulls(client, parseIssueRef("o/r#2"));
+    expect(pulls.map((p) => [p.ref.number, p.state])).toEqual([[10, "open"], [11, "closed"]]);
+    expect(pulls[0]).toMatchObject({ checks: "none", approvedAtHead: false, mergeState: "unknown", author: "owner", defaultBranch: "main" });
+  });
+});
+
+describe("install", () => {
+  it("schedules the runner and the clerk with the shell's PATH and never a token", async () => {
+    const specs = jobSpecs({
+      env: { PATH: "/opt/homebrew/bin:/usr/bin", GITHUB_TOKEN: "secret", KLYRO_STATE_DIR: "/s" },
+      node: "/usr/local/bin/node",
+      bin: "/k/dist/bin.js",
+    });
+    expect(specs).toEqual([
+      { name: "runner", program: ["/usr/local/bin/node", "/k/dist/bin.js", "runner"], intervalSeconds: 900, env: { PATH: "/opt/homebrew/bin:/usr/bin", KLYRO_STATE_DIR: "/s" } },
+      { name: "clerk", program: ["/usr/local/bin/node", "/k/dist/bin.js", "clerk"], intervalSeconds: 600, env: { PATH: "/opt/homebrew/bin:/usr/bin", KLYRO_STATE_DIR: "/s" } },
+    ]);
+  });
+
+  it("installs and removes both jobs from the CLI", async () => {
+    const paths = await tempPaths();
+    const installed: JobSpec[] = [];
+    const removed: string[] = [];
+    const scheduler: Scheduler = {
+      kind: "launchd",
+      install: async (job) => {
+        installed.push(job);
+      },
+      uninstall: async (name) => {
+        removed.push(name);
+      },
+      status: async (name) => ({ name, installed: false, loaded: false, running: false }),
+    };
+    let output = "";
+    const deps = {
+      env: {},
+      paths,
+      run: async () => ({ code: 127, stdout: "", stderr: "" }),
+      out: (t: string) => {
+        output += t;
+      },
+      fail: () => {},
+      interactive: async () => 0,
+      install: { scheduler: () => scheduler, env: { PATH: "/usr/bin" }, paths, node: "/n", bin: "/b" },
+    };
+    await buildProgram(deps).parseAsync(["node", "klyro", "install"]);
+    await buildProgram(deps).parseAsync(["node", "klyro", "uninstall"]);
+    expect(installed.map((j) => j.name)).toEqual(["runner", "clerk"]);
+    expect(removed).toEqual(["runner", "clerk"]);
+    expect(output).toContain("installed runner: every 15 minutes (launchd)");
+  });
+});
+
+describe("events CLI", () => {
+  it("waits from the acknowledged cursor and prints how to acknowledge", async () => {
+    const paths = await tempPaths();
+    const clock = new FakeClock();
+    const bus = new EventBus({ dir: join(paths.stateDir, "events"), clock });
+    await bus.append(parseIssueRef(TRACK), [{ type: "merged", ticket: "o/r#2", pr: "o/r#10", detail: "done" }, { type: "ready-low", detail: "brief more" }]);
+    await bus.setCursor(parseIssueRef(TRACK), 1);
+    let output = "";
+    const deps = {
+      env: {},
+      paths,
+      clock,
+      run: async () => ({ code: 127, stdout: "", stderr: "" }),
+      out: (t: string) => {
+        output += t;
+      },
+      fail: () => {},
+      interactive: async () => 0,
+    };
+    await buildProgram(deps).parseAsync(["node", "klyro", "events", "wait", TRACK]);
+    expect(output).toContain("2 2026-12-10T12:00:00.000Z READY-LOW brief more");
+    expect(output).not.toContain("MERGED");
+    expect(output).toContain("ACK with: klyro events ack o/r#1 2");
+  });
+
+  it("says how many events were dropped before a slow reader got to them", async () => {
+    const paths = await tempPaths();
+    const clock = new FakeClock();
+    const bus = new EventBus({ dir: join(paths.stateDir, "events"), clock });
+    await bus.append(parseIssueRef(TRACK), Array.from({ length: 2001 }, (_, i) => ({ type: "claimed" as const, detail: String(i) })));
+    let output = "";
+    const deps = {
+      env: {},
+      paths,
+      clock,
+      run: async () => ({ code: 127, stdout: "", stderr: "" }),
+      out: (t: string) => {
+        output += t;
+      },
+      fail: () => {},
+      interactive: async () => 0,
+    };
+    await buildProgram(deps).parseAsync(["node", "klyro", "events", "wait", TRACK]);
+    expect(output.split("\n")[0]).toBe("TRIMMED 1001 older events were dropped from the log before they were read");
+  });
+});

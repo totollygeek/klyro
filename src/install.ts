@@ -1,0 +1,62 @@
+import type { Env, KlyroPaths } from "./paths.js";
+import type { JobSpec, Scheduler } from "./platform/types.js";
+
+export interface InstallDeps {
+  readonly scheduler: () => Scheduler;
+  readonly env: Env;
+  readonly paths: KlyroPaths;
+  /** The Node binary running Klyro now; jobs use the same one. */
+  readonly node: string;
+  /** Absolute path of Klyro's compiled entry point, dist/bin.js. */
+  readonly bin: string;
+}
+
+/** Scheduled jobs, with how often they run (SPEC "Components"). */
+export const JOBS = [
+  { name: "runner", args: ["runner"], intervalSeconds: 15 * 60 },
+  { name: "clerk", args: ["clerk"], intervalSeconds: 10 * 60 },
+] as const;
+
+/** Variables a job needs from the shell that installs it; nothing secret. */
+const PASSED_ON = ["PATH", "KLYRO_CONFIG_DIR", "KLYRO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "LANG"] as const;
+
+/**
+ * The job specs `klyro install` writes. Scheduled jobs start with a bare
+ * PATH, so the installing shell's PATH goes with them: that is where gh,
+ * git, tmux and claude were found. The GitHub token never does: each run
+ * asks `gh auth token`.
+ */
+export function jobSpecs(deps: Pick<InstallDeps, "env" | "node" | "bin">): JobSpec[] {
+  const env: Record<string, string> = {};
+  for (const name of PASSED_ON) {
+    const value = deps.env[name];
+    if (value !== undefined && value !== "") env[name] = value;
+  }
+  return JOBS.map((job) => ({
+    name: job.name,
+    program: [deps.node, deps.bin, ...job.args],
+    intervalSeconds: job.intervalSeconds,
+    env,
+  }));
+}
+
+export async function installJobs(deps: InstallDeps): Promise<string[]> {
+  const scheduler = deps.scheduler();
+  const lines: string[] = [];
+  for (const job of jobSpecs(deps)) {
+    await scheduler.install(job);
+    lines.push(`installed ${job.name}: every ${(job.intervalSeconds ?? 0) / 60} minutes (${scheduler.kind})`);
+  }
+  lines.push(`logs in ${deps.paths.logsDir}`);
+  return lines;
+}
+
+export async function uninstallJobs(deps: InstallDeps): Promise<string[]> {
+  const scheduler = deps.scheduler();
+  const lines: string[] = [];
+  for (const job of JOBS) {
+    await scheduler.uninstall(job.name);
+    lines.push(`removed ${job.name}`);
+  }
+  return lines;
+}

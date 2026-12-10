@@ -2,7 +2,12 @@ import { join } from "node:path";
 import { type Clock, systemClock } from "./clock.js";
 import { loadConfig } from "./config.js";
 import type { Runner } from "./exec.js";
-import { createGitHubClient, type GitHubClientOptions } from "./github/client.js";
+import { EventBus } from "./events/bus.js";
+import { createGitHubClient, fetchViewer, type GitHubClient, type GitHubClientOptions } from "./github/client.js";
+import { closeIssue, fetchLinkedPulls, squashMerge } from "./github/pulls.js";
+import { Clerk } from "./pipeline/clerk.js";
+import { PipelineRunner } from "./pipeline/runner.js";
+import { ClerkStateStore } from "./pipeline/state.js";
 import { SearchCache } from "./github/search-cache.js";
 import { resolveToken } from "./github/token.js";
 import { Workspaces } from "./sessions/git.js";
@@ -28,10 +33,17 @@ export function trackRegistry(paths: KlyroPaths): TrackRegistry {
 
 /** Builds the services a command needs, signed in to GitHub. */
 export async function createTrackService(deps: ContextDeps): Promise<TrackService> {
-  const clock = deps.clock ?? systemClock;
   await loadConfig(deps.paths.configFile); // fail early on a broken config
+  return trackServiceFor(deps, await signIn(deps));
+}
+
+async function signIn(deps: ContextDeps): Promise<GitHubClient> {
   const token = await resolveToken(deps.env, deps.run);
-  const client = createGitHubClient({ token: token.token, ...deps.github });
+  return createGitHubClient({ token: token.token, ...deps.github });
+}
+
+function trackServiceFor(deps: ContextDeps, client: GitHubClient): TrackService {
+  const clock = deps.clock ?? systemClock;
   return new TrackService({
     client,
     registry: trackRegistry(deps.paths),
@@ -53,5 +65,47 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     config,
     stateDir: deps.paths.stateDir,
     clock,
+  });
+}
+
+export function eventBus(deps: Pick<ContextDeps, "paths" | "clock">): EventBus {
+  return new EventBus({ dir: join(deps.paths.stateDir, "events"), clock: deps.clock ?? systemClock });
+}
+
+/** The runner, signed in to GitHub, with sessions and events. */
+export async function createRunner(deps: ContextDeps): Promise<PipelineRunner> {
+  const clock = deps.clock ?? systemClock;
+  const { config } = await loadConfig(deps.paths.configFile);
+  return new PipelineRunner({
+    tracks: trackServiceFor(deps, await signIn(deps)),
+    registry: trackRegistry(deps.paths),
+    sessions: await createSessionService(deps),
+    events: eventBus(deps),
+    config,
+    stateDir: deps.paths.stateDir,
+    clock,
+  });
+}
+
+export async function createClerk(deps: ContextDeps, options: { dryRun?: boolean } = {}): Promise<Clerk> {
+  const clock = deps.clock ?? systemClock;
+  await loadConfig(deps.paths.configFile);
+  const client = await signIn(deps);
+  let login: string | undefined;
+  return new Clerk({
+    tracks: trackServiceFor(deps, client),
+    registry: trackRegistry(deps.paths),
+    sessions: await createSessionService(deps),
+    events: eventBus(deps),
+    pulls: {
+      linked: (ticket) => fetchLinkedPulls(client, ticket),
+      merge: (pull, sha) => squashMerge(client, pull, sha),
+      closeIssue: (ref) => closeIssue(client, ref),
+      viewer: async () => (login ??= (await fetchViewer(client)).login),
+    },
+    state: new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")),
+    stateDir: deps.paths.stateDir,
+    clock,
+    ...(options.dryRun ? { dryRun: true } : {}),
   });
 }
