@@ -90,7 +90,7 @@ Stored on the track and editable in the Settings view.
 
 | Component | Runs as | Job |
 | --- | --- | --- |
-| `klyro` CLI | on demand | One binary with subcommands for every job: `track`, `ticket`, `runner`, `clerk`, `inbox`, `settings`, `status`, `install`, `doctor`. |
+| `klyro` CLI | on demand | One binary with subcommands for every job: `track`, `ticket`, `runner`, `clerk`, `inbox`, `settings`, `status`, `install`, `update`, `doctor`. |
 | Runner | scheduled, every 15 minutes | A gate step first checks for a startable ticket without a model call. With none, it exits. |
 | Clerk | scheduled, every 10 minutes | Follows PRs and CI, merges, keeps the ready floor, writes events for managers. |
 | Sessions | `claude` CLI under tmux | Managers and workers are terminal sessions that Klyro starts, messages, and stops. |
@@ -179,6 +179,17 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 | Sessions | `claude` CLI under tmux on both | same |
 
 `klyro install` writes the units for the platform it runs on. `klyro doctor` checks them.
+
+### Updating
+
+The jobs run `dist/bin.js` from the owner's clone with the Node that ran `klyro install`. `klyro update` updates that clone:
+
+1. It refuses a clone with local changes, or with commits the branch it tracks does not have.
+2. It fetches, checks the new commit out in a worktree at `.klyro-update/`, and runs `./zuke smoke` there. A failed build changes nothing.
+3. It waits for any runner or clerk run in progress and holds their locks, so none starts. It fast-forwards the clone and renames the built `dist/` and `node_modules/` into place, `dist/` out first and in last, so no job starts old code against new modules. The old ones wait in `.klyro-previous/` until `klyro --version` starts on the new build. If it does not start, they go back. An update refuses to start while `.klyro-previous/` holds what an interrupted one left.
+4. Still holding those locks, if any job is scheduled, it runs `klyro install` again. That restarts the kept-running inbox and records the Node running the update. It ends with `klyro doctor`.
+
+The compile step stamps `dist/build.json` with its commit. `klyro doctor` warns when the clone is behind the branch it tracks, or the stamp names another commit.
 
 ### Linux
 

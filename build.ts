@@ -1,4 +1,5 @@
-import { assertFileExists, Build, cicd, run, target } from "@zuke/core";
+import { assertFileExists, Build, cicd, FileTasks, run, target } from "@zuke/core";
+import { gitInfo } from "@zuke/git";
 import { NodeTasks } from "@zuke/node";
 import { NpmTasks } from "@zuke/npm";
 import { TscTasks } from "@zuke/tsc";
@@ -54,8 +55,13 @@ class KlyroBuild extends Build {
     .executes(() => VitestTasks.run());
 
   compile = target()
-    .description("Compile src/ to dist/")
-    .executes(() => TscTasks.tsc((s) => s.project("tsconfig.build.json")));
+    .description("Compile src/ to dist/ and stamp dist/build.json with the commit it was built from")
+    .executes(async () => {
+      await TscTasks.tsc((s) => s.project("tsconfig.build.json"));
+      // `klyro update` and `klyro doctor` read the stamp to tell a stale build.
+      const git = await gitInfo();
+      await FileTasks.writeText("dist/build.json", `${JSON.stringify({ commit: git.commit, dirty: git.dirty })}\n`);
+    });
 
   ui = target()
     .description("Build the web app (web/) into dist/ui, which `klyro inbox serve` serves")
