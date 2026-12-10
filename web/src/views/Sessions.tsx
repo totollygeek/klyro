@@ -1,9 +1,16 @@
 import type { SessionRow, SessionsResponse } from "../../../src/web/shared";
+import { activityText } from "../../../src/web/shared";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
 
+/** What the State column says: what the session does, when known, else what tmux says. */
+function stateOf(s: SessionRow, now: number): { label: string; className: string } {
+  if (s.activity === undefined || s.state === "exited" || s.state === "gone") return { label: s.state, className: s.state };
+  return { label: activityText(s.activity, now), className: s.activity.state };
+}
+
 /** The session table, shared by the Now view and the remote Sessions view. */
-export function SessionTable({ sessions }: { sessions: readonly SessionRow[] }) {
+export function SessionTable({ sessions, now = Date.now() }: { sessions: readonly SessionRow[]; now?: number }) {
   if (sessions.length === 0) return <p className="empty">No sessions are running.</p>;
   return (
     <table className="table">
@@ -17,19 +24,22 @@ export function SessionTable({ sessions }: { sessions: readonly SessionRow[] }) 
         </tr>
       </thead>
       <tbody>
-        {sessions.map((s) => (
-          <tr key={s.name}>
-            <td>
-              <code title={s.attach}>{s.name}</code>
-            </td>
-            <td>{s.role}</td>
-            <td>{s.ref}</td>
-            <td>
-              <span className={`state state-${s.state}`}>{s.state}</span>
-            </td>
-            <td>{ago(s.startedAt)}</td>
-          </tr>
-        ))}
+        {sessions.map((s) => {
+          const state = stateOf(s, now);
+          return (
+            <tr key={s.name}>
+              <td>
+                <code title={s.attach}>{s.name}</code>
+              </td>
+              <td>{s.role}</td>
+              <td>{s.ref}</td>
+              <td>
+                <span className={`state state-${state.className}`}>{state.label}</span>
+              </td>
+              <td>{ago(s.startedAt)}</td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );

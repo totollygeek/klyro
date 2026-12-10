@@ -13,6 +13,8 @@ const recordSchema = z.strictObject({
   ref: z.string().min(1),
   cwd: z.string().min(1),
   worktree: z.strictObject({ repoDir: z.string(), path: z.string(), branch: z.string() }).optional(),
+  /** A worker's track, as `owner/repo#n`, when the runner started it. */
+  track: z.string().optional(),
   startedAt: z.iso.datetime(),
 });
 

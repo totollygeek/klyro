@@ -279,6 +279,35 @@ describe("Now", () => {
     expect(titles.slice(0, 5).map((t) => /T\d+/.exec(t)?.[0])).toEqual(["T16", "T15", "T14", "T10", "T11"]);
     expect(titles[5]).toBe("and 2 more");
   });
+
+  it("shows what each worker really does, stuck ones first, and counts what needs the owner in the title", async () => {
+    at("/now");
+    const at0 = Date.parse("2026-12-10T12:00:00Z");
+    const ago = (min: number) => new Date(at0 - min * 60_000).toISOString();
+    const card = (n: number, activity: NowView["tracks"][number]["columns"]["working"][number]["activity"]) => ({
+      ref: `o/r#${n}`,
+      title: `T${n}`,
+      url: `https://github.com/o/r/issues/${n}`,
+      askBeforeMerge: false,
+      blocked: false,
+      ...(activity !== undefined ? { activity } : {}),
+    });
+    const working = [card(2, { state: "working", since: ago(1) }), card(3, { state: "waiting-permission", since: ago(12) }), card(4, { state: "waiting-manager", since: ago(5), detail: "Which cache?" })];
+    const empty = { new: [], ready: [], working: [], review: [], held: [], done: [] };
+    routes["GET /api/now"] = {
+      at: new Date(at0).toISOString(),
+      needsYou: [{ kind: "session", text: "o/r#3: worker waiting for permission 32 min; the manager has not cleared it in 20 min. Attach and pick an option.", command: "klyro session attach w-3" }],
+      tracks: [{ ref: "o/r#1", title: "Cache work", url: "https://github.com/o/r/issues/1", paused: false, fresh: true, columns: { ...empty, working } }],
+      sessions: [{ name: "w-3", role: "worker", ref: "o/r#3", state: "needs-attention", startedAt: ago(60), attach: "klyro session attach w-3", activity: { state: "waiting-permission", since: ago(12) } }],
+      health: [],
+    } satisfies NowView;
+    render(<App />);
+    const column = await screen.findByRole("region", { name: "working, 3" });
+    const cards = within(column).getAllByRole("link").map((a) => a.textContent ?? "");
+    expect(cards).toEqual(["#3 T3waiting for permission 12 min", "#4 T4waiting on manager 5 min: Which cache?", "#2 T2working"]);
+    expect(screen.getByRole("cell", { name: "waiting for permission 12 min" })).toBeTruthy();
+    expect(document.title).toBe("(1) Now · Klyro");
+  });
 });
 
 describe("Updates", () => {

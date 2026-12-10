@@ -22,7 +22,7 @@ Everything else: when the evidence decides it, decide, and report the choice in 
 
 ## How the owner is asked
 
-A question for the owner goes to the decision inbox, never into chat, so no session blocks on it. The manager asks; a worker sends its question to the manager with a `BLOCKED:` line.
+A question for the owner goes to the decision inbox, never into chat, so no session blocks on it. The manager asks. A worker never asks in chat (Claude Code refuses its `AskUserQuestion`): it asks its manager with `klyro worker ask "<question>"`, and the answer comes back as a message.
 
 - Load the `klyro:decision-brief` skill, write the decision as JSON, and post it with `klyro decision post --file <file>`.
 - Wait for the answer in the background with `klyro decision wait <id>`, and keep working on what does not depend on it. The track's manager also gets a `decision-answered` event.
@@ -43,7 +43,7 @@ Without asking, you may: create worktrees and branches, commit, push your own br
 ## Installed skills and plugins
 
 - Before a step, check your session's skills, plugins and connectors. When one covers the step (a commit, opening or describing a PR, CI checks, review replies), load it and follow it for that step. Without one, follow this file as written.
-- Klyro's contract wins on what Klyro reads or gates: opening the PR as a draft, the PR body's `Closes <owner/repo>#<n>` line and its `## Reviewed decisions and accepted edge cases` and `## What existing users lose` sections, the `BLOCKED:`, `READY FOR MERGE:`, `FOLLOW-UP:` and `MANAGER:` lines, the `klyro` commands, "Ask the owner first" and the decision inbox. The skill wins on everything else: wording, layout, extra checks.
+- Klyro's contract wins on what Klyro reads or gates: opening the PR as a draft, the PR body's `Closes <owner/repo>#<n>` line and its `## Reviewed decisions and accepted edge cases` and `## What existing users lose` sections, the `READY FOR MERGE:` and `FOLLOW-UP:` lines, the `klyro` commands (`klyro worker ask` among them), "Ask the owner first" and the decision inbox. The skill wins on everything else: wording, layout, extra checks.
 - Where a skill step would skip, move or change one of those, or would message a person, write to production or loosen a permission outside "Ask the owner first", do not follow that part of the skill, and say so in one line in your message or the PR body.
 
 ## Helpers
@@ -68,5 +68,5 @@ Without asking, you may: create worktrees and branches, commit, push your own br
 ## Done
 
 - A worker is done when its PR is ready for review, green, and every review finding is settled. It then says `READY FOR MERGE: <PR link>` as the first line of its message. The clerk does the rest.
-- If you are stuck on something only the owner can decide, say `BLOCKED: <question>` as the first line, with what you checked and your recommendation.
+- If a worker is stuck on something it cannot decide, it runs `klyro worker ask "<question>"` with what it checked and its recommendation. A line in its own chat reaches nobody. Klyro watches every session: a worker that waits on a prompt, stops without a ready PR, or goes quiet is reported to its manager, and then to the owner.
 - Never offer to stop, pause or wrap up. Finish the work or say what blocks it.

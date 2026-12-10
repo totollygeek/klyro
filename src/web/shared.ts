@@ -31,6 +31,8 @@ export interface TicketCard {
   readonly problem?: string;
   readonly askBeforeMerge: boolean;
   readonly blocked: boolean;
+  /** For a working or review ticket: what its worker session is doing ("no-worker" when none runs). */
+  readonly activity?: ActivityJson;
 }
 
 export interface TrackBoard {
@@ -45,6 +47,54 @@ export interface TrackBoard {
   readonly columns: Readonly<Record<TicketStatusName, readonly TicketCard[]>>;
 }
 
+/**
+ * What a session is doing (src/sessions/activity.ts): working,
+ * waiting-permission, waiting-input, waiting-manager, idle, quiet,
+ * needs-trust, exited or gone. Only "working" means it is working.
+ */
+export interface ActivityJson {
+  readonly state: string;
+  /** When this state began. */
+  readonly since?: string;
+  /** The prompt's text or the question, when there is one. */
+  readonly detail?: string;
+}
+
+/** A duration for people: "4 min", "3 h 10 min". */
+export function duration(ms: number): string {
+  const minutes = Math.max(0, Math.floor(ms / 60_000));
+  if (minutes < 60) return `${minutes} min`;
+  const hours = Math.floor(minutes / 60);
+  return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
+}
+
+/** One line on what a session does and for how long, such as "waiting for permission 12 min". */
+export function activityText(activity: ActivityJson, now: number): string {
+  const since = activity.since !== undefined ? Date.parse(activity.since) : Number.NaN;
+  const howLong = Number.isNaN(since) ? "" : ` ${duration(now - since)}`;
+  const detail = activity.detail !== undefined && activity.detail !== "" ? `: ${activity.detail}` : "";
+  switch (activity.state) {
+    case "working":
+      return "working";
+    case "waiting-permission":
+      return `waiting for permission${howLong}${detail}`;
+    case "waiting-input":
+      return `waiting for an answer${howLong}${detail}`;
+    case "waiting-manager":
+      return `waiting on manager${howLong}${detail}`;
+    case "idle":
+      return `turn ended${howLong ? `${howLong} ago` : ""}`;
+    case "quiet":
+      return `quiet for${howLong || " a while"}`;
+    case "needs-trust":
+      return "waits for you to trust its folder";
+    case "no-worker":
+      return "no worker running";
+    default:
+      return activity.state;
+  }
+}
+
 export interface SessionRow {
   readonly name: string;
   readonly role: string;
@@ -52,6 +102,7 @@ export interface SessionRow {
   readonly state: string;
   readonly startedAt: string;
   readonly attach: string;
+  readonly activity?: ActivityJson;
 }
 
 export interface NowView {

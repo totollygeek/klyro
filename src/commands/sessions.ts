@@ -1,8 +1,12 @@
+import { join } from "node:path";
 import type { Command } from "commander";
-import { type ContextDeps, createSessionService } from "../context.js";
-import type { Role } from "../sessions/registry.js";
+import { systemClock } from "../clock.js";
+import { type ContextDeps, createSessionService, eventBus, trackRegistry } from "../context.js";
+import { activityJson, recordActivity } from "../sessions/activity.js";
+import { type Role, SessionRegistry } from "../sessions/registry.js";
 import type { SessionView } from "../sessions/service.js";
-import { parseIssueRef } from "../tickets/ref.js";
+import { formatIssueRef, type IssueRef, parseIssueRef } from "../tickets/ref.js";
+import { activityText } from "../web/shared.js";
 import type { CommandIo } from "./tracks.js";
 
 export interface SessionCommandIo extends CommandIo {
@@ -40,7 +44,16 @@ export function registerSessionCommands(program: Command, deps: ContextDeps, io:
       const views = await (await service()).list();
       if (options.json) return print(JSON.stringify(views, null, 2));
       if (views.length === 0) return print("No sessions. `klyro session start worker owner/repo#123` starts one.");
-      for (const v of views) print(formatView(v));
+      const now = (deps.clock ?? systemClock).now();
+      for (const v of views) print(formatView(v, now));
+    });
+
+  session
+    .command("choose <session> <option>")
+    .description("Pick an option of the Claude Code menu a session shows, such as a permission prompt; only while it shows one")
+    .action(async (name: string, option: string) => {
+      const chosen = await (await service()).choose(name, Number(option));
+      print(`Chose option ${option} in ${chosen.record.name}.`);
     });
 
   session
@@ -87,7 +100,49 @@ export function registerSessionCommands(program: Command, deps: ContextDeps, io:
     });
 }
 
-function formatView(v: SessionView): string {
+function formatView(v: SessionView, now: number): string {
   const state = v.state === "exited" && v.exitCode !== undefined ? `exited ${v.exitCode}` : v.state;
-  return `${v.record.name}  ${state}  ${v.record.role} ${v.record.ref}  since ${v.record.startedAt}\n  ${v.record.cwd}`;
+  const doing = v.activity !== undefined && v.state !== "exited" && v.state !== "gone" ? `  (${activityText(activityJson(v.activity), now)})` : "";
+  return `${v.record.name}  ${state}${doing}  ${v.record.role} ${v.record.ref}  since ${v.record.startedAt}\n  ${v.record.cwd}`;
+}
+
+/** `klyro worker …`: commands only a worker session runs. */
+export function registerWorkerCommands(program: Command, deps: ContextDeps, io: CommandIo): void {
+  const print = (text: string) => io.out(`${text}\n`);
+  const worker = program.command("worker").description("Commands a Klyro worker session runs");
+
+  worker
+    .command("ask <question...>")
+    .description("Ask this worker's manager; the question goes to the track's events and the answer comes back as a message")
+    .action(async (words: string[]) => {
+      const { KLYRO_SESSION: session, KLYRO_ROLE: role, KLYRO_REF: ticket } = deps.env;
+      if (role !== "worker" || session === undefined || session === "" || ticket === undefined || ticket === "") {
+        throw new Error("`klyro worker ask` runs only inside a Klyro worker session; a manager posts a decision for the owner instead");
+      }
+      const question = words.join(" ").trim().slice(0, 2000);
+      if (question === "") throw new Error("the question is empty");
+      const track = await workerTrack(deps, session, ticket);
+      const [event] = await eventBus(deps).append(track, [{ type: "worker-question", ticket, session, detail: question }]);
+      await recordActivity(deps.paths.stateDir, session, { event: "worker-ask", message: question }, (deps.clock ?? systemClock).now());
+      print(
+        `Asked the manager of ${formatIssueRef(track)} (event ${event?.id ?? "?"}). Keep working on what does not depend on the answer, or end your turn; the answer arrives as a message in this session.`,
+      );
+    });
+}
+
+/**
+ * The track a worker's ticket belongs to: from the environment or the session
+ * record the runner wrote, else the track whose events name the ticket.
+ */
+async function workerTrack(deps: ContextDeps, session: string, ticket: string): Promise<IssueRef> {
+  const record = await new SessionRegistry(join(deps.paths.stateDir, "sessions.json")).get(session).catch(() => undefined);
+  const named = deps.env.KLYRO_TRACK ?? record?.track;
+  if (named !== undefined && named !== "") return parseIssueRef(named);
+  const wanted = formatIssueRef(parseIssueRef(ticket)).toLowerCase();
+  const bus = eventBus(deps);
+  for (const entry of await trackRegistry(deps.paths).list()) {
+    const events = await bus.read(entry.ref).catch(() => []);
+    if (events.some((e) => e.ticket?.toLowerCase() === wanted)) return entry.ref;
+  }
+  throw new Error(`no track here names ${ticket}; ask the owner to start this worker through the runner`);
 }

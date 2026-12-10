@@ -149,6 +149,6 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
 }
 
 function formatEvent(e: KlyroEvent): string {
-  const subject = [e.ticket, e.pr].filter((x) => x !== undefined).join(" ");
+  const subject = [e.ticket, e.pr, e.session].filter((x) => x !== undefined).join(" ");
   return `${e.id} ${e.at} ${e.type.toUpperCase()}${subject ? ` ${subject}` : ""} ${safeText(e.detail)}`;
 }

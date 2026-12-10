@@ -140,7 +140,7 @@ export class PipelineRunner {
     }
     let session;
     try {
-      session = await this.deps.sessions.startWorker(ticket.ref);
+      session = await this.deps.sessions.startWorker(ticket.ref, { track });
     } catch (error) {
       const why = (error as Error).message;
       // Only a worker that did not start gives the ticket back, so the next run can try again.

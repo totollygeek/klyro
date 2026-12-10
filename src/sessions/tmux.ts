@@ -160,6 +160,13 @@ export class Tmux {
     if (entered.code !== 0) throw new TmuxError(`send to ${name}`, entered.stderr);
   }
 
+  /** Presses one key in the session, such as a menu's option number; no Enter follows. */
+  async sendKey(name: string, key: string): Promise<void> {
+    // -l sends the text literally, so it is never read as a tmux key name.
+    const result = await this.tmux(["send-keys", "-t", pane(name), "-l", "--", key]);
+    if (result.code !== 0) throw new TmuxError(`send to ${name}`, result.stderr);
+  }
+
   /** The visible screen, or with `lines` that many lines of scrollback too. */
   async capture(name: string, lines?: number): Promise<string> {
     const history = lines === undefined ? [] : ["-S", `-${lines}`];

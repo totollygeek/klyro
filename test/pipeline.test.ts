@@ -12,7 +12,8 @@ import { digestOf } from "../src/decisions/model.js";
 import { PasskeyStore, Signer } from "../src/decisions/passkey.js";
 import { DecisionStore } from "../src/decisions/store.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
-import { BLOCKED_REPORT_MS, Clerk, mergeQuestionId, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
+import { BLOCKED_REPORT_MS, Clerk, ESCALATE_MS, mergeQuestionId, REPORT_AFTER_MS, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
+import { QUIET_MS } from "../src/sessions/activity.js";
 import { PipelineRunner } from "../src/pipeline/runner.js";
 import { ClerkStateStore } from "../src/pipeline/state.js";
 import type { JobSpec, Scheduler } from "../src/platform/types.js";
@@ -520,6 +521,85 @@ describe("clerk", () => {
       ["pr-closed", "o/r#2"],
       ["worker-gone", "o/r#3"],
     ]);
+  });
+
+  describe("session watch", () => {
+    const view = (name: string, role: "manager" | "worker", ref: string, activity: SessionView["activity"], state: SessionView["state"] = "running"): SessionView => ({
+      record: { name, role, ref, cwd: "/w", startedAt: new Date(0).toISOString() },
+      state,
+      ...(activity !== undefined ? { activity } : {}),
+    });
+    const manager = (activity: SessionView["activity"] = { state: "idle", since: 0 }) => view("m-1", "manager", TRACK, activity);
+    const escalated = async (dir: string) => Object.values((await new ClerkStateStore(join(dir, "clerk.json")).read()).escalated);
+
+    it("tells the manager once about a worker that waits on a prompt, and raises it to the owner when it stays", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      const since = w.clock.now() - REPORT_AFTER_MS;
+      w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "waiting-permission", since, detail: "Claude needs your permission to use Bash" }, "needs-attention"));
+      await w.clerk().run();
+      await w.clerk().run();
+      const events = (await w.log()).filter((e) => e.type.startsWith("worker-"));
+      expect(events.map((e) => [e.type, e.ticket, e.session])).toEqual([["worker-waiting", "o/r#2", "w-2"]]);
+      expect(events[0]?.detail).toContain("klyro session choose w-2 <n>");
+      expect(await escalated(w.dir)).toEqual([]);
+
+      w.clock.advance(ESCALATE_MS - 1);
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([]);
+      w.clock.advance(1);
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([
+        expect.objectContaining({ session: "w-2", state: "waiting-permission", since, text: expect.stringContaining("the manager has not cleared it in 20 min") }),
+      ]);
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-")).length).toBe(1);
+
+      // It moved on: the raised item goes, and a later wait is a new cause.
+      w.sessions[1] = view("w-2", "worker", "o/r#2", { state: "working", since: w.clock.now() });
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([]);
+      w.sessions[1] = view("w-2", "worker", "o/r#2", { state: "quiet", since: w.clock.now() - QUIET_MS });
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-")).map((e) => e.type)).toEqual(["worker-waiting", "worker-quiet"]);
+    });
+
+    it("waits REPORT_AFTER_MS before telling anyone, so a passing prompt wakes no one", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "waiting-input", since: w.clock.now() - REPORT_AFTER_MS + 1 }));
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-"))).toEqual([]);
+    });
+
+    it("raises a stuck worker to the owner at once when no manager is listening", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      w.sessions.push(view("w-2", "worker", "o/r#2", { state: "quiet", since: w.clock.now() - QUIET_MS }));
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([expect.objectContaining({ text: expect.stringContaining("no manager is listening on o/r#1") })]);
+
+      // A manager that itself waits on a prompt is not listening either.
+      w.sessions.push(manager({ state: "waiting-input", since: w.clock.now() }));
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([expect.objectContaining({ text: expect.stringContaining("(m-1 is waiting for an answer") })]);
+    });
+
+    it("reports a turn that ended only while the ticket is still being built", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"], "o/r#3": ["klyro:review"] }, { readyFloor: "0" });
+      w.gh.addPull("o/r#10", { closes: ["o/r#3"], checks: "PENDING" });
+      const since = w.clock.now() - REPORT_AFTER_MS;
+      w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "idle", since }), view("w-3", "worker", "o/r#3", { state: "idle", since }));
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-")).map((e) => [e.type, e.ticket])).toEqual([["worker-idle", "o/r#2"]]);
+    });
+
+    it("raises a worker question left unanswered, without sending it again", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "waiting-manager", since: w.clock.now() - ESCALATE_MS + 60_000, detail: "Which cache?" }));
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([]);
+      w.clock.advance(60_000);
+      await w.clerk().run();
+      expect(await escalated(w.dir)).toEqual([expect.objectContaining({ text: expect.stringContaining("waiting on manager 20 min: Which cache?") })]);
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-"))).toEqual([]);
+    });
   });
 
   it("reports an approved, green PR GitHub keeps blocking after a while", async () => {

@@ -118,8 +118,8 @@ async function cli(env: Record<string, string> = {}) {
 }
 
 describe("away hooks", () => {
-  it("refuses AskUserQuestion only while the owner is away", async () => {
-    const k = await cli();
+  it("refuses a manager's AskUserQuestion only while the owner is away", async () => {
+    const k = await cli({ KLYRO_SESSION: "klyro-manager-a", KLYRO_ROLE: "manager" });
     expect(await k.run(["hook", "ask"], "{}")).toBe("");
     await k.run(["away", "on"]);
     const denied = JSON.parse(await k.run(["hook", "ask"], "{}"));

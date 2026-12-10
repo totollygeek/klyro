@@ -2,6 +2,8 @@ import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
 import type { DecisionStore } from "../decisions/store.js";
 import type { EventBus } from "../events/bus.js";
+import type { Escalation } from "../pipeline/state.js";
+import { activityJson } from "../sessions/activity.js";
 import type { SessionService } from "../sessions/service.js";
 import type { SettingsService } from "../settings.js";
 import { whyNotStartable, type Ticket } from "../tickets/model.js";
@@ -9,6 +11,7 @@ import { formatIssueRef, type IssueRef } from "../tickets/ref.js";
 import type { TrackEntry, TrackRegistry } from "../tracks/registry.js";
 import type { TrackService, TrackView } from "../tracks/service.js";
 import {
+  activityText,
   type HealthItem,
   type NeedItem,
   type NowView,
@@ -39,6 +42,8 @@ export interface WebViewDeps {
   readonly config: () => Promise<KlyroConfig>;
   readonly settings: Pick<SettingsService, "recent">;
   readonly clock: Clock;
+  /** Stuck workers the clerk raised to the owner (clerk.json). */
+  readonly escalations?: () => Promise<readonly Escalation[]>;
 }
 
 interface Kept<T> {
@@ -69,9 +74,16 @@ export class WebViews {
       ),
     );
     const allHealth = [...health, ...managers];
+    const now = this.deps.clock.now();
 
     const needsYou: NeedItem[] = [];
     for (const d of decisions) needsYou.push({ kind: "decision", text: `Decision: ${d.posted.question}`, link: "/decisions" });
+    for (const item of await this.stillStuck(sessions.rows)) needsYou.push(item);
+    for (const s of sessions.rows) {
+      // The triage waiting or quiet; a manager's shows through its health check below.
+      if (s.role !== "triage" || s.activity === undefined || !OWNER_NOW.has(s.activity.state)) continue;
+      needsYou.push({ kind: "session", text: `${s.name} is ${activityText(s.activity, now)}. Attach and answer it.`, command: s.attach });
+    }
     for (const board of boards) {
       if (board.error !== undefined) needsYou.push({ kind: "health", text: `${board.ref} could not be read: ${board.error}`, link: board.url });
       for (const t of board.columns.held) needsYou.push({ kind: "held", text: `${t.ref} waits for your merge approval: ${t.title}`, link: "/decisions" });
@@ -83,16 +95,15 @@ export class WebViews {
     }
     for (const s of sessions.rows) {
       if (s.state === "needs-trust") needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach });
-      if (s.state === "needs-attention") needsYou.push({ kind: "session", text: `${s.name} shows a menu that waits for a choice`, command: s.attach });
     }
     for (const h of allHealth) {
       if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}` });
     }
 
     return {
-      at: new Date(this.deps.clock.now()).toISOString(),
+      at: new Date(now).toISOString(),
       needsYou,
-      tracks: boards,
+      tracks: boards.map((board) => withActivity(board, sessions.rows)),
       sessions: sessions.rows,
       ...(sessions.error !== undefined ? { sessionsError: sessions.error } : {}),
       health: allHealth,
@@ -182,11 +193,27 @@ export class WebViews {
           state: v.state,
           startedAt: v.record.startedAt,
           attach: `klyro session attach ${v.record.name}`,
+          ...(v.activity !== undefined ? { activity: activityJson(v.activity) } : {}),
         })),
       };
     } catch (error) {
       return { rows: [], error: (error as Error).message };
     }
+  }
+
+  /**
+   * What the clerk raised to the owner, shown only while the worker is still
+   * in the same state since the same time: one that moved on drops off at once.
+   */
+  private async stillStuck(rows: readonly SessionRow[]): Promise<NeedItem[]> {
+    const raised = await (this.deps.escalations?.() ?? Promise.resolve([])).catch((): readonly Escalation[] => []);
+    const items: NeedItem[] = [];
+    for (const e of raised) {
+      const row = rows.find((r) => r.name === e.session);
+      if (row?.activity === undefined || row.activity.state !== e.state || row.activity.since !== new Date(e.since).toISOString()) continue;
+      items.push({ kind: "session", text: `${e.text}. ${ESCALATION_ACTION[e.state] ?? "Attach and look."}`, command: row.attach });
+    }
+    return items;
   }
 
   private async healthChecks(refresh: boolean): Promise<readonly HealthItem[]> {
@@ -213,9 +240,40 @@ export class WebViews {
     }
     const [events, cursor] = await Promise.all([this.deps.events.read(entry.ref), this.deps.events.cursor(entry.ref)]);
     const waiting = events.filter((e) => e.id > cursor).length;
+    // A manager that waits on a prompt or went quiet handles no events: only the owner can clear it.
+    if (manager.activity !== undefined && OWNER_NOW.has(manager.activity.state)) {
+      return {
+        name,
+        status: "warn",
+        detail: `${manager.name} is ${activityText(manager.activity, this.deps.clock.now())}; it handles no events until this clears: \`${manager.attach}\``,
+      };
+    }
     if (manager.state !== "running") return { name, status: "warn", detail: `${manager.name} is ${manager.state}` };
     return { name, status: "ok", detail: waiting === 0 ? "listening; no events waiting" : `listening; ${waiting} event${waiting === 1 ? "" : "s"} not handled yet` };
   }
+}
+
+/** Activity states of a manager or the triage that only the owner can clear. */
+const OWNER_NOW: ReadonlySet<string> = new Set(["waiting-permission", "waiting-input", "quiet"]);
+
+/** The suggested action for each raised worker state. */
+const ESCALATION_ACTION: Readonly<Record<string, string>> = {
+  "waiting-permission": "Attach and pick an option, or tell the manager what to allow.",
+  "waiting-input": "Attach and answer it.",
+  "waiting-manager": "Answer it with `klyro session send <session> \"<answer>\"`, or check the track's manager.",
+  idle: "Peek at its last lines and tell it what to do next with `klyro session send`.",
+  quiet: "Attach and check the command it runs; stop it if it hangs.",
+};
+
+/** Puts each worker's activity on its working and review cards; a working ticket with no worker says so. */
+function withActivity(board: TrackBoard, rows: readonly SessionRow[]): TrackBoard {
+  const decorate = (status: TicketStatusName) =>
+    board.columns[status].map((card): TicketCard => {
+      const row = rows.find((r) => r.role === "worker" && r.ref.toLowerCase() === card.ref.toLowerCase() && r.state !== "exited" && r.state !== "gone");
+      if (row?.activity !== undefined) return { ...card, activity: row.activity };
+      return status === "working" ? { ...card, activity: { state: "no-worker" } } : card;
+    });
+  return { ...board, columns: { ...board.columns, working: decorate("working"), review: decorate("review") } };
 }
 
 function toBoard(entry: TrackEntry, view: TrackView): TrackBoard {

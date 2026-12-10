@@ -23,6 +23,39 @@
         ]
       }
     ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$KLYRO_SESSION\" ] || exit 0; \"${KLYRO_NODE:-node}\" \"${CLAUDE_PLUGIN_ROOT}/../dist/bin.js\" hook notification",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$KLYRO_SESSION\" ] || exit 0; \"${KLYRO_NODE:-node}\" \"${CLAUDE_PLUGIN_ROOT}/../dist/bin.js\" hook stop",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$KLYRO_SESSION\" ] || exit 0; \"${KLYRO_NODE:-node}\" \"${CLAUDE_PLUGIN_ROOT}/../dist/bin.js\" hook session-end",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "PreToolUse": [
       {
         "matcher": "Bash",

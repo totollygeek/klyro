@@ -344,7 +344,7 @@ describe("plugin files", () => {
     const commands: string[] = Object.values(hooks.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>)
       .flat()
       .flatMap((entry) => entry.hooks.map((h) => h.command));
-    expect(commands.length).toBe(4);
+    expect(commands.length).toBe(7);
     const program = buildProgram({ env: {}, paths: await tempPaths(), run: fakeRunner(() => undefined).run, out: () => {}, fail: () => {}, interactive: async () => 0 });
     const hookCommands = program.commands.find((c) => c.name() === "hook")?.commands.map((c) => c.name()) ?? [];
     for (const command of commands) {
@@ -391,7 +391,12 @@ describe("rules for installed skills and model cost", () => {
     for (const phrase of ["When one covers the step", "Klyro's contract wins on what Klyro reads or gates", "The skill wins on everything else", "do not follow that part of the skill"]) {
       expect(rules).toContain(phrase);
     }
-    for (const item of ["`Closes <owner/repo>#<n>`", "`BLOCKED:`", "`READY FOR MERGE:`", "the decision inbox"]) expect(rules).toContain(item);
+    for (const item of ["`Closes <owner/repo>#<n>`", "`klyro worker ask`", "`READY FOR MERGE:`", "the decision inbox"]) expect(rules).toContain(item);
+    // Workers ask through code: no playbook tells them to write a line nobody reads.
+    for (const file of [join("rules", "KLYRO-RULES.md"), join("skills", "worker", "SKILL.md"), join("skills", "manager", "SKILL.md")]) {
+      const text = await readFile(join(pluginDir(), file), "utf8");
+      expect(text).not.toMatch(/`BLOCKED:|`MANAGER:/);
+    }
     const worker = await readFile(join(pluginDir(), "skills", "worker", "SKILL.md"), "utf8");
     expect(worker).toContain("If an installed skill covers opening or describing a PR");
     expect(worker).toContain("credential.helper=!gh auth git-credential");
