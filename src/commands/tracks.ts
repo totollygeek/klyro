@@ -106,7 +106,19 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
     .action(async (issue: string, status: string) => {
       if (!isTicketStatus(status)) throw new Error(`"${status}" is not a status; use one of ${STATUSES.join(", ")}`);
       const ref = parseIssueRef(issue);
-      await (await service()).setStatus(ref, status);
+      const svc = await service();
+      if (status === "ready") {
+        // A worker can only deliver a ticket whose brief says what to do.
+        const brief = await svc.readBrief(ref);
+        if (brief.brief === undefined) {
+          throw new Error(
+            brief.text === undefined
+              ? `${formatIssueRef(ref)} has no brief; write one with \`klyro brief write ${formatIssueRef(ref)} --file <file> --ready\``
+              : `${formatIssueRef(ref)}: ${brief.problem}`,
+          );
+        }
+      }
+      await svc.setStatus(ref, status);
       print(`${formatIssueRef(ref)} is now ${status}.`);
     });
 }

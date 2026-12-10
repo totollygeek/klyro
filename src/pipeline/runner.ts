@@ -12,7 +12,7 @@ import type { TrackService } from "../tracks/service.js";
 const LIVE: ReadonlySet<SessionState> = new Set(["running", "needs-trust", "needs-attention"]);
 
 export interface RunnerDeps {
-  readonly tracks: Pick<TrackService, "read" | "setStatus">;
+  readonly tracks: Pick<TrackService, "read" | "setStatus" | "readBrief">;
   readonly registry: Pick<TrackRegistry, "list">;
   readonly sessions: Pick<SessionService, "list" | "startWorker">;
   readonly events: Pick<EventBus, "append">;
@@ -71,7 +71,17 @@ export class PipelineRunner {
         notes.push(`${name}: the track issue is closed`);
         continue;
       }
-      const ticket = view.track.tickets.find((t) => isStartable(t) && !busy.some((b) => sameIssue(b, t.ref)));
+      let ticket: Candidate["ticket"] | undefined;
+      for (const t of view.track.tickets) {
+        if (!isStartable(t) || busy.some((b) => sameIssue(b, t.ref))) continue;
+        // A ready label set by hand skips `klyro brief write`; a worker cannot deliver without a brief.
+        const why = await this.briefProblem(t.ref);
+        if (why === undefined) {
+          ticket = t;
+          break;
+        }
+        notes.push(`${formatIssueRef(t.ref)}: not claimed: ${why}`);
+      }
       if (ticket === undefined) notes.push(`${name}: nothing startable`);
       else candidates.push({ track: entry.ref, ticket });
     }
@@ -106,6 +116,16 @@ export class PipelineRunner {
       else failed.push(`${formatIssueRef(candidate.ticket.ref)}: ${result}`);
     }
     return { kind: "ran", claimed, failed, notes };
+  }
+
+  /** Why a ticket's brief keeps it from being claimed, or undefined when it is complete. */
+  private async briefProblem(ref: IssueRef): Promise<string | undefined> {
+    try {
+      const brief = await this.deps.tracks.readBrief(ref);
+      return brief.brief !== undefined ? undefined : (brief.problem ?? "it has no brief");
+    } catch (error) {
+      return `its brief could not be read (${(error as Error).message})`;
+    }
   }
 
   /** Claims one ticket and starts its worker; returns why it failed, if it did. */

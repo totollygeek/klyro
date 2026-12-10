@@ -35,6 +35,8 @@ export const configSchema = z.strictObject({
       claude: z.string().min(1).default("claude"),
       /** Passed as `--permission-mode`; unset leaves Claude Code's own default. */
       permissionMode: z.enum(PERMISSION_MODES).nullable().default(null),
+      /** Load Klyro's Claude Code plugin (rules, playbooks, guards) into every session. */
+      plugin: z.boolean().default(true),
       manager: roleSettings,
       worker: roleSettings,
     })

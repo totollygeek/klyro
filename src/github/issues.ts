@@ -293,3 +293,35 @@ async function removeLabel(client: GitHubClient, ref: IssueRef, name: string): P
     if ((error as { status?: number }).status !== 404) throw error;
   }
 }
+
+export interface IssueText {
+  readonly title: string;
+  readonly body: string;
+  readonly closed: boolean;
+  readonly labels: readonly string[];
+}
+
+/** Reads an issue's title, body and labels. */
+export async function fetchIssueText(client: GitHubClient, ref: IssueRef): Promise<IssueText> {
+  try {
+    const { data } = await client.rest.issues.get({ owner: ref.owner, repo: ref.repo, issue_number: ref.number });
+    if (data.pull_request !== undefined) throw new StatusConflictError(`${formatIssueRef(ref)} is a pull request, not an issue`);
+    return {
+      title: data.title,
+      body: data.body ?? "",
+      closed: data.state === "closed",
+      labels: data.labels.map((label) => (typeof label === "string" ? label : (label.name ?? ""))),
+    };
+  } catch (error) {
+    if ((error as { status?: number }).status === 404) throw new IssueNotFoundError(ref);
+    throw error;
+  }
+}
+
+export async function updateIssueBody(client: GitHubClient, ref: IssueRef, body: string): Promise<void> {
+  await client.rest.issues.update({ owner: ref.owner, repo: ref.repo, issue_number: ref.number, body });
+}
+
+export async function commentOnIssue(client: GitHubClient, ref: IssueRef, body: string): Promise<void> {
+  await client.rest.issues.createComment({ owner: ref.owner, repo: ref.repo, issue_number: ref.number, body });
+}

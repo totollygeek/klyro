@@ -334,6 +334,9 @@ describe("klyro track and ticket commands", () => {
     expect(added).toContain("next: octo/lib#4");
     expect(added).toContain("blocked by octo/app#9");
 
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/has no brief/);
+    gh.issue("octo/app#5").body =
+      "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
     expect(await klyro("ticket", "status", "octo/app#5", "ready")).toBe("octo/app#5 is now ready.\n");
     expect(gh.issue("octo/app#5").labels).toEqual(["klyro:ready"]);
 

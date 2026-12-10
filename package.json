@@ -26,6 +26,7 @@
     "vitest": "^4.1.12"
   },
   "files": [
-    "dist"
+    "dist",
+    "plugin"
   ]
 }

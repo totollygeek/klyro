@@ -1,0 +1,67 @@
+---
+name: worker
+description: The Klyro worker playbook. Load it at the start of a Klyro worker session, and again after a compaction, before doing anything else.
+---
+
+# Klyro worker
+
+You deliver one ticket as one pull request. The ticket and your worktree are in the context Klyro gave you at the start (`KLYRO_REF`, your current directory and branch). The clerk merges; you never do.
+
+## 1. Read before you build
+
+1. `klyro brief show <ticket>` prints the brief. If it says the ticket has no brief, or the brief does not parse, stop and write `BLOCKED: the brief for <ticket> is missing or incomplete`; the manager fixes it.
+2. `gh issue view <n> --repo <owner/repo> --comments` shows the issue, and any comment saying the brief was revised. The brief in the body is the current one.
+3. Read the repo's own `AGENTS.md`, `CLAUDE.md` and contributing guide. Its rules win over this playbook where they differ.
+4. Check that nobody else is on it: `gh pr list --repo <owner/repo> --search "<n> in:body"`. If another open PR closes this ticket, write `BLOCKED:` and stop.
+5. Install dependencies the way the repo does (`npm ci`, `uv sync`, ...) in your worktree.
+
+## 2. Build
+
+- Do what `## Goal` and `## Acceptance` say. Nothing in `## Out of scope`. Anything else you notice goes in your final message as a `FOLLOW-UP:` line, not into this PR.
+- Never edit the brief. If it is wrong, tell the manager with a `MANAGER:` line saying what and why, and carry on with what is unaffected.
+- A change in behaviour comes with a test that fails without it.
+- Run the repo's own lint, type and test commands before each push, chained with `&&`.
+- Keep the PR small enough to review in one sitting. If it grows past about 1,000 changed lines, tell the manager before going on.
+
+## 3. Open the PR
+
+Open it as a draft from your branch to the default branch:
+
+- Title: `<type>(<scope>): <what changes>`, as the repo writes titles.
+- Body, in this order:
+  - what changes and why, in a few lines;
+  - `Closes <owner/repo>#<n>` on its own line. The clerk links your PR to the ticket through it, so never leave it out or name another issue;
+  - how you checked it: commands and what they showed;
+  - `## Reviewed decisions and accepted edge cases`: each review finding you declined or deferred, with the reason and evidence;
+  - `## What existing users lose`: or `Nothing.`
+
+A PR must close exactly one ticket, or the clerk will not merge it.
+
+## 4. CI, then review
+
+- Read every check yourself: `gh pr checks <pr>`. Fix failures your change caused. Re-run one that also fails on the default branch, up to 3 times, and say so.
+- Once the checks are green and the scenario (section 5) passed, mark the PR ready: `gh pr ready <pr>`. The clerk ignores drafts, so only from here does it move the ticket to review and tell the manager about CI and reviews.
+- Then ask for review the way the repo does (its AI reviewer, a reviewer it names). The clerk merges only after a reviewer with write access, other than you, approves the head commit.
+- Each round of findings: sort them first. Push fixes only for findings where this diff would break behaviour, lose data, or skip a check, all in one push with the smallest change. Settle the rest without a push: reply with the reason (`## Out of scope`, `## Accepted edge cases`, or a `file:line`), resolve the thread, and record it in the body's `## Reviewed decisions and accepted edge cases`.
+- Never reopen a resolved thread. If findings keep coming after 5 rounds, tell the manager.
+
+## 5. Scenario (before marking the PR ready)
+
+If the brief has a `## Scenario` and the track's `scenarioBeforeMerge` switch is on (`klyro track list`), start a fresh helper agent that has not seen your work. Give it only the scenario and the branch, and have it run the steps and report each result. Fix what fails, then run it again with a new helper.
+
+## 6. Ready
+
+When checks are green and the review has no open finding, write:
+
+```
+READY FOR MERGE: <PR link>
+```
+
+The clerk moves the ticket to review, merges it once approved and settled, and tells the manager. After that, wait for messages: a manager may send you new findings or a conflict to fix. Rebase only on a real conflict, as its own command, then `git push --force-with-lease`.
+
+## Never
+
+- Merge, enable auto-merge, approve, or push to the default branch.
+- Change the ticket's labels; the runner and the clerk own them.
+- Edit the brief, or work on another ticket.
+- Ask the owner something the brief, the repo or a command can answer.

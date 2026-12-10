@@ -21,6 +21,7 @@ import { FakeClock, tempDir, tempPaths } from "./helpers.js";
 const TRACK = "o/r#1";
 const HEAD = "a".repeat(40);
 const NEW_HEAD = "b".repeat(40);
+const BRIEFED = "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
 
 /** A track o/r#1 with tickets o/r#2..; the labels Klyro needs already exist. */
 async function world(tickets: Record<string, string[]> = {}, switches: Record<string, string> = {}) {
@@ -29,7 +30,7 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
     gh.repoLabels.set("o/r", (gh.repoLabels.get("o/r") ?? new Set()).add(`klyro:${name}`));
   }
   gh.addIssue(TRACK, { labels: ["klyro:track"], subIssues: Object.keys(tickets) });
-  for (const [ref, labels] of Object.entries(tickets)) gh.addIssue(ref, { labels });
+  for (const [ref, labels] of Object.entries(tickets)) gh.addIssue(ref, { labels, body: BRIEFED });
   const dir = await tempDir();
   const clock = new FakeClock();
   const client = createGitHubClient({ token: "t", fetch: gh.fetch, throttle: false, onWarn: () => {} });
@@ -151,6 +152,27 @@ describe("runner", () => {
     const outcome = await w.runner().run();
     expect(outcome).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#2")] });
     expect(w.labels("o/r#2")).toEqual(["klyro:working"]);
+  });
+
+  it("skips a ready ticket without a complete brief and claims the next one in the track", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"], "o/r#3": ["klyro:ready"], "o/r#4": ["klyro:ready"] });
+    w.gh.issue("o/r#2").body = "Just a title, labelled ready by hand.";
+    w.gh.issue("o/r#3").body = "<!-- klyro:brief -->\n## Goal\n\nG\n<!-- /klyro:brief -->";
+    const outcome = await w.runner().run();
+    expect(outcome).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#4")], failed: [] });
+    if (outcome.kind !== "ran") throw new Error("expected a run");
+    expect(outcome.notes).toContain("o/r#2: not claimed: it has no brief");
+    expect(outcome.notes.find((n) => n.startsWith("o/r#3: not claimed:"))).toMatch(/Acceptance" is missing/);
+    expect(w.labels("o/r#2")).toEqual(["klyro:ready"]);
+    expect(w.labels("o/r#3")).toEqual(["klyro:ready"]);
+  });
+
+  it("does not claim a ticket whose brief has no end marker", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    w.gh.issue("o/r#2").body = "<!-- klyro:brief -->\n## Goal\n\nG";
+    const outcome = await w.runner().run();
+    expect(outcome).toMatchObject({ kind: "nothing" });
+    expect(w.started).toEqual([]);
   });
 
   it("exits at once while another runner holds the lock", async () => {

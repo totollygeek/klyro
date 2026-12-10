@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
+import { registerBriefCommands } from "./commands/briefs.js";
 import { registerPipelineCommands } from "./commands/pipeline.js";
 import { registerSessionCommands } from "./commands/sessions.js";
 import { registerTrackCommands } from "./commands/tracks.js";
@@ -26,6 +27,8 @@ export interface ProgramDeps extends ContextDeps {
   readonly interactive: (argv: readonly string[]) => Promise<number>;
   /** What `klyro install` schedules with; tests pass a fake scheduler. */
   readonly install?: InstallDeps;
+  /** Reads standard input; tests pass the text. */
+  readonly stdin?: () => Promise<string>;
 }
 
 function defaultDeps(): ProgramDeps {
@@ -117,6 +120,14 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     bin: fileURLToPath(new URL("./bin.js", import.meta.url)),
   };
   registerPipelineCommands(program, deps, { out: deps.out, fail: deps.fail, install });
+  registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
 
   return program;
+}
+
+async function readStdin(): Promise<string> {
+  if (process.stdin.isTTY) return "";
+  const chunks: Buffer[] = [];
+  for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
+  return Buffer.concat(chunks).toString("utf8");
 }
