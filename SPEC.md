@@ -117,11 +117,12 @@ The session keeps working on other things and picks up the answer when it arrive
 
 ### Web UI
 
-React and Vite, served by the web server. The app lives in `web/`; `./zuke ui` builds it into `dist/ui`, and the server serves that folder. Its addresses are `/now`, `/decisions` (also `/inbox`), `/shipped` and `/settings`.
+React and Vite, served by the web server. The app lives in `web/`; `./zuke ui` builds it into `dist/ui`, and the server serves that folder. Its addresses are `/now`, `/decisions` (also `/inbox`), `/shipped`, `/settings` and `/updates`.
 
 - **Now:** what needs the owner, each track's tickets in columns by status, working sessions, and the health checks (setup, scheduled jobs, listening managers). A track is read from GitHub at most once a minute, and the setup checks run at most every five minutes, unless the owner presses Refresh.
 - **Decisions:** the inbox.
 - **Shipped:** tickets merged in the last 7 days, by day in the owner's time zone, from the clerk's `merged` events.
+- **Updates:** what an update would bring, from each PR's changelog entry, and a button that updates Klyro (see "Updating").
 - **Settings:** track switches, away hours, time zone, session limits, models and effort per role. Each change shows the CLI command it runs, before and after saving. The page and the CLI change settings through one service: it takes a lock on the file it changes and appends one line per change to `settings.log`. Turning a track's passkey requirement off, or its merges on without asking, asks once more.
 
 ### Remote access
@@ -194,6 +195,16 @@ The jobs run `dist/bin.js` from the owner's clone with the Node that ran `klyro 
 4. Still holding those locks, if any job is scheduled, it runs `klyro install` again. That restarts the kept-running inbox and records the Node running the update. It ends with `klyro doctor`.
 
 The compile step stamps `dist/build.json` with its commit. `klyro doctor` warns when the clone is behind the branch it tracks, or the stamp names another commit.
+
+Every run, from the terminal or the page, writes its status to `<state>/update/status.json` and its output to `<state>/update/update.log`; the next run replaces both.
+
+**Updates page and changelog.** Each pull request to Klyro adds one entry, `changes/<branch-name>.md`, with a `type` (`feature`, `fix` or `change`) and a sentence or two for the owner (format in `changes/README.md`). On a pull request, the build's `changelog` target fails without one. The web app's Updates view (`/updates`) lists:
+
+- what an update would bring: the entries added on the tracked branch since the clone's commit, newest first, each credited to its PR's merge commit, plus how many commits came without one;
+- the entries already installed;
+- the last update's status and output.
+
+"Check now" fetches the tracked branch; the hourly `daily` job also fetches, with no model call, so the list stays current. "Update" starts `klyro update --from-page` outside the inbox job (a new session on macOS; its own `systemd-run --user` unit on Linux), because the update's `klyro install` restarts the inbox. The page polls the status until the server is back. It refuses while an update runs, and for the same clones `klyro update` refuses.
 
 ### Linux
 

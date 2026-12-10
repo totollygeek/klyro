@@ -4,12 +4,14 @@ import { Now } from "./views/Now";
 import { Settings } from "./views/Settings";
 import { Sessions } from "./views/Sessions";
 import { Shipped } from "./views/Shipped";
+import { Updates } from "./views/Updates";
 
 export const VIEWS = [
   { path: "/now", label: "Now" },
   { path: "/decisions", label: "Decisions" },
   { path: "/shipped", label: "Shipped" },
   { path: "/settings", label: "Settings" },
+  { path: "/updates", label: "Updates" },
 ] as const;
 
 /** Over Tailscale only the inbox and the session list are served. */
@@ -70,6 +72,7 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
         {path === "/decisions" && <Decisions />}
         {path === "/shipped" && <Shipped />}
         {path === "/settings" && <Settings />}
+        {path === "/updates" && <Updates />}
         {path === "/sessions" && <Sessions />}
       </main>
     </div>

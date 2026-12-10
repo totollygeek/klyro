@@ -345,6 +345,7 @@ describe("klyro daily", () => {
     expect(lines[0]).toBe(`snapshot: wrote ${join(snapshots, "klyro-snapshot-2026-12-10.tar.gz")}`);
     expect(lines[1]).toBe("triage: started klyro-triage for 1 entry");
     expect(lines[2]).toMatch(/^scorecard: wrote .*scorecard-2026-12-10\.md$/);
+    expect(lines[3]).toMatch(/^updates: /);
     expect(failed).toBe(false);
     expect(tmux.some((a) => a.includes("new-session") && a.includes("klyro-triage"))).toBe(true);
 

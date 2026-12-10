@@ -27,12 +27,16 @@ import { AwayMode } from "./away.js";
 import { detectPlatform, type Platform } from "./platform/index.js";
 import { SettingsService } from "./settings.js";
 import { WebViews } from "./web/views.js";
+import { UpdatesService } from "./updates.js";
+import { CLONE_ROOT } from "./root.js";
 
 export interface ContextDeps {
   readonly env: Env;
   readonly paths: KlyroPaths;
   readonly run: Runner;
   readonly clock?: Clock;
+  /** The clone Klyro runs from; tests pass a temporary one. */
+  readonly root?: string;
   /** Lets tests reach a fake GitHub. */
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
 }
@@ -57,6 +61,17 @@ export function settingsService(deps: Pick<ContextDeps, "paths" | "clock">): Set
     registry: trackRegistry(deps.paths),
     logFile: join(deps.paths.stateDir, "settings.log"),
     clock: deps.clock ?? systemClock,
+  });
+}
+
+/** What the web app's Updates view reads and does, for the clone Klyro runs from. */
+export function updatesService(deps: ContextDeps): UpdatesService {
+  return new UpdatesService({
+    root: deps.root ?? CLONE_ROOT,
+    stateDir: deps.paths.stateDir,
+    run: deps.run,
+    node: process.execPath,
+    launch: (argv) => detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths, env: deps.env }).detach(argv),
   });
 }
 

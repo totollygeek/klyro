@@ -16,6 +16,7 @@ import { loadConfig } from "../src/config.js";
 import { SettingsService } from "../src/settings.js";
 import { WebViews } from "../src/web/views.js";
 import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
+import { UpdateRefused, type UpdatesService } from "../src/updates.js";
 import { sampleDecision } from "./decision-fixtures.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
 import { FakeClock, tempDir, tempPaths } from "./helpers.js";
@@ -25,7 +26,7 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await s.close();
 });
 
-async function serve(options: { ui?: boolean } = {}) {
+async function serve(options: { ui?: boolean; updates?: UpdatesService } = {}) {
   const dir = await tempDir();
   const uiDir = join(dir, "ui");
   if (options.ui !== false) {
@@ -66,7 +67,7 @@ async function serve(options: { ui?: boolean } = {}) {
     settings,
     clock,
   });
-  const server = await startInboxServer({ inbox, passkeys, clock, port: 0, views, settings, uiDir });
+  const server = await startInboxServer({ inbox, passkeys, clock, port: 0, views, settings, uiDir, ...(options.updates !== undefined ? { updates: options.updates } : {}) });
   servers.push(server);
   const origin = `http://localhost:${server.port}`;
   const api = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -95,7 +96,7 @@ function raw(port: number, path: string, headers: Record<string, string>): Promi
 describe("inbox server", () => {
   it("serves the web app as localhost only, with a strict CSP", async () => {
     const { server, origin } = await serve();
-    for (const path of ["/now", "/decisions", "/shipped", "/settings", "/inbox"]) {
+    for (const path of ["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox"]) {
       const page = await fetch(`${origin}${path}`);
       expect(page.status).toBe(200);
       expect(await page.text()).toContain("/assets/app-1a2b.js");
@@ -339,5 +340,34 @@ describe("guard for decisions", () => {
     ["curl -s http://localhost:6767/api/decisions -H 'X-Klyro: 1'", "manager"],
   ])("allows %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeUndefined();
+  });
+
+  it("serves the Updates view and starts an update, refusing one the service refuses", async () => {
+    const view = { behind: 1, available: [], installed: [], unlisted: 1, log: [] };
+    let starts = 0;
+    let refuse = false;
+    const updates = {
+      view: async () => view,
+      check: async () => ({ ...view, fetchedAt: "2026-12-10T12:00:00.000Z" }),
+      start: async () => {
+        if (refuse) throw new UpdateRefused("an update is already running");
+        starts += 1;
+        return view;
+      },
+    } as unknown as UpdatesService;
+    const { api } = await serve({ updates });
+    expect(await api("/api/updates")).toMatchObject({ status: 200, body: view });
+    expect(await api("/api/updates/check", {})).toMatchObject({ status: 200, body: { fetchedAt: "2026-12-10T12:00:00.000Z" } });
+    expect((await api("/api/updates/run", {})).status).toBe(202);
+    expect(starts).toBe(1);
+    refuse = true;
+    expect(await api("/api/updates/run", {})).toMatchObject({ status: 409, body: { error: "an update is already running" } });
+    expect((await api("/api/updates/run", { force: true })).status).toBe(400);
+    expect(starts).toBe(1);
+  });
+
+  it("has no Updates routes when the server has no updates service", async () => {
+    const { api } = await serve();
+    expect((await api("/api/updates")).status).toBe(405);
   });
 });

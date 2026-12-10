@@ -61,6 +61,9 @@ export interface UpdateResult {
   readonly updated: boolean;
   /** Whether the `klyro doctor` run after the update found a failure. */
   readonly doctorFailed: boolean;
+  /** The commit the clone was at, and the one it is at now. */
+  readonly from?: string;
+  readonly to?: string;
 }
 
 /**
@@ -92,7 +95,7 @@ export async function runUpdate(deps: UpdateDeps): Promise<UpdateResult> {
   const stamp = await readBuildStamp(deps.root);
   if (head === target && stamp?.commit === head && !stamp.dirty && deps.force !== true) {
     deps.out(`already up to date at ${short(head)}`);
-    return { updated: false, doctorFailed: false };
+    return { updated: false, doctorFailed: false, from: head, to: head };
   }
   if (!(await git.isAncestor(head, target))) {
     throw new UpdateError(`this checkout has commits ${upstream} does not; update it by hand`);
@@ -131,7 +134,7 @@ export async function runUpdate(deps: UpdateDeps): Promise<UpdateResult> {
   deps.out(head === target ? `rebuilt ${short(head)}` : `updated ${short(head)} to ${short(target)}`);
   const doctor = await deps.klyro(["doctor"]);
   print(deps, doctor.stdout);
-  return { updated: true, doctorFailed: doctor.code !== 0 };
+  return { updated: true, doctorFailed: doctor.code !== 0, from: head, to: target };
 }
 
 async function reinstall(deps: UpdateDeps): Promise<void> {

@@ -196,3 +196,63 @@ export interface SessionsResponse {
   readonly sessions: readonly SessionRow[];
   readonly error?: string;
 }
+
+/** What a changelog entry says a PR did. */
+export const CHANGE_TYPES = ["feature", "fix", "change"] as const;
+export type ChangeType = (typeof CHANGE_TYPES)[number];
+
+/** One PR's changelog entry, as the Updates view lists it. */
+export interface ChangeEntry {
+  readonly type: ChangeType;
+  readonly text: string;
+  /** The entry's path, e.g. `changes/web-updates.md`. */
+  readonly file: string;
+  /** The commit on the tracked branch that brought the entry in: the PR's merge or squash commit. */
+  readonly commit: string;
+  /** When that commit was made, ISO 8601. */
+  readonly date: string;
+  /** The PR's number, read from the merge commit's subject; absent for a direct push. */
+  readonly pr?: number;
+}
+
+export type UpdateState = "running" | "succeeded" | "failed" | "interrupted";
+
+/** The last `klyro update` run, from the CLI or the page. */
+export interface UpdateStatus {
+  readonly state: UpdateState;
+  readonly startedAt: string;
+  readonly finishedAt?: string;
+  readonly by: "cli" | "page";
+  readonly pid: number;
+  readonly from?: string;
+  readonly to?: string;
+  /** Why it failed, or what it did. */
+  readonly message?: string;
+}
+
+export interface UpdatesView {
+  /** The commit the clone is at, and the one dist/ was built from. */
+  readonly commit?: string;
+  readonly built?: string;
+  /** The remote branch the clone follows, e.g. `origin/main`. */
+  readonly upstream?: string;
+  /** How many PRs (commits on the branch itself) the clone is behind it, as last fetched. */
+  readonly behind: number;
+  /** When the clone last fetched, ISO 8601. */
+  readonly fetchedAt?: string;
+  /** What an update brings, newest first. */
+  readonly available: readonly ChangeEntry[];
+  /** The newest changes already in place. */
+  readonly installed: readonly ChangeEntry[];
+  /** Commits an update brings that left no changelog entry (older ones, or direct pushes). */
+  readonly unlisted: number;
+  /** Where the PR links point, e.g. `https://github.com/owner/repo`. */
+  readonly repoUrl?: string;
+  /** Why the page cannot update this clone, when it cannot. */
+  readonly blocked?: string;
+  readonly update?: UpdateStatus;
+  /** Set when "Check now" could not fetch, so the list may be out of date. */
+  readonly fetchFailed?: boolean;
+  /** The last lines of the last update's output. */
+  readonly log: readonly string[];
+}

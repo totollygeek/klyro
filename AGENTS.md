@@ -4,6 +4,7 @@ Klyro runs Claude Code sessions on the owner's own machine and takes GitHub issu
 
 - Build and test only through Zuke: `./zuke` runs the full check CI runs. There are no npm scripts.
 - Pin new dependencies to an exact version published more than about 7 days ago.
+- Every pull request adds a changelog entry, `changes/<branch-name>.md`, written for the owner: [changes/README.md](changes/README.md) has the format. The `changelog` target fails a pull request without one, and the owner reads the entries on the Updates page before updating.
 
 ## Token cost
 
