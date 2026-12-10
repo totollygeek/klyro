@@ -53,6 +53,7 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
   const sessions: SessionView[] = [];
   const started: IssueRef[] = [];
   let startError: Error | undefined;
+  let githubDown = false;
   const sessionHost = {
     list: async () => sessions,
     startWorker: async (ref: IssueRef) => {
@@ -87,7 +88,10 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
         linked: (t) => fetchLinkedPulls(client, t),
         merge: (p, sha) => squashMerge(client, p, sha),
         closeIssue: (r) => closeIssue(client, r),
-        viewer: async () => "owner",
+        viewer: async () => {
+          if (githubDown) throw new Error("Bad credentials");
+          return "owner";
+        },
       },
       state,
       stateDir: dir,
@@ -111,6 +115,9 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
     log,
     sessions,
     started,
+    setGithubDown: (down: boolean) => {
+      githubDown = down;
+    },
     failStart: (e: Error) => {
       startError = e;
     },
@@ -588,6 +595,36 @@ describe("clerk", () => {
       w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "idle", since }), view("w-3", "worker", "o/r#3", { state: "idle", since }));
       await w.clerk().run();
       expect((await w.log()).filter((e) => e.type.startsWith("worker-")).map((e) => [e.type, e.ticket])).toEqual([["worker-idle", "o/r#2"]]);
+    });
+
+    it("does not take a worker that waits for its draft PR's checks for idle, but does once they are done", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"], isDraft: true, checks: "PENDING" });
+      w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "idle", since: w.clock.now() - REPORT_AFTER_MS }));
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-"))).toEqual([]);
+      pull.checks = "SUCCESS";
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-")).map((e) => e.type)).toEqual(["worker-idle"]);
+    });
+
+    it("keeps watching sessions when GitHub cannot be reached, from the last-known tickets", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      w.sessions.push(manager(), view("w-2", "worker", "o/r#2", { state: "working", since: w.clock.now() }));
+      await w.clerk().run();
+      w.setGithubDown(true);
+      w.sessions[1] = view("w-2", "worker", "o/r#2", { state: "idle", since: w.clock.now() - REPORT_AFTER_MS });
+      const report = await w.clerk().run();
+      expect(report.notes).toContain("GitHub could not be reached (Bad credentials); PRs are followed next run");
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-")).map((e) => [e.type, e.ticket])).toEqual([["worker-idle", "o/r#2"]]);
+    });
+
+    it("counts a quiet manager as listening: its events wait for it, and the workers are not all raised at once", async () => {
+      const w = await world({ "o/r#2": ["klyro:working"] }, { readyFloor: "0" });
+      w.sessions.push(manager({ state: "quiet", since: 0 }), view("w-2", "worker", "o/r#2", { state: "waiting-input", since: w.clock.now() - REPORT_AFTER_MS }));
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type.startsWith("worker-")).map((e) => e.type)).toEqual(["worker-waiting"]);
+      expect(await escalated(w.dir)).toEqual([]);
     });
 
     it("raises a worker question left unanswered, without sending it again", async () => {

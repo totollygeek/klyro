@@ -36,8 +36,11 @@ export const REPORT_AFTER_MS = 2 * 60_000;
  */
 export const ESCALATE_MS = 20 * 60_000;
 
-/** Activity states in which a manager can act on events. */
-const MANAGER_LISTENING: ReadonlySet<string> = new Set(["working", "idle"]);
+/**
+ * Activity states in which a manager will act on events. A quiet one may be in
+ * a long step and reads its events after; its own health check tells the owner.
+ */
+const MANAGER_LISTENING: ReadonlySet<string> = new Set(["working", "idle", "quiet"]);
 
 /** The GitHub calls the clerk makes for PRs; tests pass a fake. */
 export interface PullHost {
@@ -129,15 +132,18 @@ export class Clerk {
     const state = await this.deps.state.read();
     const report: ClerkReport = { busy: false, actions: [], notes: [], events: 0 };
     if (this.deps.dryRun !== true) await this.sendOutbox(state, report);
-    const viewer = await this.deps.pulls.viewer();
     const sessions = await this.deps.sessions.list();
     const workers = sessions.filter((v) => v.record.role === "worker" && LIVE.has(v.state));
     const entries = await this.deps.registry.list();
-    // Raised items of a track no longer followed go with it.
-    for (const [key, item] of Object.entries(state.escalated)) {
-      if (!entries.some((e) => formatIssueRef(e.ref).toLowerCase() === item.track.toLowerCase())) delete state.escalated[key];
+    let viewer: string | undefined;
+    try {
+      viewer = await this.deps.pulls.viewer();
+    } catch (error) {
+      // PRs wait for the next run; the session watch below needs no GitHub.
+      report.notes.push(`GitHub could not be reached (${(error as Error).message}); PRs are followed next run`);
     }
     for (const entry of entries) {
+      if (viewer === undefined) break;
       const name = formatIssueRef(entry.ref);
       let view;
       try {
@@ -149,6 +155,11 @@ export class Clerk {
       if (!view.fresh) {
         report.notes.push(`${name}: GitHub is rate limited; skipped until it answers`);
         continue;
+      }
+      // What the session watch reads: each ticket as GitHub shows it now.
+      for (const [key, info] of Object.entries(state.tickets)) if (info.track.toLowerCase() === name.toLowerCase()) delete state.tickets[key];
+      for (const ticket of view.track.tickets) {
+        state.tickets[formatIssueRef(ticket.ref).toLowerCase()] = { track: name, status: ticket.status, closed: ticket.closed, ciPending: false };
       }
       const save = () => (this.deps.dryRun === true ? Promise.resolve() : this.deps.state.write(state, this.deps.clock.now()));
       const run = new TrackRun(this.deps, state, report, entry.ref, entry.switches, viewer, save);
@@ -163,7 +174,6 @@ export class Clerk {
       if (!entry.switches.paused && !view.track.closed) {
         run.readyFloor(view.track.tickets.filter(isStartable).length);
       }
-      run.watchSessions(view.track.tickets, sessions);
       try {
         await run.flush();
       } catch (error) {
@@ -171,8 +181,66 @@ export class Clerk {
         report.notes.push(`${name}: events could not be written (${(error as Error).message}); retried next run`);
       }
     }
+    await this.watchSessions(state, report, sessions, entries.map((e) => formatIssueRef(e.ref)));
     if (this.deps.dryRun !== true) await this.deps.state.write(state, this.deps.clock.now());
     return report;
+  }
+
+  /**
+   * Watches each worker by what its session does (its hooks, transcript and
+   * screen; no model call), with each ticket's last-known status, so it runs
+   * even when GitHub cannot be read. A worker that waits on a prompt, ended
+   * its turn while its ticket is still being built, or went quiet is reported
+   * to its track's manager once per cause. When it is still stuck ESCALATE_MS
+   * later, or no manager is listening, it is raised to the owner. A worker
+   * question is already an event (`klyro worker ask`); it is raised when left
+   * unanswered.
+   */
+  private async watchSessions(state: ClerkState, report: ClerkReport, sessions: readonly SessionView[], tracks: readonly string[]): Promise<void> {
+    const now = this.deps.clock.now();
+    const pending = new Map<string, Array<{ key: string; event: NewEvent }>>();
+    state.escalated = {};
+    for (const worker of sessions) {
+      const activity = worker.activity;
+      if (worker.record.role !== "worker" || !LIVE.has(worker.state) || activity === undefined) continue;
+      const t = worker.record.ref;
+      const info = state.tickets[t.toLowerCase()];
+      const track = tracks.find((name) => name.toLowerCase() === (info?.track ?? worker.record.track ?? "").toLowerCase());
+      if (track === undefined || info?.closed === true) continue;
+      // Waiting in the background for its PR's checks is how a worker should wait: not idle.
+      const building = info?.status === "working" && !info.ciPending;
+      const cause = causeOf(activity.state, building);
+      if (cause === undefined || now - activity.since < REPORT_AFTER_MS) continue;
+      const name = worker.record.name;
+      const key = `${cause}:${name.toLowerCase()}:${activity.since}`;
+      const text = activityText(activityJson(activity), now);
+      if (cause !== "worker-question" && state.sent[key] === undefined) {
+        const list = pending.get(track) ?? [];
+        list.push({ key, event: { type: cause, ticket: t, session: name, detail: managerHint(cause, name, t, text) } });
+        pending.set(track, list);
+      }
+      // A question was sent when it was asked; another cause when this clerk first reported it.
+      const told = cause === "worker-question" ? activity.since : (state.sent[key] ?? now);
+      const manager = sessions.find((s) => s.record.role === "manager" && s.record.ref.toLowerCase() === track.toLowerCase());
+      // A quiet manager may be in a long step; its events wait for it, and its own health check warns the owner.
+      const listening =
+        manager !== undefined && manager.state === "running" && (manager.activity === undefined || MANAGER_LISTENING.has(manager.activity.state));
+      if (listening && now - told < ESCALATE_MS) continue;
+      const why = listening
+        ? `the manager has not cleared it in ${duration(now - told)}`
+        : `no manager is listening on ${track}${manager === undefined ? "" : ` (${manager.record.name} is ${manager.activity !== undefined ? activityText(activityJson(manager.activity), now) : manager.state})`}`;
+      state.escalated[key] = { track, ticket: t, session: name, state: activity.state, since: activity.since, at: now, text: `${t}: worker ${text}; ${why}` };
+    }
+    for (const [track, items] of pending) {
+      for (const { key } of items) state.sent[key] = now;
+      try {
+        if (this.deps.dryRun !== true) await this.deps.events.append(parseIssueRef(track), items.map((i) => i.event));
+        (report as { events: number }).events += items.length;
+      } catch (error) {
+        for (const { event } of items) state.outbox.push({ track, event: { ...event } });
+        report.notes.push(`${track}: session events could not be written (${(error as Error).message}); retried next run`);
+      }
+    }
   }
 }
 
@@ -191,8 +259,6 @@ function needsClerk(ticket: Ticket): boolean {
 /** The clerk's work on one track in one run; events are written together at the end. */
 class TrackRun {
   private readonly pending: Array<{ key: string; event: NewEvent }> = [];
-  /** Tickets this run moved from working to review: their workers are done building. */
-  private readonly movedToReview = new Set<string>();
 
   constructor(
     private readonly deps: ClerkDeps,
@@ -300,12 +366,14 @@ class TrackRun {
     // A reopened or new PR: forget that an earlier one was closed.
     for (const p of pulls) if (p.state === "closed") delete this.state.sent[`pr-closed:${formatIssueRef(p.ref).toLowerCase()}`];
     this.workerSeen(t);
+    const known = this.state.tickets[t.toLowerCase()];
+    if (known !== undefined) known.ciPending = open.checks === "pending";
     if (open.draft) return;
 
     const pr = formatIssueRef(open.ref);
     if (ticket.status === "working") {
       this.act(`move ${t} to review (${pr} is open)`);
-      this.movedToReview.add(t.toLowerCase());
+      if (known !== undefined) known.status = "review";
       if (!this.dry) await this.deps.tracks.setStatus(ticket.ref, "review", { from: ["working"] });
     }
     // Keyed by PR, so a run that failed to write it tries again.
@@ -614,55 +682,6 @@ class TrackRun {
     });
   }
 
-  /**
-   * Watches each worker of this track by what its session does (its hooks and
-   * transcript; no model call). A worker that waits on a prompt, ended its
-   * turn with no ready PR, or went quiet is reported to the manager once per
-   * cause. When it is still stuck ESCALATE_MS later, or no manager is
-   * listening, it is raised to the owner. A worker question is already an
-   * event (`klyro worker ask`); it is raised when left unanswered.
-   */
-  watchSessions(tickets: readonly Ticket[], sessions: readonly SessionView[]): void {
-    const track = formatIssueRef(this.track);
-    const manager = sessions.find((s) => s.record.role === "manager" && s.record.ref.toLowerCase() === track.toLowerCase());
-    const managerListening =
-      manager !== undefined && manager.state === "running" && (manager.activity === undefined || MANAGER_LISTENING.has(manager.activity.state));
-    for (const key of Object.keys(this.state.escalated)) {
-      if (this.state.escalated[key]?.track.toLowerCase() === track.toLowerCase()) delete this.state.escalated[key];
-    }
-    for (const ticket of tickets) {
-      if (ticket.closed) continue;
-      const t = formatIssueRef(ticket.ref);
-      const worker = sessions.find((s) => s.record.role === "worker" && LIVE.has(s.state) && sameRef(s.record.ref, ticket.ref));
-      const activity = worker?.activity;
-      if (worker === undefined || activity === undefined) continue;
-      const name = worker.record.name;
-      const building = ticket.status === "working" && !this.movedToReview.has(t.toLowerCase());
-      const cause = causeOf(activity.state, building);
-      if (cause === undefined || this.now - activity.since < REPORT_AFTER_MS) continue;
-      const key = `${cause}:${name.toLowerCase()}:${activity.since}`;
-      const text = activityText(activityJson(activity), this.now);
-      if (cause !== "worker-question") {
-        this.emit(key, { type: cause, ticket: t, session: name, detail: managerHint(cause, name, t, text) });
-      }
-      // A question was sent when it was asked; another cause when this clerk first reported it.
-      const told = cause === "worker-question" ? activity.since : (this.state.sent[key] ?? this.now);
-      if (managerListening && this.now - told < ESCALATE_MS) continue;
-      const why = managerListening
-        ? `the manager has not cleared it in ${duration(this.now - told)}`
-        : `no manager is listening on ${track}${manager === undefined ? "" : ` (${manager.record.name} is ${manager.activity !== undefined ? activityText(activityJson(manager.activity), this.now) : manager.state})`}`;
-      this.state.escalated[key] = {
-        track,
-        ticket: t,
-        session: name,
-        state: activity.state,
-        since: activity.since,
-        at: this.now,
-        text: `${t}: worker ${text}; ${why}`,
-      };
-    }
-  }
-
   /** Wakes the manager once each time startable tickets drop below the track's floor. */
   readyFloor(startable: number): void {
     const key = `ready-low:${formatIssueRef(this.track).toLowerCase()}`;
@@ -710,9 +729,6 @@ function managerHint(cause: Exclude<WorkerCause, "worker-question">, name: strin
   }
 }
 
-function sameRef(text: string, ref: IssueRef): boolean {
-  return text.toLowerCase() === formatIssueRef(ref).toLowerCase();
-}
 
 function isClerkMergeQuestion(decision: Decision): boolean {
   return decision.posted.session === "clerk" && decision.posted.kind === "approval" && decision.posted.id.startsWith("merge-");

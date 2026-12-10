@@ -37,8 +37,24 @@ const stateSchema = z.strictObject({
     .default([]),
   /** Owner merge approvals, keyed `<pr>@<head sha>`: a push makes them stale. */
   approvals: z.record(z.string(), z.number()).default({}),
-  /** Stuck workers raised to the owner, keyed by cause; rebuilt for each track the clerk reads. */
+  /** Stuck workers raised to the owner, keyed by cause; rebuilt on each run. */
   escalated: z.record(z.string(), escalationSchema).default({}),
+  /**
+   * Each ticket as last read from GitHub, keyed by its lowercased ref, so the
+   * session watch runs on local inputs even when GitHub cannot be reached.
+   */
+  tickets: z
+    .record(
+      z.string(),
+      z.strictObject({
+        track: z.string(),
+        status: z.string(),
+        closed: z.boolean(),
+        /** It has an open PR whose checks are still running: a worker that waits on them is not idle. */
+        ciPending: z.boolean(),
+      }),
+    )
+    .default({}),
 });
 
 export type ClerkState = z.infer<typeof stateSchema>;
@@ -47,7 +63,7 @@ export type ClerkState = z.infer<typeof stateSchema>;
 const SENT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 export function emptyState(): ClerkState {
-  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {} };
+  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {} };
 }
 
 /**

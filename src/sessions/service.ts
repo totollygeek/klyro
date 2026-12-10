@@ -7,7 +7,15 @@ import type { KlyroConfig } from "../config.js";
 import { ensurePrivateDir } from "../fsutil.js";
 import { withLock } from "../lock.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
-import { activityFile, deriveActivity, readActivity, type SessionActivity, transcriptMtime } from "./activity.js";
+import {
+  activityFile,
+  deriveActivity,
+  menuOptions,
+  readActivity,
+  type SessionActivity,
+  screenChangedAt,
+  transcriptMtime,
+} from "./activity.js";
 import type { Workspaces } from "./git.js";
 import type { Role, SessionRecord, SessionRegistry } from "./registry.js";
 import type { Tmux, TmuxSession } from "./tmux.js";
@@ -174,31 +182,36 @@ export class SessionService {
   async list(): Promise<SessionView[]> {
     const [records, live] = await Promise.all([this.deps.registry.list(), this.deps.tmux.list()]);
     const byName = new Map(live.map((s) => [s.name, s]));
-    return Promise.all(records.map(async (record) => this.withActivity(await this.withTrust(view(record, byName.get(record.name))))));
+    return Promise.all(records.map((record) => this.withScreen(view(record, byName.get(record.name)))));
   }
 
-  /** Adds what the session is doing; a record or transcript that cannot be read counts as none. */
-  private async withActivity(v: SessionView): Promise<SessionView> {
+  /**
+   * Reads a running session's screen once: a prompt at its bottom sets the
+   * state, and whether it changed since the last look counts as a sign of life.
+   * Then adds what the session is doing; anything that cannot be read counts as none.
+   */
+  private async withScreen(v: SessionView): Promise<SessionView> {
+    const now = this.deps.clock.now();
+    let state = v.state;
+    let changedAt: number | undefined;
+    if (v.state === "running") {
+      const screen = await this.deps.tmux.capture(v.record.name).catch(() => undefined);
+      if (screen !== undefined) {
+        state = screenState(screen);
+        changedAt = await screenChangedAt(this.deps.stateDir, v.record.name, screen, now).catch(() => undefined);
+      }
+    }
     const record = await readActivity(this.deps.stateDir, v.record.name).catch(() => undefined);
     const mtime = await transcriptMtime(record?.transcriptPath);
     const activity = deriveActivity({
-      tmux: v.state,
+      tmux: state,
       ...(record !== undefined ? { record } : {}),
       ...(mtime !== undefined ? { transcriptMtime: mtime } : {}),
+      ...(changedAt !== undefined ? { screenChangedAt: changedAt } : {}),
       startedAt: Date.parse(v.record.startedAt),
-      now: this.deps.clock.now(),
+      now,
     });
-    return { ...v, activity };
-  }
-
-  /** Reads only the bottom of the visible screen, where Claude Code draws its menus. */
-  private async withTrust(v: SessionView): Promise<SessionView> {
-    if (v.state !== "running") return v;
-    const screen = await this.deps.tmux.capture(v.record.name).catch(() => "");
-    const bottom = screen.trimEnd().split("\n").slice(-25).join("\n");
-    if (TRUST_PROMPT.test(bottom)) return { ...v, state: "needs-trust" };
-    if (MENU_PROMPT.test(bottom)) return { ...v, state: "needs-attention" };
-    return v;
+    return { ...v, state, activity };
   }
 
   /** Finds a session by its name, or by the ticket or track it runs. */
@@ -247,16 +260,20 @@ export class SessionService {
    */
   async choose(nameOrRef: string, option: number): Promise<SessionView> {
     if (!Number.isInteger(option) || option < 1 || option > 9) throw new SessionError("the option is a number from 1 to 9, as the menu shows it");
+    if (this.deps.tmux.sendKey === undefined) throw new SessionError("this tmux host cannot send a key");
     const session = await this.find(nameOrRef);
-    if (session.state === "needs-trust") {
+    if (session.state === "exited" || session.state === "gone") throw new SessionError(`${session.record.name} is ${session.state}`);
+    // One read decides, right before the key: the menu shown now, not the one `find` saw.
+    const screen = await this.deps.tmux.capture(session.record.name);
+    const state = screenState(screen);
+    if (state === "needs-trust") {
       throw new SessionError(`${session.record.name} waits for the owner to trust its folder; only the owner answers that`);
     }
-    if (session.state !== "needs-attention") throw new SessionError(`${session.record.name} shows no menu that waits for a choice (it is ${session.state})`);
-    const bottom = (await this.deps.tmux.capture(session.record.name)).trimEnd().split("\n").slice(-25).join("\n");
-    if (!new RegExp(`^[\\s❯>]*${option}\\.\\s`, "m").test(bottom)) {
+    const options = state === "needs-attention" ? menuOptions(screen) : [];
+    if (options.length === 0) throw new SessionError(`${session.record.name} shows no menu that waits for a choice`);
+    if (!options.includes(option)) {
       throw new SessionError(`${session.record.name}'s menu has no option ${option}; read it with \`klyro session peek ${session.record.name}\``);
     }
-    if (this.deps.tmux.sendKey === undefined) throw new SessionError("this tmux host cannot send a key");
     await this.deps.tmux.sendKey(session.record.name, String(option));
     return session;
   }
@@ -365,6 +382,14 @@ export class SessionService {
     }
     return { record, state: "running" };
   }
+}
+
+/** What the bottom of a running session's screen says: a trust prompt, another menu, or neither. */
+function screenState(screen: string): SessionState {
+  const bottom = screen.trimEnd().split("\n").slice(-25).join("\n");
+  if (TRUST_PROMPT.test(bottom)) return "needs-trust";
+  if (MENU_PROMPT.test(bottom)) return "needs-attention";
+  return "running";
 }
 
 function view(record: SessionRecord, live: TmuxSession | undefined): SessionView {

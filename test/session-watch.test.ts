@@ -4,15 +4,20 @@ import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { parseConfig } from "../src/config.js";
 import { EventBus } from "../src/events/bus.js";
+import { ACTIVITY_HOOKS, runActivityHook } from "../src/plugin/activity-hook.js";
 import { guardBash } from "../src/plugin/hooks.js";
 import {
   type ActivityRecord,
   activityFile,
   deriveActivity,
+  menuOptions,
   QUIET_MS,
   RECORD_TOLERANCE_MS,
   readActivity,
   recordActivity,
+  screenChangedAt,
+  screenDigest,
+  transcriptMtime,
 } from "../src/sessions/activity.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
 import { SessionService } from "../src/sessions/service.js";
@@ -47,13 +52,28 @@ describe("deriveActivity", () => {
     expect(deriveActivity({ ...base, record: rec("prompt", T0 - MIN), now: T0 }).state).toBe("working");
   });
 
-  it("waits for permission from a notification newer than the last write, or from a menu on screen", () => {
+  it("waits for permission only while the screen shows the menu, with the notification's time and text", () => {
     const prompt = rec("notification", T0 - 12 * MIN, { notificationType: "permission_prompt", message: "Claude needs your permission to use Bash" });
     // The hook's own transcript lines land just after it: within the tolerance it still counts.
-    const waiting = deriveActivity({ ...base, record: prompt, transcriptMtime: T0 - 12 * MIN + RECORD_TOLERANCE_MS, now: T0 });
+    const waiting = deriveActivity({ ...base, tmux: "needs-attention", record: prompt, transcriptMtime: T0 - 12 * MIN + RECORD_TOLERANCE_MS, now: T0 });
     expect(waiting).toEqual({ state: "waiting-permission", since: T0 - 12 * MIN, detail: "Claude needs your permission to use Bash" });
     expect(activityText({ state: waiting.state, since: new Date(waiting.since).toISOString() }, T0)).toBe("waiting for permission 12 min");
     expect(deriveActivity({ ...base, tmux: "needs-attention", transcriptMtime: T0 - 3 * MIN, now: T0 })).toEqual({ state: "waiting-permission", since: T0 - 3 * MIN });
+  });
+
+  it("takes an answered permission prompt followed by a long command for work, not a wait", () => {
+    // Answered 6 minutes ago; the allowed command still runs and writes nothing.
+    const prompt = rec("notification", T0 - 6 * MIN, { notificationType: "permission_prompt" });
+    expect(deriveActivity({ ...base, record: prompt, transcriptMtime: T0 - 6 * MIN, now: T0 })).toEqual({ state: "working", since: T0 - 6 * MIN });
+    expect(deriveActivity({ ...base, record: prompt, transcriptMtime: T0 - 6 * MIN, now: T0 + 5 * MIN }).state).toBe("quiet");
+  });
+
+  it("stays working while the screen keeps changing, though the transcript is still", () => {
+    const still = { ...base, transcriptMtime: T0 - 30 * MIN, now: T0 };
+    expect(deriveActivity({ ...still, screenChangedAt: T0 - MIN })).toEqual({ state: "working", since: T0 - 30 * MIN });
+    expect(deriveActivity({ ...still, screenChangedAt: T0 - QUIET_MS - 1 })).toEqual({ state: "quiet", since: T0 - QUIET_MS - 1 });
+    // A screen change never hides a turn end.
+    expect(deriveActivity({ ...still, record: rec("stop", T0 - 30 * MIN), screenChangedAt: T0 }).state).toBe("idle");
   });
 
   it("waits for input on a question dialog or AskUserQuestion", () => {
@@ -90,6 +110,39 @@ describe("deriveActivity", () => {
   });
 });
 
+describe("liveness and menus", () => {
+  it("counts a write to a subagent's transcript as the session's", async () => {
+    const dir = await tempDir();
+    const main = join(dir, "abc.jsonl");
+    await writeFile(main, "{}\n");
+    await utimes(main, (T0 - 30 * MIN) / 1000, (T0 - 30 * MIN) / 1000);
+    expect(await transcriptMtime(main)).toBe(T0 - 30 * MIN);
+    await mkdir(join(dir, "abc", "subagents"), { recursive: true });
+    const sub = join(dir, "abc", "subagents", "agent-1.jsonl");
+    await writeFile(sub, "{}\n");
+    await utimes(sub, (T0 - MIN) / 1000, (T0 - MIN) / 1000);
+    expect(await transcriptMtime(main)).toBe(T0 - MIN);
+  });
+
+  it("sees the screen change when output is printed, not when the status line ticks", async () => {
+    const dir = await tempDir();
+    const screen = (body: string, ticker: string) => `${body}\n✻ Running… (${ticker} · esc to interrupt)\n> \n`;
+    expect(await screenChangedAt(dir, "s", screen("building", "1m 2s"), T0)).toBeUndefined();
+    expect(screenDigest(screen("building", "1m 2s"))).toBe(screenDigest(screen("building", "9m 40s")));
+    // Only the ticker moved: no change seen yet.
+    expect(await screenChangedAt(dir, "s", screen("building", "5m 3s"), T0 + 5 * MIN)).toBeUndefined();
+    expect(await screenChangedAt(dir, "s", screen("building\nPASS test/a.test.ts", "8m"), T0 + 8 * MIN)).toBe(T0 + 8 * MIN);
+    expect(await screenChangedAt(dir, "s", screen("building\nPASS test/a.test.ts", "9m"), T0 + 9 * MIN)).toBe(T0 + 8 * MIN);
+  });
+
+  it("finds a menu's options by its cursor, never a numbered list in the session's own text", () => {
+    const text = "Plan:\n1. read the brief\n2. write the parser\n3. run the tests\n";
+    expect(menuOptions(text)).toEqual([]);
+    const menu = `${text}\nBash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. Yes, and don't ask again for rm\n     commands in this folder\n  3. No, and tell Claude what to do differently (esc)\n`;
+    expect(menuOptions(menu)).toEqual([1, 2, 3]);
+  });
+});
+
 describe("recordActivity", () => {
   it("keeps the transcript path, keeps a worker's question through its Stop, and an idle prompt never hides a wait", async () => {
     const dir = await tempDir();
@@ -100,6 +153,7 @@ describe("recordActivity", () => {
       event: "worker-ask",
       at: new Date(T0 + 2 * MIN).toISOString(),
       askedAt: new Date(T0 + MIN).toISOString(),
+      question: "Which cache?",
       message: "Which cache?",
       transcriptPath: "/t.jsonl",
     });
@@ -110,12 +164,28 @@ describe("recordActivity", () => {
     expect(await readActivity(dir, "s")).toEqual({ event: "prompt", at: new Date(T0 + 4 * MIN).toISOString(), transcriptPath: "/t.jsonl" });
   });
 
+  it("carries an open question through a permission prompt, so the Stop after it still waits on the manager", async () => {
+    const dir = await tempDir();
+    await recordActivity(dir, "s", { event: "worker-ask", message: "Which cache?" }, T0);
+    await recordActivity(dir, "s", { event: "notification", notificationType: "permission_prompt", message: "Claude needs your permission to use Bash" }, T0 + MIN);
+    expect(await readActivity(dir, "s")).toMatchObject({ event: "notification", askedAt: new Date(T0).toISOString(), question: "Which cache?" });
+    await recordActivity(dir, "s", { event: "stop" }, T0 + 2 * MIN);
+    const record = await readActivity(dir, "s");
+    expect(record).toMatchObject({ event: "worker-ask", askedAt: new Date(T0).toISOString(), message: "Which cache?" });
+    if (record === undefined) throw new Error("no record");
+    expect(deriveActivity({ tmux: "running", record, transcriptMtime: T0 + 2 * MIN, startedAt: T0 - MIN, now: T0 + 3 * MIN })).toEqual({
+      state: "waiting-manager",
+      since: T0,
+      detail: "Which cache?",
+    });
+  });
+
   it("never uses a name that is not a session's as a path", () => {
     expect(() => activityFile("/s", "../../etc")).toThrow(/not a Klyro session name/);
   });
 });
 
-async function cli(env: Record<string, string>) {
+async function cli(env: Record<string, string>, runner = fakeRunner(() => undefined).run) {
   const paths = await tempPaths();
   await mkdir(paths.configDir, { recursive: true });
   await writeFile(paths.configFile, JSON.stringify({ timeZone: "UTC" }));
@@ -127,7 +197,7 @@ async function cli(env: Record<string, string>) {
       env,
       paths,
       clock,
-      run: fakeRunner(() => undefined).run,
+      run: runner,
       out: (t) => {
         out += t;
       },
@@ -165,6 +235,14 @@ describe("activity hooks", () => {
     // Unreadable input still records, and never fails the session.
     expect(await k.run(["hook", "stop"], "not json")).toBe("");
     expect(await readActivity(k.paths.stateDir, "klyro-worker-a")).toMatchObject({ event: "stop", transcriptPath: "/p/u.jsonl" });
+  });
+
+  it("records nothing outside a Klyro session, and only for the activity hooks", async () => {
+    const dir = await tempDir();
+    await runActivityHook("stop", {}, "{}", dir, T0);
+    await runActivityHook("guard-bash", { KLYRO_SESSION: "s" }, "{}", dir, T0);
+    expect(await readActivity(dir, "s")).toBeUndefined();
+    expect([...ACTIVITY_HOOKS].sort()).toEqual(["notification", "session-end", "stop"]);
   });
 
   it("refuses a worker's AskUserQuestion always, pointing it at `klyro worker ask`", async () => {
@@ -215,8 +293,24 @@ describe("klyro worker ask", () => {
   });
 });
 
+describe("klyro session list --json", () => {
+  it("gives the activity's time as ISO, as the web API does", async () => {
+    const tmux = fakeRunner((program, args) => {
+      if (program !== "tmux") return undefined;
+      if (args.includes("list-panes")) return { stdout: `w|0||${(T0 - 60 * MIN) / 1000}\n` };
+      return { stdout: "" };
+    });
+    const k = await cli({}, tmux.run);
+    await new SessionRegistry(join(k.paths.stateDir, "sessions.json")).put({ name: "w", role: "worker", ref: "o/r#2", cwd: "/w", startedAt: new Date(T0 - 60 * MIN).toISOString() });
+    await recordActivity(k.paths.stateDir, "w", { event: "stop" }, T0 - 5 * MIN);
+    const [listed] = JSON.parse(await k.run(["session", "list", "--json"])) as Array<{ activity: unknown }>;
+    expect(listed?.activity).toEqual({ state: "idle", since: new Date(T0 - 5 * MIN).toISOString() });
+  });
+});
+
 describe("session service", () => {
-  async function setup(screen = "") {
+  async function setup(screen: string | (() => string) = "") {
+    const read = typeof screen === "string" ? () => screen : screen;
     const stateDir = await tempDir();
     const clock = new FakeClock(T0);
     const keys: Array<[string, string]> = [];
@@ -231,7 +325,7 @@ describe("session service", () => {
         sendKey: async (name, key) => {
           keys.push([name, key]);
         },
-        capture: async () => screen,
+        capture: async () => read(),
         kill: async () => true,
         attachCommand: () => [],
       },
@@ -264,6 +358,19 @@ describe("session service", () => {
     await expect((await setup("all good\n")).svc.choose("w", 1)).rejects.toThrow(/shows no menu/);
     await expect((await setup("Do you trust the files in this folder?\n❯ 1. Yes, I trust this folder\n")).svc.choose("w", 1)).rejects.toThrow(/only the owner/);
     await expect(svc.choose("w", 0)).rejects.toThrow(/from 1 to 9/);
+    // A numbered list in the session's own text above a menu is not the menu.
+    const listed = await setup(`Steps:\n4. deploy\n${menu}`);
+    await expect(listed.svc.choose("w", 4)).rejects.toThrow(/has no option 4/);
+  });
+
+  it("decides on the screen read right before the key, not the one it found the session by", async () => {
+    const menu = "Do you want to proceed?\n❯ 1. Yes\n  2. No\n";
+    let reads = 0;
+    // The menu was answered between finding the session and choosing.
+    const { svc, keys } = await setup(() => (reads++ === 0 ? menu : "Running the command…\n"));
+    await expect(svc.choose("w", 1)).rejects.toThrow(/shows no menu/);
+    expect(reads).toBe(2);
+    expect(keys).toEqual([]);
   });
 
   it("keeps a worker's track on its record and in its environment", async () => {

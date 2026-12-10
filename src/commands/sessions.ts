@@ -42,7 +42,8 @@ export function registerSessionCommands(program: Command, deps: ContextDeps, io:
     .option("--json", "print as JSON")
     .action(async (options: { json?: boolean }) => {
       const views = await (await service()).list();
-      if (options.json) return print(JSON.stringify(views, null, 2));
+      // Times as ISO, as the web API sends them.
+      if (options.json) return print(JSON.stringify(views.map((v) => (v.activity !== undefined ? { ...v, activity: activityJson(v.activity) } : v)), null, 2));
       if (views.length === 0) return print("No sessions. `klyro session start worker owner/repo#123` starts one.");
       const now = (deps.clock ?? systemClock).now();
       for (const v of views) print(formatView(v, now));

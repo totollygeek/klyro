@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import type { Command } from "commander";
 import { AWAY_ASK_REASON, wasSentByKlyro } from "../away.js";
 import { systemClock } from "../clock.js";
+import { runActivityHook } from "../plugin/activity-hook.js";
 import { type ActivityEvent, recordActivity } from "../sessions/activity.js";
 import { awayMode, type ContextDeps, createTrackService } from "../context.js";
 import { type GuardInput, guardBash, type SessionStartInput, sessionStartContext } from "../plugin/hooks.js";
@@ -161,31 +162,20 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
       await note(input, "ask", { message: firstQuestion(input.tool_input?.questions) });
     });
 
-  hook
-    .command("notification")
-    .description("Notification: record that the session shows a prompt or waits for input")
-    .action(async () => {
-      const input = parseJson<{ message?: unknown; notification_type?: unknown } & HookInput>(await io.stdin());
-      await note(input, "notification", {
-        ...(typeof input.message === "string" ? { message: input.message } : {}),
-        ...(typeof input.notification_type === "string" ? { notificationType: input.notification_type } : {}),
+  // bin.ts runs these three without loading the CLI; registered here too so `klyro hook --help` lists them.
+  const activityHooks: ReadonlyArray<readonly [string, string]> = [
+    ["notification", "Notification: record that the session shows a prompt or waits for input"],
+    ["stop", "Stop: record that the session ended its turn"],
+    ["session-end", "SessionEnd: record that Claude Code ended the session"],
+  ];
+  for (const [name, description] of activityHooks) {
+    hook
+      .command(name)
+      .description(description)
+      .action(async () => {
+        await runActivityHook(name, deps.env, await io.stdin(), deps.paths.stateDir, (deps.clock ?? systemClock).now());
       });
-    });
-
-  hook
-    .command("stop")
-    .description("Stop: record that the session ended its turn")
-    .action(async () => {
-      await note(parseJson<HookInput>(await io.stdin()), "stop");
-    });
-
-  hook
-    .command("session-end")
-    .description("SessionEnd: record that Claude Code ended the session")
-    .action(async () => {
-      const input = parseJson<{ reason?: unknown } & HookInput>(await io.stdin());
-      await note(input, "session-end", typeof input.reason === "string" ? { message: input.reason } : {});
-    });
+  }
 
   hook
     .command("guard-bash")

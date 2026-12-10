@@ -77,7 +77,7 @@ klyro worker ask "<the question>. Checked: <what you checked>. I recommend: <you
 
 It reaches the manager as a `worker-question` event. Keep working on what does not depend on the answer; if nothing is left, end your turn. The answer arrives as a message in this session. Claude Code refuses `AskUserQuestion` for a worker.
 
-Klyro watches your session: a permission prompt left waiting, a turn that ends while the ticket has no ready PR, or a long silence is reported to the manager, and then to the owner. So end a turn only when the PR is ready, or after `klyro worker ask`.
+Klyro watches your session: a permission prompt left waiting, a turn that ends while the ticket is still being built, or a long silence is reported to the manager, and then to the owner. So end a turn only when the PR is ready, after `klyro worker ask`, or while your PR's checks run and a blocking command waits for them in the background (`gh pr checks <pr> --watch`), as the rules say. A turn that ends with no PR, or with a draft PR whose checks are done, is reported.
 
 ## Never
 
