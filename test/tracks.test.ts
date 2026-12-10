@@ -3,7 +3,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { createGitHubClient } from "../src/github/client.js";
-import { ensureKlyroLabels, fetchTicket, fetchTrack, IssueNotFoundError, setTicketStatus } from "../src/github/issues.js";
+import {
+  ensureKlyroLabels,
+  fetchIssueBrief,
+  fetchTicket,
+  fetchTrack,
+  ISSUE_BRIEF_QUERY,
+  IssueNotFoundError,
+  lastBodyEditor,
+  setTicketStatus,
+} from "../src/github/issues.js";
 import { briefHash, parseBrief, withBrief } from "../src/tickets/brief.js";
 import { nextStartable } from "../src/tickets/model.js";
 import { safeText } from "../src/text.js";
@@ -371,5 +380,36 @@ describe("klyro track and ticket commands", () => {
   it("refuses an unknown status", async () => {
     const klyro = await cli(new FakeGitHub());
     await expect(klyro("ticket", "status", "octo/app#5", "shipped")).rejects.toThrow(/not a status/);
+  });
+});
+
+describe("who last edited an issue body", () => {
+  it("asks GitHub only for fields its Issue type has, in one request", () => {
+    // Issue has no lastEditedBy; these were checked against GitHub's live schema.
+    const issue = ISSUE_BRIEF_QUERY.replace(/\s+/g, " ");
+    expect(issue).toContain("viewer { login }");
+    expect(issue).toContain("author { login } lastEditedAt editor { login } userContentEdits(first: 1) { nodes { editor { login } } }");
+    expect(issue).not.toContain("lastEditedBy");
+  });
+
+  it("is refused by the fake when the query names a field GitHub does not have", async () => {
+    const gh = new FakeGitHub();
+    gh.addIssue("o/r#2");
+    const client = createGitHubClient({ token: "t", fetch: gh.fetch, throttle: false, onWarn: () => {} });
+    await expect(
+      client.graphql(ISSUE_BRIEF_QUERY.replace("lastEditedAt", "lastEditedBy { login }"), { owner: "o", repo: "r", number: 2 }),
+    ).rejects.toThrow(/Field 'lastEditedBy' doesn't exist on type 'Issue'/);
+    expect(await fetchIssueBrief(client, parseIssueRef("o/r#2"))).toMatchObject({ editor: "owner", viewer: "owner" });
+  });
+
+  it("is the author until the body is edited, then the editor GitHub's newest edit agrees on", () => {
+    const base = { author: { login: "filer" }, lastEditedAt: null, editor: null, userContentEdits: { nodes: [] } };
+    expect(lastBodyEditor(base)).toBe("filer");
+    const edited = { ...base, lastEditedAt: "2026-12-10T10:00:00Z", editor: { login: "owner" } };
+    expect(lastBodyEditor({ ...edited, userContentEdits: { nodes: [{ editor: { login: "Owner" } }, { editor: { login: "filer" } }] } })).toBe("owner");
+    // The two records disagree, or one is missing (a deleted account): nobody to trust.
+    expect(lastBodyEditor({ ...edited, userContentEdits: { nodes: [{ editor: { login: "mallory" } }] } })).toBeUndefined();
+    expect(lastBodyEditor({ ...edited, userContentEdits: { nodes: [] } })).toBeUndefined();
+    expect(lastBodyEditor({ ...edited, editor: null, userContentEdits: { nodes: [{ editor: { login: "owner" } }] } })).toBeUndefined();
   });
 });

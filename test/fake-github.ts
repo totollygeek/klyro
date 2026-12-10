@@ -162,10 +162,16 @@ export class FakeGitHub {
       });
     }
     if (operation === "KlyroIssueBrief") {
+      // Answer only fields real GitHub has, so a wrong field fails here as it would live.
+      const unknown = graphqlNames(body.query).filter((name) => !ISSUE_BRIEF_NAMES.has(name));
+      if (unknown.length > 0) {
+        return json(200, { errors: unknown.map((name) => ({ message: `Field '${name}' doesn't exist on type 'Issue'` })) });
+      }
       if (issue === undefined) return json(200, {
         data: { viewer: { login: this.viewer }, repository: { issue: null } },
         errors: [{ type: "NOT_FOUND", path: ["repository", "issue"], message: `Could not resolve to an Issue with the number of ${v.number}.` }],
       });
+      const edited = issue.lastEditedBy !== null;
       return json(200, {
         data: {
           viewer: { login: this.viewer },
@@ -175,7 +181,9 @@ export class FakeGitHub {
               state: issue.state,
               labels: { totalCount: issue.labels.length, nodes: issue.labels.map((name) => ({ name })) },
               author: { login: issue.author },
-              lastEditedBy: issue.lastEditedBy === null ? null : { login: issue.lastEditedBy },
+              lastEditedAt: edited ? "2026-12-10T10:00:00Z" : null,
+              editor: edited ? { login: issue.lastEditedBy } : null,
+              userContentEdits: { nodes: edited ? [{ editor: { login: issue.lastEditedBy } }, { editor: { login: issue.author } }] : [] },
             },
           },
         },
@@ -348,4 +356,20 @@ export class FakeGitHub {
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+/**
+ * The names a KlyroIssueBrief query may use: its variables and types, and
+ * fields that exist on GitHub's Query, Repository, Issue, LabelConnection,
+ * Label, Actor and UserContentEdit types (checked against GitHub's schema).
+ */
+const ISSUE_BRIEF_NAMES = new Set([
+  "query", "KlyroIssueBrief", "owner", "repo", "number", "String", "Int", "name",
+  "viewer", "login", "repository", "issue", "body", "state", "labels", "first", "totalCount", "nodes",
+  "author", "lastEditedAt", "editor", "userContentEdits",
+]);
+
+/** Every name in a GraphQL document, minus `$`-variables and literal values. */
+function graphqlNames(query: string): string[] {
+  return [...query.replace(/\$\w+/g, "").matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]).filter((n) => !/^\d/.test(n));
 }
