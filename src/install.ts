@@ -11,11 +11,12 @@ export interface InstallDeps {
   readonly bin: string;
 }
 
-/** Scheduled jobs, with how often they run (SPEC "Components"). */
-export const JOBS = [
+/** Scheduled jobs, with how often they run (SPEC "Components"); one without an interval is kept running. */
+export const JOBS: ReadonlyArray<{ readonly name: string; readonly args: readonly string[]; readonly intervalSeconds?: number }> = [
   { name: "runner", args: ["runner"], intervalSeconds: 15 * 60 },
   { name: "clerk", args: ["clerk"], intervalSeconds: 10 * 60 },
-] as const;
+  { name: "inbox", args: ["inbox", "serve"] },
+];
 
 /** Variables a job needs from the shell that installs it; nothing secret. */
 const PASSED_ON = ["PATH", "KLYRO_CONFIG_DIR", "KLYRO_STATE_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "LANG"] as const;
@@ -35,7 +36,7 @@ export function jobSpecs(deps: Pick<InstallDeps, "env" | "node" | "bin">): JobSp
   return JOBS.map((job) => ({
     name: job.name,
     program: [deps.node, deps.bin, ...job.args],
-    intervalSeconds: job.intervalSeconds,
+    ...(job.intervalSeconds !== undefined ? { intervalSeconds: job.intervalSeconds } : {}),
     env,
   }));
 }
@@ -45,7 +46,9 @@ export async function installJobs(deps: InstallDeps): Promise<string[]> {
   const lines: string[] = [];
   for (const job of jobSpecs(deps)) {
     await scheduler.install(job);
-    lines.push(`installed ${job.name}: every ${(job.intervalSeconds ?? 0) / 60} minutes (${scheduler.kind})`);
+    lines.push(
+      `installed ${job.name}: ${job.intervalSeconds !== undefined ? `every ${job.intervalSeconds / 60} minutes` : "kept running"} (${scheduler.kind})`,
+    );
   }
   lines.push(`logs in ${deps.paths.logsDir}`);
   return lines;

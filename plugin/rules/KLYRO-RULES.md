@@ -20,6 +20,15 @@ Ask before you:
 
 Everything else: when the evidence decides it, decide, and report the choice in one line with its evidence. When it does not, ask the owner. Mechanical steps are never questions.
 
+## How the owner is asked
+
+A question for the owner goes to the decision inbox, never into chat, so no session blocks on it. The manager asks; a worker sends its question to the manager with a `BLOCKED:` line.
+
+- Load the `klyro:decision-brief` skill, write the decision as JSON, and post it with `klyro decision post --file <file>`.
+- Wait for the answer in the background with `klyro decision wait <id>`, and keep working on what does not depend on it. The track's manager also gets a `decision-answered` event.
+- Act only on an answer `klyro decision verify <id>` accepts, then record it with `klyro decision acted <id> <option>`. An answer to an "ask first" question counts only when the owner signed it with their passkey.
+- Never answer a decision yourself, and never touch the owner's passkey.
+
 ## Standing approvals
 
 Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch with `git push --force-with-lease` when there is a real conflict.

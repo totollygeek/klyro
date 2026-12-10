@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { EventBus, NewEvent } from "../events/bus.js";
@@ -8,6 +9,8 @@ import { isStartable, type Ticket } from "../tickets/model.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import type { TrackRegistry, TrackSwitches } from "../tracks/registry.js";
 import type { TrackService } from "../tracks/service.js";
+import type { Inbox } from "../decisions/inbox.js";
+import type { Decision } from "../decisions/model.js";
 import { approvalKey, type ClerkState, type ClerkStateStore } from "./state.js";
 
 /** A PR must stay ready on the same head this long before it merges, so a quick follow-up push is not raced. */
@@ -41,6 +44,12 @@ export interface ClerkDeps {
   readonly stateDir: string;
   readonly clock: Clock;
   readonly dryRun?: boolean;
+  /**
+   * The decision inbox. With it, a merge that waits for the owner is asked
+   * there and needs a signed answer when the track requires signatures;
+   * without it, only `klyro ticket approve-merge` releases one.
+   */
+  readonly inbox?: Pick<Inbox, "post" | "viewOf" | "store" | "url">;
 }
 
 export interface ClerkReport {
@@ -244,10 +253,14 @@ class TrackRun {
       return this.finishMerged(ticket, merged);
     }
     // Closed by hand, not by a merge: the owner's call, so leave its labels.
-    if (ticket.closed) return;
+    if (ticket.closed) {
+      for (const p of pulls) await this.withdrawStaleMergeQuestions(p, `${t} was closed`, true);
+      return;
+    }
 
     if (open === undefined) {
       const closed = pulls.find((p) => p.state === "closed");
+      if (closed !== undefined) await this.withdrawStaleMergeQuestions(closed, `${formatIssueRef(closed.ref)} was closed without merging`, true);
       if (closed !== undefined && ticket.status !== "working") {
         const pr = formatIssueRef(closed.ref);
         this.emit(`pr-closed:${pr.toLowerCase()}`, {
@@ -260,6 +273,7 @@ class TrackRun {
       if (ticket.status === "working") this.watchWorker(ticket, workerLive);
       return;
     }
+    await this.withdrawStaleMergeQuestions(open, `${formatIssueRef(open.ref)} has a new head, ${open.headSha.slice(0, 7)}`);
     // A reopened or new PR: forget that an earlier one was closed.
     for (const p of pulls) if (p.state === "closed") delete this.state.sent[`pr-closed:${formatIssueRef(p.ref).toLowerCase()}`];
     this.workerSeen(t);
@@ -347,11 +361,112 @@ class TrackRun {
     }
 
     if (!this.switches.autoMerge || ticket.askBeforeMerge) {
-      if (this.state.approvals[approvalKey(pr, pull.headSha)] === undefined) {
-        return this.askOwner(ticket, pull);
+      // `klyro ticket approve-merge` is an unsigned go-ahead: it counts only where the track does not require signatures.
+      const cliApproved =
+        this.state.approvals[approvalKey(pr, pull.headSha)] !== undefined && (this.deps.inbox === undefined || !this.switches.requireSignature);
+      if (!cliApproved) {
+        if (this.deps.inbox === undefined) return this.askOwner(ticket, pull);
+        if (!(await this.askInbox(ticket, pull))) return;
       }
     }
     await this.merge(ticket, pull);
+  }
+
+  /**
+   * Asks the owner in the inbox whether to merge this PR at this head, and
+   * reads the answer. Returns true when a settled answer says merge (signed,
+   * where the track requires it); otherwise the ticket is held and waits.
+   */
+  private async askInbox(ticket: Ticket, pull: LinkedPull): Promise<boolean> {
+    const inbox = this.deps.inbox;
+    if (inbox === undefined) return false;
+    const t = formatIssueRef(ticket.ref);
+    const pr = formatIssueRef(pull.ref);
+    const base = mergeQuestionId(pull);
+    let decision = await inbox.store.latest(base);
+    // Set when an earlier question under this id was settled and must be asked again.
+    let askAgain = decision !== undefined && (decision.status === "withdrawn" || decision.acted !== undefined);
+
+    if (decision?.status === "answered" && decision.answer !== undefined) {
+      const view = await inbox.viewOf(decision);
+      const chosen = decision.answer.chosen;
+      if (!view.settled) {
+        this.report.notes.push(
+          `${pr}: the answer to ${decision.posted.id} is not signed (${view.signature.state === "invalid" ? view.signature.why : "no signature"}); answer it again on the inbox page`,
+        );
+      } else if (chosen === "merge") {
+        // Marked before the merge: a merge that fails is tried again on the same answer.
+        if (!this.dry && decision.acted === undefined) await inbox.store.acted(decision.posted.id, "merge");
+        return true;
+      } else if (decision.acted === undefined) {
+        this.act(`keep ${t} held: you answered ${decision.posted.id} with "${chosen}"`);
+        if (!this.dry) await inbox.store.acted(decision.posted.id, chosen);
+      } else if (ticket.status === "held") {
+        return false;
+      } else {
+        // The owner set a held ticket back to review: ask again.
+        askAgain = true;
+      }
+    }
+
+    if (decision === undefined || askAgain) {
+      this.act(`ask in the inbox whether to merge ${pr}`);
+      if (!this.dry) decision = (await inbox.post(this.mergeQuestion(ticket, pull, base), { fresh: askAgain })).decision;
+    }
+    await this.askOwner(ticket, pull, decision?.posted.id);
+    return false;
+  }
+
+  private mergeQuestion(ticket: Ticket, pull: LinkedPull, id: string): Record<string, unknown> {
+    const t = formatIssueRef(ticket.ref);
+    const pr = formatIssueRef(pull.ref);
+    const why = ticket.askBeforeMerge ? `${t} is labelled klyro:ask-before-merge` : `auto_merge is off on the track ${formatIssueRef(this.track)}`;
+    return {
+      id,
+      track: formatIssueRef(this.track),
+      ticket: t,
+      pr,
+      session: "clerk",
+      kind: "approval",
+      question: `Merge ${pr} for ${t} into ${pull.baseRef}?`,
+      why: `${why}, so Klyro merges only with your go-ahead.`,
+      evidence: [
+        { fact: `Checks passed on the head commit ${pull.headSha.slice(0, 7)}`, source: pull.url },
+        { fact: "A reviewer with write access approved this head, and no change request stands", source: `${pull.url}/files` },
+        { fact: `GitHub reports the merge as ${pull.mergeState}, into the default branch ${pull.baseRef}`, source: pull.url },
+      ],
+      options: [
+        {
+          id: "merge",
+          label: "Merge it",
+          effect: `The clerk squash-merges ${pr} at ${pull.headSha.slice(0, 7)} on its next run and closes ${t}.`,
+          example: `${t} moves to done within about ten minutes.`,
+        },
+        {
+          id: "hold",
+          label: "Hold it",
+          effect: `${pr} stays open and ${t} stays held until you set it back to review.`,
+          example: "You look at the change yourself first, then set the ticket back to klyro:review to be asked again.",
+        },
+      ],
+      recommended: "merge",
+      recommendedBecause: "It is green, approved on its head and has settled; nothing the clerk checks stands in the way.",
+      meanwhile: "The ticket stays held. A new push withdraws this question and asks again for the new head.",
+      askFirst: "merge",
+    };
+  }
+
+  /** Withdraws the clerk's merge questions for this PR that were asked about another head, or about a PR that is gone. */
+  private async withdrawStaleMergeQuestions(pull: LinkedPull, reason: string, all = false): Promise<void> {
+    const inbox = this.deps.inbox;
+    if (inbox === undefined || this.dry) return;
+    const current = mergeQuestionId(pull);
+    for (const decision of await inbox.store.list({ pr: formatIssueRef(pull.ref) })) {
+      if (!isClerkMergeQuestion(decision) || decision.status === "withdrawn" || decision.acted !== undefined) continue;
+      if (!all && (decision.posted.id === current || decision.posted.id.startsWith(`${current}-`))) continue;
+      this.act(`withdraw ${decision.posted.id}: ${reason}`);
+      await inbox.store.withdraw(decision.posted.id, reason);
+    }
   }
 
   private notReady(key: string, keepBlocked = false): void {
@@ -385,7 +500,7 @@ class TrackRun {
     }
   }
 
-  private async askOwner(ticket: Ticket, pull: LinkedPull): Promise<void> {
+  private async askOwner(ticket: Ticket, pull: LinkedPull, decisionId?: string): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
     if (ticket.status !== "held") {
@@ -405,7 +520,10 @@ class TrackRun {
       type: "merge-needs-approval",
       ticket: t,
       pr,
-      detail: `${pr} is ready to merge and waits for you, because ${why}: \`klyro ticket approve-merge ${t}\``,
+      detail:
+        decisionId !== undefined && this.deps.inbox !== undefined
+          ? `${pr} is ready to merge and waits for you, because ${why}: answer ${decisionId} at ${this.deps.inbox.url}`
+          : `${pr} is ready to merge and waits for you, because ${why}: \`klyro ticket approve-merge ${t}\``,
     });
   }
 
@@ -433,6 +551,7 @@ class TrackRun {
   private async finishMerged(ticket: Ticket, pull: LinkedPull): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
+    await this.withdrawStaleMergeQuestions(pull, `${pr} merged`, true);
     if (!ticket.closed) {
       this.act(`close ${t} (${pr} merged)`);
       if (!this.dry) await this.deps.pulls.closeIssue(ticket.ref);
@@ -484,4 +603,15 @@ class TrackRun {
       detail: `${startable} startable ticket${startable === 1 ? "" : "s"} left, below the floor of ${floor}; brief more`,
     });
   }
+}
+
+function isClerkMergeQuestion(decision: Decision): boolean {
+  return decision.posted.session === "clerk" && decision.posted.kind === "approval" && decision.posted.id.startsWith("merge-");
+}
+
+/** The base id of the clerk's merge question for one PR at one head. */
+export function mergeQuestionId(pull: Pick<LinkedPull, "ref" | "headSha">): string {
+  // A hash of the repo keeps the id short whatever its name; the PR number keeps it readable.
+  const repo = createHash("sha256").update(formatIssueRef(pull.ref).toLowerCase()).digest("hex").slice(0, 10);
+  return `merge-${pull.ref.number}-${repo}-${pull.headSha.slice(0, 12).toLowerCase()}`;
 }

@@ -41,6 +41,14 @@ export const configSchema = z.strictObject({
       worker: roleSettings,
     })
     .prefault({}),
+  inbox: z
+    .strictObject({
+      /** The local port the inbox page is served on, at http://localhost:<port>. */
+      port: z.number().int().min(1024).max(65535).default(6767),
+      /** Model for the second, blind pick on important decisions; unset uses Claude Code's default. */
+      blindPickModel: z.string().min(1).nullable().default(null),
+    })
+    .prefault({}),
   github: z
     .strictObject({
       /** Pause between two GitHub searches, so bursts stay under the search limit. */

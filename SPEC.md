@@ -72,7 +72,7 @@ new ──brief──▶ ready ──claim──▶ working ──PR──▶ re
 5. **Merge.** The clerk squash-merges a PR that is green and approved: not a draft, its checks passed on the head commit, an approval given on the head commit with no request for changes standing, and GitHub's merge state clean. It counts only PRs the owner's GitHub login opened, and only approvals from reviewers with write access other than the author. It merges only a PR that closes one ticket, only into the repo's default branch, and only after the PR has stayed ready on one head for two minutes. The merge names the head commit, so a later push makes GitHub refuse it. The clerk never updates a branch that is behind; the worker does. On a track with `auto_merge` off, or a ticket labelled `klyro:ask-before-merge`, it asks the owner in the decision inbox first.
 6. **Done.** GitHub closes the ticket on merge. The clerk labels it `klyro:done` and tells the manager.
 
-Events go to the track's manager (see "Components"): `claimed`, `claim-failed`, `pr-opened`, `ci-failed`, `changes-requested`, `conflicts`, `merge-needs-approval`, `merge-blocked`, `merge-failed`, `merged`, `pr-closed`, `worker-gone` and `ready-low`. Each is sent once per cause; one about a PR's head is sent again after a new push. Until the decision inbox exists (phase 6), the owner approves a held merge with `klyro ticket approve-merge owner/repo#n`, which is good for the PR's current head only.
+Events go to the track's manager (see "Components"): `claimed`, `claim-failed`, `pr-opened`, `ci-failed`, `changes-requested`, `conflicts`, `merge-needs-approval`, `merge-blocked`, `merge-failed`, `merged`, `pr-closed`, `worker-gone` and `ready-low`. Each is sent once per cause; one about a PR's head is sent again after a new push. A held merge is asked in the decision inbox as a question about the PR at its current head; a new push withdraws it and asks again. On a track with `require_signature` on, only a passkey-signed "merge" answer releases it. Where it is off, a plain answer or `klyro ticket approve-merge owner/repo#n` does.
 
 ### Per-track switches
 
@@ -95,8 +95,8 @@ Stored on the track and editable in the Settings view.
 | Clerk | scheduled, every 10 minutes | Follows PRs and CI, merges, keeps the ready floor, writes events for managers. |
 | Sessions | `claude` CLI under tmux | Managers and workers are terminal sessions that Klyro starts, messages, and stops. |
 | Event bus | files under the state directory | The clerk appends events; a manager waits on them with a cheap blocking wait instead of polling with model calls. |
-| Web server | scheduled, kept alive | Serves the web UI and its JSON API on `127.0.0.1`. |
-| Claude Code plugin | inside each session | `plugin/` in this repo, loaded with `--plugin-dir` (setting `sessions.plugin`). The rules each session starts with, the `klyro:manager`, `klyro:worker`, `klyro:brief` and `klyro:klyro` skills, a `klyro` command on the session's PATH, and a guard that refuses merges, approvals, force-pushes and pushes to the default branch (and, for a worker, edits to its brief or labels). Phase 6 adds `decision-brief`; phase 8 adds hooks for away mode and question discipline. |
+| Web server | scheduled, kept alive (`klyro inbox serve`) | Serves the inbox page (phase 6) and later the web UI, with its JSON API, on the loopback addresses as `http://localhost:<inbox.port>` (6767). |
+| Claude Code plugin | inside each session | `plugin/` in this repo, loaded with `--plugin-dir` (setting `sessions.plugin`). The rules each session starts with, the `klyro:manager`, `klyro:worker`, `klyro:brief` and `klyro:klyro` skills, a `klyro` command on the session's PATH, and a guard that refuses merges, approvals, force-pushes and pushes to the default branch (and, for a worker, edits to its brief or labels). The `klyro:decision-brief` skill says how to ask the owner. Phase 8 adds hooks for away mode and question discipline. |
 
 ### Decision inbox
 
@@ -108,6 +108,12 @@ A session that needs the owner posts a decision instead of asking in chat:
 - for decisions marked important, a fresh agent that never saw the recommendation picks too, and both picks are shown.
 
 The session keeps working on other things and picks up the answer when it arrives. Answers that approve a risky action are signed with a passkey (WebAuthn). On a Mac the passkey prompt is Touch ID; on another machine the owner signs from a laptop or phone browser.
+
+- A session posts with `klyro decision post`, waits with `klyro decision wait <id>`, and the track's manager also gets a `decision-answered` event. It acts only on an answer `klyro decision verify` accepts, then records `klyro decision acted`, which freezes the answer.
+- An `askFirst` decision (merge, production, delete-data, message-people, loosen-access, breaking-changes) needs a signed answer while the track's `require_signature` is on. The challenge is a random nonce followed by a hash of the decision's digest and the chosen answer, so the signature covers that exact question and option. Challenges are single-use and expire after two minutes. `verify` checks the signature again from the files, so an answer or question changed after signing no longer counts.
+- The blind pick runs `claude -p` with no tools, MCP servers, skills or saved session. It gets the question, evidence and options in id order, never the recommendation.
+- The page accepts requests only for the Host `localhost`, `127.0.0.1` or `[::1]` on its port. Every API call needs an `X-Klyro: 1` header, and every POST needs the page's own origin and a JSON body. Content Security Policy and no-framing headers are always sent.
+- The first passkey is registered on the page; replacing it starts with `klyro passkey remove` in a terminal.
 
 ### Web UI
 
@@ -157,6 +163,7 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 - Sessions: `sessions.json` in the state directory lists the sessions Klyro started. They run on Klyro's own tmux server (`tmux -L klyro`). Each repo is cloned once under `repos/<owner>/<repo>`, apart from any checkout the owner works in. Each worker gets a worktree under `worktrees/<owner>/<repo>/<n>` on branch `klyro/<n>`. Stopping a worker removes its worktree, unless it has uncommitted changes, and keeps the branch.
 - Claude Code asks once per repo whether to trust a new folder. Klyro never answers that prompt: it shows the session as `needs-trust` and sends nothing until the owner has answered.
 - Events: `events/<owner>__<repo>__<n>.jsonl`, one JSON object per line with an id that counts up. A manager runs `klyro events wait <track>`, which blocks without model calls until an event past its acknowledged cursor arrives, and `klyro events ack <track> <id>` once it has handled them. The log keeps at least the newest 1000 events; `wait` says how many a slow reader missed.
+- Decisions: `decisions/<id>.json`, one file per decision, changed under one lock and written atomically. The passkey: `passkey.json` (public key and sign counter only).
 - `clerk.json` holds what the clerk remembers between runs: events already sent, settle and blocked timers, and merge approvals. Losing it repeats some events, and a ticket the clerk held for a merge approval stays held until the owner sets it back to `klyro:review`.
 - None of it lives in the repo. The repo holds code, playbooks, templates and the plugin.
 

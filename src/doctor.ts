@@ -87,7 +87,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       if (failing.length > 0) {
         return { status: "warn", detail: failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}` };
       }
-      return { status: "ok", detail: `${statuses.map((s) => s.name).join(" and ")} scheduled` };
+      return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
     checkGitHub(deps),
   ];

@@ -10,6 +10,8 @@ export interface RunResult {
 export interface RunOptions {
   readonly timeoutMs?: number;
   readonly env?: NodeJS.ProcessEnv;
+  /** Written to the program's standard input, which is then closed; without it stdin stays open. */
+  readonly input?: string;
 }
 
 /** Runs a program without a shell. Never throws for a non-zero exit. */
@@ -17,7 +19,7 @@ export type Runner = (program: string, args: readonly string[], options?: RunOpt
 
 export const runProcess: Runner = (program, args, options = {}) =>
   new Promise((resolve) => {
-    execFile(
+    const child = execFile(
       program,
       [...args],
       { timeout: options.timeoutMs ?? 30_000, env: options.env ?? process.env, maxBuffer: 16 * 1024 * 1024 },
@@ -39,4 +41,5 @@ export const runProcess: Runner = (program, args, options = {}) =>
         resolve({ code, stdout, stderr: stderr || error.message });
       },
     );
+    if (options.input !== undefined) child.stdin?.end(options.input);
   });
