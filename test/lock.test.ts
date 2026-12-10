@@ -31,25 +31,44 @@ describe("withLock", () => {
     expect(clock.sleeps).toEqual([500, 500, 500, 500]);
   });
 
-  it("runs two callers one after the other", async () => {
+  it("makes a second caller wait until the first has finished", async () => {
     const file = join(await tempDir(), "x.lock");
-    const clock = new FakeClock();
     const order: string[] = [];
+    let entered: () => void = () => {};
+    const firstIn = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
-    const first = withLock(file, { clock }, async () => {
+    const first = withLock(file, { clock: new FakeClock() }, async () => {
       order.push("first in");
+      entered();
       await gate;
       order.push("first out");
     });
-    // The second sees the first's pid (this process, alive) and waits on the fake clock.
-    const second = withLock(file, { clock: { now: () => clock.now(), sleep: async () => { order.push("second waits"); release(); await new Promise((r) => setImmediate(r)); } } }, async () => {
-      order.push("second in");
-    });
+    // Start the second only once the first holds the lock. Its first wait
+    // opens the gate, so the first finishes and frees the lock.
+    await firstIn;
+    const second = withLock(
+      file,
+      {
+        clock: {
+          now: () => 0,
+          sleep: async () => {
+            order.push("second waits");
+            release();
+            await new Promise((resolve) => setImmediate(resolve));
+          },
+        },
+      },
+      async () => {
+        order.push("second in");
+      },
+    );
     await Promise.all([first, second]);
-    expect(order).toContain("second waits");
+    expect(order.slice(0, 2)).toEqual(["first in", "second waits"]);
     expect(order.indexOf("second in")).toBeGreaterThan(order.indexOf("first out"));
   });
 });
