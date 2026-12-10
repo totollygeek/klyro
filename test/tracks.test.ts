@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { createGitHubClient } from "../src/github/client.js";
 import { ensureKlyroLabels, fetchTicket, fetchTrack, IssueNotFoundError, setTicketStatus } from "../src/github/issues.js";
+import { briefHash, parseBrief, withBrief } from "../src/tickets/brief.js";
 import { nextStartable } from "../src/tickets/model.js";
 import { safeText } from "../src/text.js";
 import { formatTrack } from "../src/tracks/format.js";
@@ -335,8 +336,19 @@ describe("klyro track and ticket commands", () => {
     expect(added).toContain("blocked by octo/app#9");
 
     await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/has no brief/);
+    // A new ticket needs what `klyro brief write --ready` needs: a brief with Security, and a current review.
     gh.issue("octo/app#5").body =
       "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/"## Security" is missing/);
+    const brief = parseBrief(
+      "## Goal\n\nG\n\n## Acceptance\n\n- `klyro x` prints y\n\n## Security\n\nNone: the change only rewords a help line.\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.",
+      "write",
+    );
+    gh.issue("octo/app#5").body = withBrief("", brief);
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/brief is not reviewed; check and review it/);
+    gh.issue("octo/app#5").body = withBrief("", brief, "0".repeat(64));
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/not reviewed \(it changed after its review\)/);
+    gh.issue("octo/app#5").body = withBrief("", brief, briefHash(brief));
     expect(await klyro("ticket", "status", "octo/app#5", "ready")).toBe("octo/app#5 is now ready.\n");
     expect(gh.issue("octo/app#5").labels).toEqual(["klyro:ready"]);
 

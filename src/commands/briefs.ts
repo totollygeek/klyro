@@ -7,7 +7,8 @@ import { type ActivityEvent, recordActivity } from "../sessions/activity.js";
 import { awayMode, type ContextDeps, createTrackService } from "../context.js";
 import { type GuardInput, guardBash, type SessionStartInput, sessionStartContext } from "../plugin/hooks.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
-import { renderBrief } from "../tickets/brief.js";
+import { BriefError, briefHash, parseBrief, renderBrief } from "../tickets/brief.js";
+import { parseReviewRecord } from "../tickets/review.js";
 import type { CommandIo } from "./tracks.js";
 
 export interface BriefIo extends CommandIo {
@@ -26,6 +27,17 @@ What changes for whom, and why.
 ## Scenario
 
 (Optional; delete this section if there is none.) Steps a fresh helper runs, and what it must see.
+
+## Security
+
+- Inputs: what the change reads, and who controls it.
+- Trust boundaries: where data crosses from a less trusted side, or none.
+- Secrets: credentials or tokens touched, and where they must never appear.
+- Authorization: who may do what, and what stops anyone else.
+- Data at risk: what could be lost, leaked or corrupted.
+- Threats: what the change must hold against.
+
+(Or, for a change with no security surface: "None: <why>".)
 
 ## Out of scope
 
@@ -60,6 +72,7 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
         return io.fail();
       }
       print(result.brief !== undefined ? renderBrief(result.brief) : result.text);
+      if (result.review === "missing" || result.review === "stale") print(`\n! brief not reviewed${result.review === "stale" ? ": it changed after its review" : ""}`);
       if (result.problem !== undefined) {
         print(`\n! ${result.problem}`);
         io.fail();
@@ -68,13 +81,33 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
 
   brief
     .command("check <ticket>")
-    .description("Check that a ticket's brief is complete; exits 1 when it is not")
+    .description("Check that a ticket's brief is complete, as `klyro brief write` checks it, and say whether it was reviewed; exits 1 when it is not complete")
     .action(async (ticket: string) => {
       const ref = parseIssueRef(ticket);
       const result = await (await createTrackService(deps)).readBrief(ref);
-      if (result.brief !== undefined) return print(`${formatIssueRef(ref)}: the brief is complete.`);
-      print(result.text === undefined ? `${formatIssueRef(ref)} has no brief.` : `${formatIssueRef(ref)}: ${result.problem}`);
-      io.fail();
+      if (result.brief === undefined) {
+        print(result.text === undefined ? `${formatIssueRef(ref)} has no brief.` : `${formatIssueRef(ref)}: ${result.problem}`);
+        return io.fail();
+      }
+      const review = result.review === "current" ? "reviewed" : result.review === "stale" ? "not reviewed: it changed after its review" : "not reviewed";
+      try {
+        parseBrief(result.text ?? "", "write");
+      } catch (error) {
+        if (!(error instanceof BriefError)) throw error;
+        // Still readable, so a worker can deliver it; its next write must fix this.
+        print(`${formatIssueRef(ref)}: ${error.message}\n(${review}; a worker can still read it, and the next \`klyro brief write\` must fix it)`);
+        return io.fail();
+      }
+      print(`${formatIssueRef(ref)}: the brief is complete; ${review}.`);
+    });
+
+  brief
+    .command("hash")
+    .description("Print the sha256 of a brief file as Klyro would write it; the review record names it")
+    .requiredOption("--file <path>", "the brief in markdown; - reads standard input")
+    .action(async (options: { file: string }) => {
+      const text = options.file === "-" ? await io.stdin() : await readFile(options.file, "utf8");
+      print(briefHash(parseBrief(text, "write")));
     });
 
   brief
@@ -82,13 +115,16 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
     .description("Put a brief into the ticket's issue body, replacing the old one")
     .requiredOption("--file <path>", "the brief in markdown; - reads standard input")
     .option("--note <text>", "what changed and why; required when revising a brief")
-    .option("--ready", "then move the ticket from new to ready")
-    .action(async (ticket: string, options: { file: string; note?: string; ready?: boolean }) => {
+    .option("--ready", "then move the ticket from new to ready; needs --reviewed")
+    .option("--reviewed <path>", "the JSON record of this brief's premise check and review (the klyro:brief skill)")
+    .action(async (ticket: string, options: { file: string; note?: string; ready?: boolean; reviewed?: string }) => {
       const ref = parseIssueRef(ticket);
       const text = options.file === "-" ? await io.stdin() : await readFile(options.file, "utf8");
+      const review = options.reviewed !== undefined ? parseReviewRecord(await readFile(options.reviewed, "utf8")) : undefined;
       const result = await (await createTrackService(deps)).writeBrief(ref, text, {
         ...(options.note !== undefined ? { note: options.note } : {}),
         ...(options.ready ? { ready: true } : {}),
+        ...(review !== undefined ? { review } : {}),
       });
       print(`${result.revised ? "Revised" : "Wrote"} the brief of ${formatIssueRef(ref)}${result.readied ? "; it is ready" : ""}.`);
     });

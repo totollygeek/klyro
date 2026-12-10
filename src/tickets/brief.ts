@@ -5,16 +5,50 @@
  * wrote the issue and is never changed.
  */
 
+import { createHash } from "node:crypto";
+
 export const BRIEF_START = "<!-- klyro:brief -->";
 export const BRIEF_END = "<!-- /klyro:brief -->";
+/**
+ * The line Klyro puts right after BRIEF_START when the brief was reviewed:
+ * the sha256 of the brief text the review covered (see briefHash). A brief
+ * edited after its review no longer matches, so it counts as not reviewed.
+ */
+const REVIEWED = /^<!-- klyro:reviewed sha256=([0-9a-f]{64}) -->$/;
+const REVIEWED_PREFIX = "<!-- klyro:reviewed";
 
-export const SECTIONS = ["Goal", "Acceptance", "Scenario", "Out of scope", "Accepted edge cases"] as const;
+export const SECTIONS = ["Goal", "Acceptance", "Scenario", "Security", "Out of scope", "Accepted edge cases"] as const;
 export type SectionName = (typeof SECTIONS)[number];
 
+/** Sections every brief needs to be read. Security is required only to write (see parseBrief). */
 const REQUIRED: readonly SectionName[] = ["Goal", "Acceptance", "Out of scope", "Accepted edge cases"];
+/** Sections left out of the rendered brief when empty. */
+const OPTIONAL: readonly SectionName[] = ["Scenario", "Security"];
+
+/**
+ * What a `## Security` section names, one labelled list item each, such as
+ * `- Inputs: …`. Briefs written before the section existed have none; they
+ * stay readable, and their next write adds it.
+ */
+export const SECURITY_TOPICS = [
+  { label: "Inputs", aliases: ["inputs", "input"] },
+  { label: "Trust boundaries", aliases: ["trust boundaries", "trust boundary"] },
+  { label: "Secrets", aliases: ["secrets", "secrets and credentials", "credentials"] },
+  { label: "Authorization", aliases: ["authorization", "authz", "who may do what"] },
+  { label: "Data at risk", aliases: ["data at risk"] },
+  { label: "Threats", aliases: ["threats"] },
+] as const;
+
+/**
+ * `read` accepts every brief a worker can deliver, including ones written
+ * before `## Security` existed, so the runner, the clerk and the views never
+ * break on them. `write` is what `klyro brief write` and readying a ticket
+ * need: a specific `## Security` section and checkable acceptance items.
+ */
+export type BriefMode = "read" | "write";
 
 export interface Brief {
-  /** Each section's text as the manager wrote it; a missing Scenario is "". */
+  /** Each section's text as the manager wrote it; a missing Scenario or Security is "". */
   readonly sections: Readonly<Record<SectionName, string>>;
   /** The acceptance checks, one per list item, for reading; the text above is what is published. */
   readonly acceptance: readonly string[];
@@ -79,25 +113,35 @@ function findBlock(lines: readonly string[]): Block | undefined {
 export type ExtractedBrief =
   | { readonly kind: "none" }
   | { readonly kind: "unterminated" }
-  | { readonly kind: "found"; readonly text: string };
+  | { readonly kind: "found"; readonly text: string; readonly reviewed?: string };
 
-/** The text between the markers. */
+/** The text between the markers, and the hash of the reviewed brief when Klyro recorded a review. */
 export function extractBrief(body: string): ExtractedBrief {
   const lines = body.split(/\r?\n/);
   const block = findBlock(lines);
   if (block === undefined) return { kind: "none" };
   if (block.end === undefined) return { kind: "unterminated" };
-  return { kind: "found", text: lines.slice(block.start + 1, block.end).join("\n").trim() };
+  const inner = lines.slice(block.start + 1, block.end);
+  const first = inner.findIndex((line) => line.trim() !== "");
+  const reviewed = first === -1 ? undefined : REVIEWED.exec((inner[first] ?? "").trim())?.[1];
+  if (reviewed === undefined) return { kind: "found", text: inner.join("\n").trim() };
+  return { kind: "found", text: inner.slice(first + 1).join("\n").trim(), reviewed };
+}
+
+/** The sha256 of the brief as Klyro writes it; a review record names it, and the issue body keeps it. */
+export function briefHash(brief: Brief): string {
+  return createHash("sha256").update(renderBrief(brief)).digest("hex");
 }
 
 /**
  * Reads a brief from markdown with `## <Section>` headings, in any order.
  * Throws BriefError listing every problem, so one fix pass covers them all.
+ * `mode` says how strict to be (see BriefMode).
  */
-export function parseBrief(text: string): Brief {
+export function parseBrief(text: string, mode: BriefMode = "read"): Brief {
   const sections = new Map<SectionName, string>();
   const problems: string[] = [];
-  if (text.includes(BRIEF_START) || text.includes(BRIEF_END)) {
+  if (text.includes(BRIEF_START) || text.includes(BRIEF_END) || text.includes(REVIEWED_PREFIX)) {
     problems.push("the brief must not contain Klyro's markers; write them as `klyro:brief` without the comment");
   }
   let current: SectionName | undefined;
@@ -133,14 +177,82 @@ export function parseBrief(text: string): Brief {
   if ((sections.get("Acceptance") ?? "") !== "" && acceptance.length === 0) {
     problems.push(`"## Acceptance" must list each check as a list item ("- " or "1. ")`);
   }
+  if (mode === "write") {
+    problems.push(...securityProblems(sections.get("Security") ?? ""));
+    problems.push(...acceptanceProblems(acceptance));
+  }
   if (problems.length > 0) throw new BriefError(problems);
   const all = Object.fromEntries(SECTIONS.map((name) => [name, sections.get(name) ?? ""])) as Record<SectionName, string>;
   return { sections: all, acceptance };
 }
 
+/** Why a `## Security` section would not tell a worker and a reviewer what the change must hold against. */
+function securityProblems(text: string): string[] {
+  if (text === "") {
+    return [
+      `"## Security" is missing or empty; list ${SECURITY_TOPICS.map((t) => t.label).join(", ")} as "- <topic>: …" items, or write "None: <why this change has no security surface>"`,
+    ];
+  }
+  if (/^(none|n\/?a)\s*([.:]|$)/i.test(text)) {
+    const reason = /^none:\s*([\s\S]+)$/i.exec(text)?.[1]?.trim() ?? "";
+    if (reason === "") return [`"## Security" says none without a reason; write "None: <why this change has no security surface>"`];
+    if (words(reason) < 4 || TRIVIAL_REASON.test(reason)) {
+      return [`"## Security" gives no real reason for none ("${reason}"); say why nothing here crosses a trust boundary, touches a secret or changes who may do what`];
+    }
+    return [];
+  }
+  const found = new Map<string, string>();
+  for (const item of listItems(text)) {
+    const labelled = /^([^:]+):\s*(.*)$/.exec(item.replace(/\*\*|__/g, "").trim());
+    if (labelled === null) continue;
+    const label = (labelled[1] ?? "").trim().toLowerCase();
+    const topic = SECURITY_TOPICS.find((t) => (t.aliases as readonly string[]).includes(label));
+    if (topic !== undefined) found.set(topic.label, (labelled[2] ?? "").trim());
+  }
+  const problems: string[] = [];
+  const missing = SECURITY_TOPICS.filter((t) => !found.has(t.label)).map((t) => t.label);
+  if (missing.length > 0) problems.push(`"## Security" does not cover ${missing.join(", ")}; add a "- <topic>: …" item for each`);
+  for (const [label, value] of found) {
+    if (PLACEHOLDER.test(value)) problems.push(`"## Security" leaves "${label}" without an answer ("${value}"); say what applies, or "none" and why`);
+  }
+  return problems;
+}
+
+/** A reason for "None" that says nothing. */
+const TRIVIAL_REASON = /^(n\/?a|none|nothing|not applicable|no (security )?(impact|surface|risk|issues?|concerns?)( here)?)\.?$/i;
+/** A security item value that is a placeholder, not an answer. */
+const PLACEHOLDER = /^(|n\/?a|tbd|todo|\?+|-+|\.{3}|…)\.?$/i;
+
+/**
+ * Acceptance wording no test could check: vague praise of the result. An
+ * item that names something observable (code, a number, a quoted string, a
+ * printed or refused result) is never flagged; the review helper judges the rest.
+ */
+const VAGUE =
+  /\b(?:works?|working|runs?)\s+(?:well|correctly|properly|fine|as expected|smoothly|great|nicely|ok(?:ay)?)\b|\b(?:is|are|be|stays?|feels?)\s+(?:fast|faster|quick|secure|safe|robust|clean|good|better|reliable|performant|scalable|intuitive|user[- ]friendly|correct|stable|nice|maintainable|readable)\b|\bhandles?\s+(?:all\s+)?(?:errors|edge cases|everything)\b|\bno\s+regressions?\b|\bas expected\b|\blooks?\s+(?:good|fine|right|nice)\b/i;
+const OBSERVABLE =
+  /[`"\d<>]|\b(?:prints?|returns?|exits?|shows?|displays?|refuses?|rejects?|throws?|contains?|equals?|matches|logs?|writes?|creates?|deletes?|removes?|lists?|responds?|status code|error message|within|less than|more than|at most|at least)\b/i;
+
+/** Acceptance items that are obviously not checkable by code, each with why. */
+function acceptanceProblems(items: readonly string[]): string[] {
+  const problems: string[] = [];
+  for (const item of items) {
+    if (words(item) < 4 && !item.includes("`")) {
+      problems.push(`acceptance item "${item}" is too short to check; say what is run and what it must see`);
+    } else if (VAGUE.test(item) && !OBSERVABLE.test(item)) {
+      problems.push(`acceptance item "${item}" is not checkable by a test; name the command, input or measure and the result it must show`);
+    }
+  }
+  return problems;
+}
+
+function words(text: string): number {
+  return text.split(/\s+/).filter((w) => w !== "").length;
+}
+
 /** The brief as it goes between the markers: each section's text as written. */
 export function renderBrief(brief: Brief): string {
-  return SECTIONS.filter((name) => name !== "Scenario" || brief.sections.Scenario !== "")
+  return SECTIONS.filter((name) => !OPTIONAL.includes(name) || brief.sections[name] !== "")
     .map((name) => `## ${name}\n\n${brief.sections[name]}`)
     .join("\n\n");
 }
@@ -155,10 +267,12 @@ export class BriefMarkerError extends Error {
 /**
  * Puts `brief` into `body`: replaces the existing brief in place, or appends
  * one after the issue's own text. Text outside the markers is kept as it is.
- * Refuses a body with a start marker but no end marker.
+ * Refuses a body with a start marker but no end marker. `reviewed`, the
+ * brief's hash from a matching review record, is kept as a marker line; a
+ * write without one drops any old marker.
  */
-export function withBrief(body: string, brief: Brief): string {
-  const blockLines = [BRIEF_START, renderBrief(brief), BRIEF_END];
+export function withBrief(body: string, brief: Brief, reviewed?: string): string {
+  const blockLines = [BRIEF_START, ...(reviewed !== undefined ? [`${REVIEWED_PREFIX} sha256=${reviewed} -->`] : []), renderBrief(brief), BRIEF_END];
   const lines = body.split(/\r?\n/);
   const block = findBlock(lines);
   if (block === undefined) {

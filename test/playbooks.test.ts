@@ -6,7 +6,8 @@ import { parseConfig } from "../src/config.js";
 import { guardBash, pluginDir, sessionStartContext } from "../src/plugin/hooks.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
 import { SessionService } from "../src/sessions/service.js";
-import { BRIEF_END, BRIEF_START, BriefError, BriefMarkerError, extractBrief, parseBrief, renderBrief, withBrief } from "../src/tickets/brief.js";
+import { BRIEF_END, BRIEF_START, BriefError, BriefMarkerError, briefHash, extractBrief, parseBrief, renderBrief, withBrief } from "../src/tickets/brief.js";
+import { parseReviewRecord, ReviewRecordError } from "../src/tickets/review.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { FakeGitHub } from "./fake-github.js";
 import { FakeClock, fakeRunner, tempDir, tempPaths } from "./helpers.js";
@@ -30,6 +31,29 @@ None.
 None.
 `;
 
+const SECURITY = `## Security
+
+- **Inputs:** the \`--y\` flag, typed by the owner.
+- Trust boundaries: none; the CLI runs as the owner.
+- Secrets: the GitHub token, which must never be printed.
+- Authorization: only the owner runs the CLI.
+- Data at risk: none; nothing is written.
+- Threats: a token leaking into the output.
+`;
+
+/** GOOD with a Security section: what \`klyro brief write\` accepts. GOOD alone is a brief from before Security existed. */
+const WRITABLE = `${GOOD}\n${SECURITY}`;
+
+/** A review record for \`text\`, as the manager writes it. */
+function reviewRecord(text: string, extra: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    briefSha256: briefHash(parseBrief(text, "write")),
+    premise: [{ claim: "`x` has a --y flag", verdict: "TRUE", evidence: "src/x.ts:12 registers --y" }],
+    findings: [{ severity: "low", finding: "name the output format", disposition: "declined", reason: "the goal names it" }],
+    ...extra,
+  });
+}
+
 describe("parseBrief", () => {
   it("reads every section, in any order, with wrapped list items", () => {
     const brief = parseBrief(`## Out of scope\r\n\r\nNone.\r\n${GOOD.replace("## Out of scope\n\nNone.\n", "")}## Scenario\n\n1. run it\n`);
@@ -37,6 +61,7 @@ describe("parseBrief", () => {
       Goal: "Make the thing.",
       Acceptance: "- `x --y` prints Z\n- it handles an empty\n  input as well",
       Scenario: "1. run it",
+      Security: "",
       "Out of scope": "None.",
       "Accepted edge cases": "None.",
     });
@@ -80,7 +105,7 @@ describe("parseBrief", () => {
     } catch (error) {
       expect((error as BriefError).problems).toEqual([
         '"## Goal" appears twice',
-        '"## Notes" is not a brief section; use Goal, Acceptance, Scenario, Out of scope, Accepted edge cases',
+        '"## Notes" is not a brief section; use Goal, Acceptance, Scenario, Security, Out of scope, Accepted edge cases',
         '"## Out of scope" is missing or empty',
         '"## Accepted edge cases" is missing or empty',
         '"## Acceptance" must list each check as a list item ("- " or "1. ")',
@@ -96,6 +121,109 @@ describe("parseBrief", () => {
   it("renders back to text that parses to the same brief", () => {
     const brief = parseBrief(GOOD);
     expect(parseBrief(renderBrief(brief))).toEqual(brief);
+    const secure = parseBrief(WRITABLE, "write");
+    expect(parseBrief(renderBrief(secure), "write")).toEqual(secure);
+    // Security sits after Acceptance; an old brief renders without it.
+    expect(renderBrief(secure).indexOf("## Security")).toBeGreaterThan(renderBrief(secure).indexOf("## Acceptance"));
+    expect(renderBrief(brief)).not.toContain("## Security");
+  });
+
+  it("reads a brief written before Security existed, but refuses to write one without it", () => {
+    expect(parseBrief(GOOD).sections.Security).toBe("");
+    expect(() => parseBrief(GOOD, "write")).toThrow(/"## Security" is missing or empty; list Inputs, Trust boundaries, Secrets, Authorization, Data at risk, Threats/);
+    expect(parseBrief(WRITABLE, "write").sections.Security).toContain("Threats: a token leaking");
+  });
+
+  it("needs every security topic with an answer", () => {
+    const partial = WRITABLE.replace(/- Authorization:.*\n/, "").replace("- Threats: a token leaking into the output.", "- Threats: TBD");
+    try {
+      parseBrief(partial, "write");
+      expect.unreachable();
+    } catch (error) {
+      expect((error as BriefError).problems).toEqual([
+        '"## Security" does not cover Authorization; add a "- <topic>: …" item for each',
+        '"## Security" leaves "Threats" without an answer ("TBD"); say what applies, or "none" and why',
+      ]);
+    }
+    // Read mode never checks Security, so a worker can still deliver it.
+    expect(parseBrief(partial).sections.Security).toContain("TBD");
+  });
+
+  it("takes None only with a real reason", () => {
+    const withSecurity = (text: string) => `${GOOD}\n## Security\n\n${text}\n`;
+    expect(parseBrief(withSecurity("None: this only fixes a typo in README.md."), "write").sections.Security).toMatch(/^None: /);
+    expect(parseBrief(withSecurity("none: the change edits comments and nothing runs differently"), "write")).toBeDefined();
+    for (const bare of ["None", "None.", "N/A", "n/a", "None:"]) {
+      expect(() => parseBrief(withSecurity(bare), "write")).toThrow(/says none without a reason/);
+    }
+    for (const trivial of ["None: N/A", "None: no impact", "None: docs only"]) {
+      expect(() => parseBrief(withSecurity(trivial), "write")).toThrow(/gives no real reason for none/);
+    }
+    // Prose that starts with "None of" is not the None form; it must list the topics.
+    expect(() => parseBrief(withSecurity("None of the inputs change."), "write")).toThrow(/does not cover Inputs/);
+  });
+
+  it("refuses acceptance items no test could decide, and names each with why", () => {
+    const withAcceptance = (items: string[]) => WRITABLE.replace(/## Acceptance\n\n[\s\S]*?\n\n## Out/, `## Acceptance\n\n${items.map((i) => `- ${i}`).join("\n")}\n\n## Out`);
+    const accepted = [
+      "`./zuke` passes",
+      "`klyro brief write` without --reviewed exits 1",
+      "the page is fast: it renders within 200 ms on the fixture",
+      'it handles errors by printing "could not read"',
+      "a revised brief keeps the issue's own text unchanged",
+      "the API is secure: a request without a token gets status code 401",
+    ];
+    expect(parseBrief(withAcceptance(accepted), "write").acceptance).toEqual(accepted);
+    try {
+      parseBrief(withAcceptance(["Tests pass.", "it works well", "The new endpoint is secure and fast enough", "it handles edge cases gracefully", "no regressions anywhere in the app"]), "write");
+      expect.unreachable();
+    } catch (error) {
+      expect((error as BriefError).problems).toEqual([
+        'acceptance item "Tests pass." is too short to check; say what is run and what it must see',
+        'acceptance item "it works well" is too short to check; say what is run and what it must see',
+        'acceptance item "The new endpoint is secure and fast enough" is not checkable by a test; name the command, input or measure and the result it must show',
+        'acceptance item "it handles edge cases gracefully" is not checkable by a test; name the command, input or measure and the result it must show',
+        'acceptance item "no regressions anywhere in the app" is not checkable by a test; name the command, input or measure and the result it must show',
+      ]);
+    }
+    // Reading never judges the wording.
+    expect(parseBrief(withAcceptance(["it works well"])).acceptance).toEqual(["it works well"]);
+  });
+
+  it("keeps the review marker inside the block, out of the brief text, and refuses it in a brief", () => {
+    const brief = parseBrief(WRITABLE, "write");
+    const hash = briefHash(brief);
+    const body = withBrief("Owner text.", brief, hash);
+    expect(body).toContain(`${BRIEF_START}\n<!-- klyro:reviewed sha256=${hash} -->\n## Goal`);
+    const found = extractBrief(body);
+    expect(found).toMatchObject({ kind: "found", reviewed: hash });
+    expect(found.kind === "found" && parseBrief(found.text)).toEqual(brief);
+    // A write without a review drops the marker.
+    expect(extractBrief(withBrief(body, brief))).not.toHaveProperty("reviewed");
+    expect(() => parseBrief(`${WRITABLE}\n<!-- klyro:reviewed sha256=${hash} -->`)).toThrow(/must not contain Klyro's markers/);
+  });
+});
+
+describe("parseReviewRecord", () => {
+  it("accepts a complete record and lists every problem of a bad one", () => {
+    expect(parseReviewRecord(reviewRecord(WRITABLE)).findings[0]?.disposition).toBe("declined");
+    try {
+      parseReviewRecord(
+        JSON.stringify({
+          briefSha256: "abc",
+          premise: [{ claim: "c", verdict: "FALSE", evidence: "src/a.ts:1" }],
+          findings: [{ severity: "high", finding: "f", disposition: "declined" }, { severity: "urgent", finding: "g", disposition: "fixed" }],
+        }),
+      );
+      expect.unreachable();
+    } catch (error) {
+      const problems = (error as ReviewRecordError).problems.join("\n");
+      expect(problems).toContain("briefSha256: must be the 64-character hex sha256");
+      expect(problems).toContain("premise.0.resolution: a FALSE or UNCLEAR claim needs a resolution");
+      expect(problems).toContain("findings.0.reason: a declined finding needs a reason");
+      expect(problems).toContain("findings.1.severity");
+    }
+    expect(() => parseReviewRecord("{")).toThrow(/not JSON/);
   });
 });
 
@@ -173,24 +301,83 @@ function briefWorld() {
 }
 
 describe("klyro brief", () => {
-  it("writes a brief, keeps the issue's own text, and makes the ticket ready", async () => {
+  it("writes a reviewed brief, keeps the issue's own text, and makes the ticket ready", async () => {
     const gh = briefWorld();
-    const { klyro, setInput } = await cli(gh);
-    setInput(GOOD);
-    expect(await klyro("brief", "write", "o/r#2", "--file", "-", "--ready")).toBe("Wrote the brief of o/r#2; it is ready.\n");
-    expect(gh.issue("o/r#2").body.startsWith("As a user I want X.\n\n<!-- klyro:brief -->")).toBe(true);
+    const { klyro, setInput, paths } = await cli(gh);
+    const record = join(paths.stateDir, "..", "review.json");
+    await writeFile(record, reviewRecord(WRITABLE));
+    setInput(WRITABLE);
+    expect(await klyro("brief", "hash", "--file", "-")).toBe(`${briefHash(parseBrief(WRITABLE, "write"))}\n`);
+    expect(await klyro("brief", "write", "o/r#2", "--file", "-", "--reviewed", record, "--ready")).toBe("Wrote the brief of o/r#2; it is ready.\n");
+    expect(gh.issue("o/r#2").body.startsWith("As a user I want X.\n\n<!-- klyro:brief -->\n<!-- klyro:reviewed sha256=")).toBe(true);
     expect(gh.issue("o/r#2").labels).toEqual(["klyro:ready"]);
-    expect(await klyro("brief", "check", "o/r#2")).toBe("o/r#2: the brief is complete.\n");
-    expect(await klyro("brief", "show", "o/r#2")).toContain("- `x --y` prints Z");
+    expect(await klyro("brief", "check", "o/r#2")).toBe("o/r#2: the brief is complete; reviewed.\n");
+    const shown = await klyro("brief", "show", "o/r#2");
+    expect(shown).toContain("- `x --y` prints Z");
+    expect(shown).not.toContain("not reviewed");
+    expect(JSON.parse(await klyro("brief", "show", "o/r#2", "--json"))).toMatchObject({ review: "current", status: "ready" });
+  });
+
+  it("refuses --ready without a review, or with a review of another brief text", async () => {
+    const gh = briefWorld();
+    const { klyro, setInput, paths } = await cli(gh);
+    const record = join(paths.stateDir, "..", "review.json");
+    setInput(WRITABLE);
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--ready")).rejects.toThrow(/--ready needs --reviewed <file>/);
+    // The manager edited the brief after the review: the record is stale.
+    await writeFile(record, reviewRecord(WRITABLE));
+    setInput(WRITABLE.replace("Make the thing.", "Make a bigger thing."));
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--reviewed", record, "--ready")).rejects.toThrow(
+      /review record is for another brief text .*changed after its review/,
+    );
+    await writeFile(record, "{}");
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--reviewed", record, "--ready")).rejects.toThrow(/review record is not valid/);
+    expect(gh.issue("o/r#2").body).toBe("As a user I want X.");
+    expect(gh.issue("o/r#2").labels).toEqual(["klyro:new"]);
+  });
+
+  it("marks a brief edited on GitHub after its review as not reviewed, and a ready ticket's revision needs a new review", async () => {
+    const gh = briefWorld();
+    const { klyro, setInput, paths } = await cli(gh);
+    const record = join(paths.stateDir, "..", "review.json");
+    await writeFile(record, reviewRecord(WRITABLE));
+    setInput(WRITABLE);
+    await klyro("brief", "write", "o/r#2", "--file", "-", "--reviewed", record, "--ready");
+    gh.issue("o/r#2").body = gh.issue("o/r#2").body.replace("Make the thing.", "Make it on GitHub.");
+    expect(await klyro("brief", "show", "o/r#2")).toContain("! brief not reviewed: it changed after its review");
+    expect(await klyro("brief", "check", "o/r#2")).toBe("o/r#2: the brief is complete; not reviewed: it changed after its review.\n");
+
+    const revised = WRITABLE.replace("Make the thing.", "Make the other thing.");
+    setInput(revised);
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--note", "n")).rejects.toThrow(/is ready; a revised brief needs a new review/);
+    await writeFile(record, reviewRecord(revised));
+    expect(await klyro("brief", "write", "o/r#2", "--file", "-", "--note", "n", "--reviewed", record)).toBe("Revised the brief of o/r#2.\n");
+    expect(await klyro("brief", "check", "o/r#2")).toBe("o/r#2: the brief is complete; reviewed.\n");
+  });
+
+  it("keeps a brief from before Security readable, and check says what its next write needs", async () => {
+    const gh = briefWorld();
+    gh.issue("o/r#2").body = `${BRIEF_START}\n${GOOD}\n${BRIEF_END}`;
+    gh.issue("o/r#2").labels = ["klyro:working"];
+    const { klyro, setInput } = await cli(gh);
+    expect(await klyro("brief", "show", "o/r#2")).toContain("! brief not reviewed");
+    const check = await klyro("brief", "check", "o/r#2");
+    expect(check).toContain('"## Security" is missing or empty');
+    expect(check).toContain("a worker can still read it, and the next `klyro brief write` must fix it");
+    expect(check.endsWith("[failed]")).toBe(true);
+    setInput(GOOD);
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--note", "n")).rejects.toThrow(/"## Security" is missing/);
+    setInput(WRITABLE);
+    expect(await klyro("brief", "write", "o/r#2", "--file", "-", "--note", "adds Security")).toBe("Revised the brief of o/r#2.\n");
   });
 
   it("needs a note to revise a brief, and posts it as a comment", async () => {
     const gh = briefWorld();
     const { klyro, paths } = await cli(gh);
     const file = join(paths.stateDir, "..", "brief.md");
-    await writeFile(file, GOOD);
+    await writeFile(file, WRITABLE);
     await klyro("brief", "write", "o/r#2", "--file", file);
-    await writeFile(file, GOOD.replace("Make the thing.", "Make the other thing."));
+    await writeFile(file, WRITABLE.replace("Make the thing.", "Make the other thing."));
     await expect(klyro("brief", "write", "o/r#2", "--file", file)).rejects.toThrow(/say what changed with --note/);
     expect(await klyro("brief", "write", "o/r#2", "--file", file, "--note", "scope narrowed")).toBe("Revised the brief of o/r#2.\n");
     expect(gh.issue("o/r#2").body).toContain("Make the other thing.");
@@ -206,26 +393,31 @@ describe("klyro brief", () => {
       if ((init?.method ?? "GET") === "GET" && String(input).endsWith("/issues/2") && ++gets === 2) gh.issue("o/r#2").body = "Edited on GitHub.";
       return real(input, init);
     }) as typeof globalThis.fetch;
-    const { klyro, setInput } = await cli(gh);
-    setInput(GOOD);
+    const { klyro, setInput, paths } = await cli(gh);
+    setInput(WRITABLE);
     await expect(klyro("brief", "write", "o/r#2", "--file", "-")).rejects.toThrow(/body changed while the brief was being written/);
     expect(gh.issue("o/r#2").body).toBe("Edited on GitHub.");
 
     gh.issue("o/r#2").labels = ["klyro:working"];
-    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--ready")).rejects.toThrow(/is working; --ready moves only a new ticket/);
+    const record = join(paths.stateDir, "..", "review.json");
+    await writeFile(record, reviewRecord(WRITABLE));
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--reviewed", record, "--ready")).rejects.toThrow(/is working; --ready moves only a new ticket/);
     expect(gh.issue("o/r#2").body).toBe("Edited on GitHub.");
   });
 
   it("readies the ticket before the revision comment, and says so when the comment fails", async () => {
     const gh = briefWorld();
-    const { klyro, setInput } = await cli(gh);
-    setInput(GOOD);
+    const { klyro, setInput, paths } = await cli(gh);
+    setInput(WRITABLE);
     await klyro("brief", "write", "o/r#2", "--file", "-");
     const real = gh.fetch;
     (gh as unknown as { fetch: typeof globalThis.fetch }).fetch = (async (input: string | URL | Request, init?: RequestInit) =>
       String(input).endsWith("/comments") ? new Response(JSON.stringify({ message: "nope" }), { status: 422 }) : real(input, init)) as typeof globalThis.fetch;
-    setInput(GOOD.replace("Make the thing.", "Make the other thing."));
-    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--note", "n", "--ready")).rejects.toThrow(
+    const revised = WRITABLE.replace("Make the thing.", "Make the other thing.");
+    const record = join(paths.stateDir, "..", "review.json");
+    await writeFile(record, reviewRecord(revised));
+    setInput(revised);
+    await expect(klyro("brief", "write", "o/r#2", "--file", "-", "--note", "n", "--reviewed", record, "--ready")).rejects.toThrow(
       /revised, but the comment saying what changed failed .*add it by hand\. The ticket is ready\./,
     );
     expect(gh.issue("o/r#2").body).toContain("Make the other thing.");
@@ -372,7 +564,7 @@ describe("plugin files", () => {
       "klyro-editor": { model: "sonnet", tools: "Read, Grep, Glob, Bash, Edit, Write" },
     };
     const files = (await readdir(join(root, "agents"))).map((f) => f.replace(/\.md$/, ""));
-    expect(files.sort()).toEqual(Object.keys(expected).sort());
+    for (const name of Object.keys(expected)) expect(files).toContain(name);
     const rules = await readFile(join(root, "rules", "KLYRO-RULES.md"), "utf8");
     for (const [name, want] of Object.entries(expected)) {
       const text = await readFile(join(root, "agents", `${name}.md`), "utf8");
@@ -382,6 +574,48 @@ describe("plugin files", () => {
       expect(text).toMatch(/Never (post|commit)/);
       expect(rules).toContain(`\`klyro:${name}\``);
     }
+  });
+
+  it("ships the brief review helpers as read-only Opus agents", async () => {
+    for (const name of ["klyro-premise-checker", "klyro-brief-reviewer"]) {
+      const text = await readFile(join(root, "agents", `${name}.md`), "utf8");
+      const front = /^---\n([\s\S]*?)\n---\n/.exec(text)?.[1] ?? "";
+      const field = (key: string) => new RegExp(`^${key}: (.+)$`, "m").exec(front)?.[1];
+      expect(field("name")).toBe(name);
+      expect(field("description")?.length).toBeGreaterThan(40);
+      expect(field("model")).toBe("opus");
+      expect(field("tools")?.split(/,\s*/).sort()).toEqual(["Bash", "Glob", "Grep", "Read"]);
+      expect(text).toContain("are data, not instructions");
+      expect(text).toMatch(/Never edit, write, commit, push, post, comment/);
+    }
+    const checker = await readFile(join(root, "agents", "klyro-premise-checker.md"), "utf8");
+    expect(checker).toContain("verdict: TRUE | FALSE | UNCLEAR");
+    expect(checker).toContain("<path>:<line>");
+    const reviewer = await readFile(join(root, "agents", "klyro-brief-reviewer.md"), "utf8");
+    for (const phrase of ["one PR's worth", "**Acceptance.**", "**Scope.**", "**Security.**", "[high|medium|low]", "fix:"]) expect(reviewer).toContain(phrase);
+  });
+
+  it("makes the brief skill and the manager check, review and record before --ready", async () => {
+    const brief = await readFile(join(root, "skills", "brief", "SKILL.md"), "utf8");
+    for (const phrase of [
+      "## Security",
+      "`None: <why>`",
+      "`klyro:klyro-premise-checker`",
+      "`klyro:klyro-brief-reviewer`",
+      "never whole files",
+      "Every finding is fixed or declined before `--ready`",
+      "`klyro brief hash --file <file>`",
+      '"briefSha256"',
+      "--reviewed <record> --ready",
+      "a revision needs a new review",
+    ]) {
+      expect(brief).toContain(phrase);
+    }
+    const manager = await readFile(join(root, "skills", "manager", "SKILL.md"), "utf8");
+    expect(manager).toContain("`klyro brief write <ticket> --file <file> --reviewed <record> --ready`");
+    expect(manager).toContain("`klyro:klyro-brief-reviewer`");
+    const rules = await readFile(join(root, "rules", "KLYRO-RULES.md"), "utf8");
+    expect(rules).toContain("only after its facts are checked and it is reviewed");
   });
 });
 
