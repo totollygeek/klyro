@@ -9,7 +9,7 @@ import { registerDecisionCommands } from "./commands/decisions.js";
 import { registerPipelineCommands } from "./commands/pipeline.js";
 import { registerSessionCommands } from "./commands/sessions.js";
 import { registerTrackCommands } from "./commands/tracks.js";
-import type { ContextDeps } from "./context.js";
+import { type ContextDeps, settingsService } from "./context.js";
 import { runProcess } from "./exec.js";
 import type { InstallDeps } from "./install.js";
 import { resolvePaths } from "./paths.js";
@@ -107,10 +107,8 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     .command("set <key> <value>")
     .description("Change one setting; the value is read as JSON when it parses, else as text")
     .action(async (key: string, value: string) => {
-      const { raw } = await loadConfig(paths.configFile);
-      const next = setConfigValue(raw, key, value);
-      await saveConfig(paths.configFile, next);
-      deps.out(`${key} = ${JSON.stringify(getConfigValue(parseConfig(next), key))}\n`);
+      const result = await settingsService(deps).setConfig(key, value, "cli");
+      deps.out(`${key} = ${JSON.stringify(result.value)}\n`);
     });
 
   registerTrackCommands(program, deps, { out: deps.out, fail: deps.fail });

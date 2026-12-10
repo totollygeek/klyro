@@ -1,3 +1,4 @@
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { request } from "node:http";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,7 +12,9 @@ import type { RunOptions } from "../src/exec.js";
 import { guardBash } from "../src/plugin/hooks.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
-import { INBOX_HTML } from "../src/web/assets.js";
+import { loadConfig } from "../src/config.js";
+import { SettingsService } from "../src/settings.js";
+import { WebViews } from "../src/web/views.js";
 import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
 import { sampleDecision } from "./decision-fixtures.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
@@ -22,8 +25,17 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await s.close();
 });
 
-async function serve() {
+async function serve(options: { ui?: boolean } = {}) {
   const dir = await tempDir();
+  const uiDir = join(dir, "ui");
+  if (options.ui !== false) {
+    await mkdir(join(uiDir, "assets"), { recursive: true });
+    await writeFile(join(uiDir, "index.html"), '<!doctype html><script type="module" src="/assets/app-1a2b.js"></script>');
+    await writeFile(join(uiDir, "assets", "app-1a2b.js"), "console.log(1)");
+    await writeFile(join(uiDir, "favicon.svg"), "<svg/>");
+    // Beside the app's folder: a request must never reach it.
+    await writeFile(join(dir, "secret.js"), "secret");
+  }
   const clock = new FakeClock();
   const registry = new TrackRegistry(join(dir, "tracks.json"));
   await registry.add(parseIssueRef("o/r#1"), new Date(0));
@@ -38,7 +50,23 @@ async function serve() {
     url: "http://localhost/inbox",
     now: () => clock.now(),
   });
-  const server = await startInboxServer({ inbox, passkeys, clock, port: 0 });
+  const configFile = join(dir, "config.json");
+  await writeFile(configFile, JSON.stringify({ timeZone: "UTC" }));
+  const settings = new SettingsService({ configFile, registry, logFile: join(dir, "settings.log"), clock });
+  const views = new WebViews({
+    registry,
+    tracks: async () => {
+      throw new Error("not signed in to GitHub");
+    },
+    sessions: async () => ({ list: async () => [] }),
+    store: inbox.store,
+    events,
+    doctor: async () => [{ name: "config", status: "ok", detail: "valid" }],
+    config: async () => (await loadConfig(configFile)).config,
+    settings,
+    clock,
+  });
+  const server = await startInboxServer({ inbox, passkeys, clock, port: 0, views, settings, uiDir });
   servers.push(server);
   const origin = `http://localhost:${server.port}`;
   const api = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -49,7 +77,7 @@ async function serve() {
     });
     return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown>, headers: response.headers };
   };
-  return { server, origin, api, inbox, events };
+  return { server, origin, api, inbox, events, dir, configFile };
 }
 
 /** A raw request, for headers fetch will not let a page set. */
@@ -65,13 +93,24 @@ function raw(port: number, path: string, headers: Record<string, string>): Promi
 }
 
 describe("inbox server", () => {
-  it("serves the page as localhost only, with a strict CSP and no inline script", async () => {
+  it("serves the web app as localhost only, with a strict CSP", async () => {
     const { server, origin } = await serve();
-    const page = await fetch(`${origin}/inbox`);
-    expect(page.status).toBe(200);
-    expect(page.headers.get("content-security-policy")).toContain("script-src 'self'");
-    expect(page.headers.get("x-frame-options")).toBe("DENY");
-    expect(INBOX_HTML).not.toMatch(/<script(?![^>]*\bsrc=)/);
+    for (const path of ["/now", "/decisions", "/shipped", "/settings", "/inbox"]) {
+      const page = await fetch(`${origin}${path}`);
+      expect(page.status).toBe(200);
+      expect(await page.text()).toContain("/assets/app-1a2b.js");
+      expect(page.headers.get("content-security-policy")).toContain("script-src 'self'");
+      expect(page.headers.get("x-frame-options")).toBe("DENY");
+    }
+    const script = await fetch(`${origin}/assets/app-1a2b.js`);
+    expect(script.headers.get("content-type")).toContain("text/javascript");
+    expect(script.headers.get("cache-control")).toContain("immutable");
+    expect((await fetch(`${origin}/favicon.svg`)).headers.get("content-type")).toBe("image/svg+xml");
+    expect((await raw(server.port, "/", { Host: `localhost:${server.port}` })).location).toBe("/now");
+    // Nothing outside the app's folder, and only the file types it builds.
+    for (const path of ["/../secret.js", "/assets/..%2f..%2fsecret.js", "/assets/%2e%2e/%2e%2e/secret.js", "/..%2fsecret.js", "/assets/../../config.json", "/assets/%2e%2e/config.json", "/config.json", "/index.html.bak", "/elsewhere"]) {
+      expect((await raw(server.port, path, { Host: `localhost:${server.port}` })).status).toBe(404);
+    }
     expect(await raw(server.port, "/inbox", { Host: `127.0.0.1:${server.port}` })).toEqual({
       status: 302,
       location: `http://localhost:${server.port}/inbox`,
@@ -125,6 +164,52 @@ describe("inbox server", () => {
     expect(mismatched.status).toBe(403);
     expect((await api("/api/decisions/deploy/answer", { chosen: "disk", note: "", digest: "stale" })).status).toBe(409);
     expect((await api("/api/passkey/options", {})).status).toBe(403);
+  });
+});
+
+describe("web app API", () => {
+  it("says how to build the app when it is missing", async () => {
+    const { origin } = await serve({ ui: false });
+    const page = await fetch(`${origin}/now`);
+    expect(page.status).toBe(503);
+    expect(await page.text()).toContain("./zuke");
+  });
+
+  it("shows now, shipped and settings, keeping a GitHub failure on the page", async () => {
+    const { api, events } = await serve();
+    await events.append(parseIssueRef("o/r#1"), [{ type: "merged", ticket: "o/r#2", pr: "o/r#9", detail: "o/r#9 merged; o/r#2 is done" }]);
+    const now = await api("/api/now");
+    expect(now.status).toBe(200);
+    expect(now.body).toMatchObject({ tracks: [{ ref: "o/r#1", error: "not signed in to GitHub" }], sessions: [] });
+    expect(JSON.stringify(now.body.needsYou)).toContain("could not be read: not signed in to GitHub");
+    expect((await api("/api/shipped")).body).toMatchObject({ total: 1, timeZone: "UTC", days: [{ items: [{ ticket: "o/r#2", pr: "o/r#9" }] }] });
+    expect((await api("/api/settings")).body).toMatchObject({ settings: { timeZone: "UTC", awayHours: null }, tracks: [{ ref: "o/r#1" }], log: [] });
+  });
+
+  it("changes settings and switches, shows the command it ran, and logs it", async () => {
+    const { api, configFile, dir } = await serve();
+    const changed = await api("/api/settings", { kind: "config", key: "awayHours", value: '{"start":"23:00","end":"07:00"}' });
+    expect(changed.status).toBe(200);
+    expect(changed.body.command).toBe(`klyro config set awayHours '{"start":"23:00","end":"07:00"}'`);
+    expect(JSON.parse(await readFile(configFile, "utf8"))).toEqual({ timeZone: "UTC", awayHours: { start: "23:00", end: "07:00" } });
+
+    const flipped = await api("/api/settings", { kind: "switch", track: "o/r#1", name: "requireSignature", value: "false" });
+    expect(flipped.body.command).toBe("klyro track set o/r#1 requireSignature false");
+    expect(flipped.body.settings).toMatchObject({ tracks: [{ ref: "o/r#1", switches: { requireSignature: false } }] });
+    expect((flipped.body.settings as { log: unknown[] }).log).toMatchObject([
+      { by: "page", command: "klyro track set o/r#1 requireSignature false" },
+      { by: "page", command: changed.body.command },
+    ]);
+    expect((await readFile(join(dir, "settings.log"), "utf8")).trim().split("\n")).toHaveLength(2);
+
+    // Only the settings the page shows, each checked as the CLI checks it.
+    expect((await api("/api/settings", { kind: "config", key: "sessions.claude", value: "/tmp/x" })).status).toBe(400);
+    const bad = await api("/api/settings", { kind: "config", key: "maxWorkingSessions", value: "99" });
+    expect(bad.status).toBe(400);
+    expect(bad.body.error).toContain("maxWorkingSessions");
+    expect((await api("/api/settings", { kind: "switch", track: "o/r#7", name: "paused", value: "true" })).status).toBe(400);
+    expect((await api("/api/settings", { kind: "switch", track: "not a ref", name: "paused", value: "true" })).status).toBe(400);
+    expect((await api("/api/settings", { kind: "config", key: "timeZone", value: "UTC" }, { Origin: "http://evil.example" })).status).toBe(403);
   });
 });
 
@@ -242,6 +327,7 @@ describe("guard for decisions", () => {
     ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/decisions/cache/answer -d '{}'", "manager"],
     ["curl http://localhost:6767/api/passkey/options", "worker"],
     ["klyro decision post --file d.json", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' -H 'Origin: http://localhost:6767' http://localhost:6767/api/settings -d '{}'", "manager"],
   ])("refuses %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeDefined();
   });

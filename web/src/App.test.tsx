@@ -1,0 +1,214 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options {"url": "http://localhost:6767/"}
+import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { DecisionViewJson, NowView, SettingsView } from "../../src/web/shared";
+import { App, viewFor } from "./App";
+
+interface Call {
+  readonly path: string;
+  readonly body?: unknown;
+  readonly headers: Record<string, string>;
+}
+
+// The suite runs files in parallel; under load a first render can take over the default second.
+configure({ asyncUtilTimeout: 3_000 });
+
+let calls: Call[] = [];
+let routes: Record<string, unknown> = {};
+
+beforeEach(() => {
+  calls = [];
+  routes = {};
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+    const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
+    calls.push({ path, headers: init.headers as Record<string, string>, ...(body !== undefined ? { body } : {}) });
+    const key = `${init.method ?? "GET"} ${path}`;
+    const answer = routes[key];
+    if (answer === undefined) return new Response(JSON.stringify({ error: `no route ${key}` }), { status: 404 });
+    return new Response(JSON.stringify(typeof answer === "function" ? (answer as (b: unknown) => unknown)(body) : answer), { status: 200 });
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+function at(path: string) {
+  history.replaceState(null, "", path);
+}
+
+function decision(id: string, extra: { askFirst?: string; needsSignature?: boolean } = {}): DecisionViewJson {
+  return {
+    decision: {
+      status: "open",
+      postedAt: "2026-12-10T10:00:00Z",
+      digest: `digest-${id}`,
+      posted: {
+        id,
+        track: "o/r#1",
+        session: "klyro-manager-o-r-1",
+        question: `Question ${id}?`,
+        why: "The brief does not say.",
+        evidence: [{ fact: "Reads go to GitHub", source: "src/cli.ts:40" }],
+        options: [
+          { id: "none", label: "No cache", effect: "Always fresh.", example: "Fails offline." },
+          { id: "disk", label: "Cache on disk", effect: "Works offline.", example: "Works on a plane." },
+        ],
+        recommended: "disk",
+        recommendedBecause: "Offline use was asked for.",
+        meanwhile: "I build the parser.",
+        important: false,
+        ...(extra.askFirst !== undefined ? { askFirst: extra.askFirst } : {}),
+      },
+    },
+    needsSignature: extra.needsSignature ?? false,
+    signature: { state: "unsigned" },
+    settled: false,
+  };
+}
+
+describe("app", () => {
+  it("opens the view the address names, and /inbox as Decisions", () => {
+    expect(viewFor("/inbox")).toBe("/decisions");
+    expect(viewFor("/nowhere")).toBe("/now");
+  });
+
+  it("moves between views without reloading, and every API call sends the X-Klyro header", async () => {
+    at("/inbox");
+    routes["GET /api/decisions"] = { decisions: [], passkey: true };
+    routes["GET /api/shipped"] = { days: [], timeZone: "UTC", total: 0 };
+    render(<App />);
+    expect(await screen.findByText("Nothing waits for you.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Decisions" }).getAttribute("aria-current")).toBe("page");
+
+    fireEvent.click(screen.getByRole("link", { name: "Shipped" }));
+    expect(await screen.findByText("Nothing merged in the last 7 days.")).toBeTruthy();
+    expect(location.pathname).toBe("/shipped");
+    expect(document.title).toBe("Shipped · Klyro");
+    expect(calls.every((c) => c.headers["X-Klyro"] === "1")).toBe(true);
+  });
+});
+
+describe("Decisions", () => {
+  it("shows the recommendation first and sends a plain answer with its note and digest", async () => {
+    at("/decisions");
+    routes["GET /api/decisions"] = { decisions: [decision("cache")], passkey: true };
+    routes["POST /api/decisions/cache/answer"] = { told: true };
+    render(<App />);
+    const card = await screen.findByRole("article", { name: "Question cache?" });
+    const buttons = within(card).getAllByRole("button").map((b) => b.textContent);
+    expect(buttons).toEqual(["Choose: Cache on disk", "Choose: No cache"]);
+
+    fireEvent.change(within(card).getByRole("textbox", { name: "Note for the session" }), { target: { value: "offline matters" } });
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Choose: Cache on disk" })));
+    expect(calls.find((c) => c.path === "/api/decisions/cache/answer")?.body).toEqual({ chosen: "disk", note: "offline matters", digest: "digest-cache" });
+    expect(await screen.findByText("Answered cache.")).toBeTruthy();
+  });
+
+  it("asks for a passkey on an ask-first question, and says so when the browser has none", async () => {
+    at("/decisions");
+    routes["GET /api/decisions"] = { decisions: [decision("deploy", { askFirst: "production", needsSignature: true })], passkey: false };
+    routes["POST /api/decisions/deploy/challenge"] = { challenge: "abc" };
+    render(<App />);
+    expect(await screen.findByRole("button", { name: "Register a passkey" })).toBeTruthy();
+    expect(screen.getByText("asks first: production (passkey)")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Sign: Cache on disk" })));
+    expect(await screen.findByText(/Not answered: this browser cannot use passkeys/)).toBeTruthy();
+    expect(calls.some((c) => c.path.endsWith("/answer"))).toBe(false);
+  });
+});
+
+const settingsView: SettingsView = {
+  settings: { maxWorkingSessions: 3, timeZone: "UTC", awayHours: null, manager: { model: null, effort: null }, worker: { model: null, effort: "high" } },
+  tracks: [{ ref: "o/r#1", switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, paused: false, readyFloor: 2 } }],
+  log: [],
+};
+
+describe("Settings", () => {
+  it("shows the command a change runs before it is saved, then the command it ran", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["POST /api/settings"] = () => ({ command: "klyro config set timeZone Europe/London", settings: { ...settingsView, settings: { ...settingsView.settings, timeZone: "Europe/London" } } });
+    render(<App />);
+    const zone = await screen.findByLabelText("Time zone");
+    fireEvent.change(zone, { target: { value: "Europe/London" } });
+    expect(screen.getByText("klyro config set timeZone Europe/London")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+    expect(calls.find((c) => c.path === "/api/settings" && c.body !== undefined)?.body).toEqual({ kind: "config", key: "timeZone", value: "Europe/London" });
+    expect(await screen.findByText("Ran: klyro config set timeZone Europe/London")).toBeTruthy();
+  });
+
+  it("keeps an unsaved draft when another field is saved or the page polls", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["POST /api/settings"] = () => ({ command: "klyro config set timeZone Europe/London", settings: structuredClone(settingsView) });
+    render(<App />);
+    fireEvent.change(await screen.findByLabelText("Worker model"), { target: { value: "claude-opus-5-5" } });
+    fireEvent.change(screen.getByLabelText("Away hours on"), { target: { checked: true } });
+    fireEvent.click(screen.getByLabelText("Away hours on"));
+    fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "Europe/London" } });
+    const saves = screen.getAllByRole("button", { name: "Save" });
+    await act(async () => fireEvent.click(saves.at(-1) as HTMLElement));
+    expect(await screen.findByText(/^Ran:/)).toBeTruthy();
+    expect((screen.getByLabelText("Worker model") as HTMLInputElement).value).toBe("claude-opus-5-5");
+    expect(screen.getByText("klyro config set sessions.worker.model claude-opus-5-5")).toBeTruthy();
+  });
+
+  it("asks before letting a track merge without asking, and runs it once the owner agrees", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["POST /api/settings"] = () => ({ command: "klyro track set o/r#1 autoMerge true", settings: settingsView });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<App />);
+    // Found before act(): act holds back renders until it ends, so a find inside it never sees the page.
+    const box = await screen.findByLabelText("o/r#1 merge without asking");
+    await act(async () => fireEvent.click(box));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.find((c) => c.body !== undefined)?.body).toEqual({ kind: "switch", track: "o/r#1", name: "autoMerge", value: "true" });
+  });
+
+  it("asks before turning off the passkey for a track, and changes nothing when the owner declines", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    render(<App />);
+    const box = await screen.findByLabelText("o/r#1 passkey for ask-first");
+    expect(box.getAttribute("title")).toBe("klyro track set o/r#1 requireSignature false");
+    fireEvent.click(box);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.filter((c) => c.body !== undefined)).toEqual([]);
+  });
+});
+
+describe("Now", () => {
+  it("shows what needs the owner and each track's tickets by status", async () => {
+    at("/now");
+    const empty = { new: [], ready: [], working: [], review: [], held: [], done: [] };
+    const now: NowView = {
+      at: new Date().toISOString(),
+      needsYou: [{ kind: "session", text: "klyro-worker-o-r-7 waits for you to trust its folder", command: "klyro session attach klyro-worker-o-r-7" }],
+      tracks: [
+        {
+          ref: "o/r#1",
+          title: "Cache work",
+          url: "https://github.com/o/r/issues/1",
+          paused: false,
+          fresh: true,
+          columns: { ...empty, working: [{ ref: "o/r#2", title: "Parser", url: "https://github.com/o/r/issues/2", askBeforeMerge: false, blocked: false }] },
+        },
+      ],
+      sessions: [],
+      health: [{ name: "config", status: "ok", detail: "valid" }],
+    };
+    routes["GET /api/now"] = now;
+    render(<App />);
+    expect(await screen.findByText("klyro session attach klyro-worker-o-r-7")).toBeTruthy();
+    const working = screen.getByRole("region", { name: "working, 1" });
+    expect(within(working).getByRole("link").textContent).toContain("Parser");
+    expect(screen.getByText("No sessions are running.")).toBeTruthy();
+  });
+});

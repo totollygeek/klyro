@@ -1,7 +1,9 @@
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
+import { type Clock, systemClock } from "../clock.js";
 import { ensurePrivateDir, isNotFound, writeFileAtomic } from "../fsutil.js";
+import { withLock } from "../lock.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 
 /**
@@ -17,7 +19,8 @@ const storedSwitchesSchema = z.strictObject({
 });
 
 /** Per-track switches (SPEC "Per-track switches"), defaults filled in. */
-export type TrackSwitches = Required<z.infer<typeof storedSwitchesSchema>>;
+type StoredSwitches = z.infer<typeof storedSwitchesSchema>;
+export type TrackSwitches = { [K in keyof StoredSwitches]-?: Exclude<StoredSwitches[K], undefined> };
 export type SwitchName = keyof TrackSwitches;
 
 export const DEFAULT_SWITCHES: TrackSwitches = {
@@ -70,7 +73,10 @@ export class RegistryError extends Error {
  * their switches.
  */
 export class TrackRegistry {
-  constructor(private readonly file: string) {}
+  constructor(
+    private readonly file: string,
+    private readonly clock: Clock = systemClock,
+  ) {}
 
   async list(): Promise<TrackEntry[]> {
     return (await this.read()).tracks.map(toEntry);
@@ -81,7 +87,11 @@ export class TrackRegistry {
   }
 
   /** Adds a track; returns false when it was already there. */
-  async add(ref: IssueRef, now: Date): Promise<boolean> {
+  add(ref: IssueRef, now: Date): Promise<boolean> {
+    return this.locked(() => this.addLocked(ref, now));
+  }
+
+  private async addLocked(ref: IssueRef, now: Date): Promise<boolean> {
     const data = await this.read();
     if (data.tracks.some((entry) => sameIssue(parseIssueRef(entry.ref), ref))) return false;
     data.tracks.push({ ref: formatIssueRef(ref), addedAt: now.toISOString(), switches: {} });
@@ -90,7 +100,11 @@ export class TrackRegistry {
   }
 
   /** Removes a track; returns false when it was not there. */
-  async remove(ref: IssueRef): Promise<boolean> {
+  remove(ref: IssueRef): Promise<boolean> {
+    return this.locked(() => this.removeLocked(ref));
+  }
+
+  private async removeLocked(ref: IssueRef): Promise<boolean> {
     const data = await this.read();
     const kept = data.tracks.filter((entry) => !sameIssue(parseIssueRef(entry.ref), ref));
     if (kept.length === data.tracks.length) return false;
@@ -99,7 +113,16 @@ export class TrackRegistry {
   }
 
   /** Sets one switch. `value` is read as JSON (true, false, 3). */
-  async setSwitch(ref: IssueRef, name: string, value: string): Promise<TrackSwitches> {
+  setSwitch(ref: IssueRef, name: string, value: string): Promise<TrackSwitches> {
+    return this.locked(() => this.setSwitchLocked(ref, name, value));
+  }
+
+  /** Read-change-write runs under one lock: the CLI and the web page may change tracks at once. */
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    return withLock(`${this.file}.lock`, { clock: this.clock, waitMs: 30_000, retryMs: 50 }, fn);
+  }
+
+  private async setSwitchLocked(ref: IssueRef, name: string, value: string): Promise<TrackSwitches> {
     if (!(SWITCH_NAMES as string[]).includes(name)) {
       throw new RegistryError(`"${name}" is not a track switch; use one of ${SWITCH_NAMES.join(", ")}`);
     }
@@ -117,7 +140,7 @@ export class TrackRegistry {
     if (!checked.success) throw new RegistryError(`${name}: ${z.prettifyError(checked.error)}`);
     entry.switches = checked.data;
     await this.write(data);
-    return { ...DEFAULT_SWITCHES, ...checked.data };
+    return withDefaults(checked.data);
   }
 
   private async read(): Promise<RegistryFile> {
@@ -149,6 +172,12 @@ function toEntry(entry: RegistryFile["tracks"][number]): TrackEntry {
   return {
     ref: parseIssueRef(entry.ref),
     addedAt: entry.addedAt,
-    switches: { ...DEFAULT_SWITCHES, ...entry.switches },
+    switches: withDefaults(entry.switches),
   };
+}
+
+/** The stored switches over the defaults; a switch stored as undefined keeps its default. */
+function withDefaults(stored: StoredSwitches): TrackSwitches {
+  const set = Object.fromEntries(Object.entries(stored).filter(([, value]) => value !== undefined));
+  return { ...DEFAULT_SWITCHES, ...set } as TrackSwitches;
 }

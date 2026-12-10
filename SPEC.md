@@ -95,7 +95,7 @@ Stored on the track and editable in the Settings view.
 | Clerk | scheduled, every 10 minutes | Follows PRs and CI, merges, keeps the ready floor, writes events for managers. |
 | Sessions | `claude` CLI under tmux | Managers and workers are terminal sessions that Klyro starts, messages, and stops. |
 | Event bus | files under the state directory | The clerk appends events; a manager waits on them with a cheap blocking wait instead of polling with model calls. |
-| Web server | scheduled, kept alive (`klyro inbox serve`) | Serves the inbox page (phase 6) and later the web UI, with its JSON API, on the loopback addresses as `http://localhost:<inbox.port>` (6767). |
+| Web server | scheduled, kept alive (`klyro inbox serve`) | Serves the web UI and its JSON API on the loopback addresses as `http://localhost:<inbox.port>` (6767). |
 | Claude Code plugin | inside each session | `plugin/` in this repo, loaded with `--plugin-dir` (setting `sessions.plugin`). The rules each session starts with, the `klyro:manager`, `klyro:worker`, `klyro:brief` and `klyro:klyro` skills, a `klyro` command on the session's PATH, and a guard that refuses merges, approvals, force-pushes and pushes to the default branch (and, for a worker, edits to its brief or labels). The `klyro:decision-brief` skill says how to ask the owner. Phase 8 adds hooks for away mode and question discipline. |
 
 ### Decision inbox
@@ -117,12 +117,12 @@ The session keeps working on other things and picks up the answer when it arrive
 
 ### Web UI
 
-React and Vite, served by the web server.
+React and Vite, served by the web server. The app lives in `web/`; `./zuke ui` builds it into `dist/ui`, and the server serves that folder. Its addresses are `/now`, `/decisions` (also `/inbox`), `/shipped` and `/settings`.
 
-- **Now:** what needs the owner, each track's tickets in columns by status, working sessions, and the health checks (setup, scheduled jobs, listening managers).
+- **Now:** what needs the owner, each track's tickets in columns by status, working sessions, and the health checks (setup, scheduled jobs, listening managers). A track is read from GitHub at most once a minute, and the setup checks run at most every five minutes, unless the owner presses Refresh.
 - **Decisions:** the inbox.
-- **Shipped:** tickets merged in the last 7 days, by day.
-- **Settings:** track switches, hours, session limits, models and effort per role. Each change shows the CLI command it runs and is logged.
+- **Shipped:** tickets merged in the last 7 days, by day in the owner's time zone, from the clerk's `merged` events.
+- **Settings:** track switches, away hours, time zone, session limits, models and effort per role. Each change shows the CLI command it runs, before and after saving. The page and the CLI change settings through one service: it takes a lock on the file it changes and appends one line per change to `settings.log`. Turning a track's passkey requirement off, or its merges on without asking, asks once more.
 
 ### Remote access
 
@@ -160,9 +160,11 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 
 - Config: `~/.config/klyro/config.json`, validated against a schema on every read.
 - State, events, logs and the local cache: `~/.local/state/klyro/`.
+- Config and `tracks.json` are changed under a lock, so the web page and the CLI never overwrite each other's change.
 - Sessions: `sessions.json` in the state directory lists the sessions Klyro started. They run on Klyro's own tmux server (`tmux -L klyro`). Each repo is cloned once under `repos/<owner>/<repo>`, apart from any checkout the owner works in. Each worker gets a worktree under `worktrees/<owner>/<repo>/<n>` on branch `klyro/<n>`. Stopping a worker removes its worktree, unless it has uncommitted changes, and keeps the branch.
 - Claude Code asks once per repo whether to trust a new folder. Klyro never answers that prompt: it shows the session as `needs-trust` and sends nothing until the owner has answered.
 - Events: `events/<owner>__<repo>__<n>.jsonl`, one JSON object per line with an id that counts up. A manager runs `klyro events wait <track>`, which blocks without model calls until an event past its acknowledged cursor arrives, and `klyro events ack <track> <id>` once it has handled them. The log keeps at least the newest 1000 events; `wait` says how many a slow reader missed.
+- Settings changes: `settings.log`, one JSON line per change with its time, where it came from (page or CLI) and the command.
 - Decisions: `decisions/<id>.json`, one file per decision, changed under one lock and written atomically. The passkey: `passkey.json` (public key and sign counter only).
 - `clerk.json` holds what the clerk remembers between runs: events already sent, settle and blocked timers, and merge approvals. Losing it repeats some events, and a ticket the clerk held for a merge approval stays held until the owner sets it back to `klyro:review`.
 - None of it lives in the repo. The repo holds code, playbooks, templates and the plugin.

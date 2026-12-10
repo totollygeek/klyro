@@ -1,0 +1,262 @@
+import type { Clock } from "../clock.js";
+import type { KlyroConfig } from "../config.js";
+import type { DecisionStore } from "../decisions/store.js";
+import type { EventBus } from "../events/bus.js";
+import type { SessionService } from "../sessions/service.js";
+import type { SettingsService } from "../settings.js";
+import { whyNotStartable, type Ticket } from "../tickets/model.js";
+import { formatIssueRef, type IssueRef } from "../tickets/ref.js";
+import type { TrackEntry, TrackRegistry } from "../tracks/registry.js";
+import type { TrackService, TrackView } from "../tracks/service.js";
+import {
+  type HealthItem,
+  type NeedItem,
+  type NowView,
+  type SessionRow,
+  type SettingsView,
+  type ShippedItem,
+  type ShippedView,
+  TICKET_STATUSES,
+  type TicketCard,
+  type TicketStatusName,
+  type TrackBoard,
+} from "./shared.js";
+
+/** A track read from GitHub is reused this long, so a page left open does not use up the GraphQL limit. */
+export const TRACK_TTL_MS = 60_000;
+/** Setup checks start processes and call GitHub; they change rarely. */
+export const HEALTH_TTL_MS = 5 * 60_000;
+const SHIPPED_DAYS = 7;
+
+export interface WebViewDeps {
+  readonly registry: Pick<TrackRegistry, "list">;
+  /** Signs in to GitHub on first use; a failure shows on the page, not at start. */
+  readonly tracks: () => Promise<Pick<TrackService, "read">>;
+  readonly sessions: () => Promise<Pick<SessionService, "list">>;
+  readonly store: Pick<DecisionStore, "list">;
+  readonly events: Pick<EventBus, "read" | "cursor">;
+  readonly doctor: () => Promise<readonly HealthItem[]>;
+  readonly config: () => Promise<KlyroConfig>;
+  readonly settings: Pick<SettingsService, "recent">;
+  readonly clock: Clock;
+}
+
+interface Kept<T> {
+  readonly at: number;
+  readonly value: T;
+}
+
+/** Builds what the Now, Shipped and Settings views show. */
+export class WebViews {
+  private readonly boards = new Map<string, Kept<TrackBoard>>();
+  private health: Kept<readonly HealthItem[]> | undefined;
+
+  constructor(private readonly deps: WebViewDeps) {}
+
+  async now(options: { refresh?: boolean } = {}): Promise<NowView> {
+    const entries = await this.deps.registry.list();
+    const [boards, sessions, health, decisions] = await Promise.all([
+      Promise.all(entries.map((entry) => this.board(entry, options.refresh === true))),
+      this.sessionRows(),
+      this.healthChecks(options.refresh === true),
+      this.deps.store.list({ status: "open" }),
+    ]);
+    const managers = await Promise.all(
+      entries.map((entry) =>
+        this.managerCheck(entry, sessions.rows).catch(
+          (error: unknown): HealthItem => ({ name: `manager ${formatIssueRef(entry.ref)}`, status: "warn", detail: `its events could not be read: ${(error as Error).message}` }),
+        ),
+      ),
+    );
+    const allHealth = [...health, ...managers];
+
+    const needsYou: NeedItem[] = [];
+    for (const d of decisions) needsYou.push({ kind: "decision", text: `Decision: ${d.posted.question}`, link: "/decisions" });
+    for (const board of boards) {
+      if (board.error !== undefined) needsYou.push({ kind: "health", text: `${board.ref} could not be read: ${board.error}`, link: board.url });
+      for (const t of board.columns.held) needsYou.push({ kind: "held", text: `${t.ref} waits for your merge approval: ${t.title}`, link: "/decisions" });
+      for (const status of TICKET_STATUSES) {
+        for (const t of board.columns[status]) {
+          if (t.problem !== undefined) needsYou.push({ kind: "ticket", text: `${t.ref}: ${t.problem}`, link: t.url });
+        }
+      }
+    }
+    for (const s of sessions.rows) {
+      if (s.state === "needs-trust") needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach });
+      if (s.state === "needs-attention") needsYou.push({ kind: "session", text: `${s.name} shows a menu that waits for a choice`, command: s.attach });
+    }
+    for (const h of allHealth) {
+      if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}` });
+    }
+
+    return {
+      at: new Date(this.deps.clock.now()).toISOString(),
+      needsYou,
+      tracks: boards,
+      sessions: sessions.rows,
+      ...(sessions.error !== undefined ? { sessionsError: sessions.error } : {}),
+      health: allHealth,
+    };
+  }
+
+  /** Tickets the clerk merged in the last seven days, newest day first, in the owner's time zone. */
+  async shipped(): Promise<ShippedView> {
+    const { timeZone } = await this.deps.config();
+    const since = this.deps.clock.now() - SHIPPED_DAYS * 24 * 60 * 60_000;
+    const titles = new Map<string, string>();
+    for (const kept of this.boards.values()) {
+      for (const status of TICKET_STATUSES) for (const t of kept.value.columns[status]) titles.set(t.ref.toLowerCase(), t.title);
+    }
+    const items: ShippedItem[] = [];
+    const unread: string[] = [];
+    for (const entry of await this.deps.registry.list()) {
+      // One unreadable log leaves out that track only.
+      const events = await this.deps.events.read(entry.ref).catch(() => {
+        unread.push(formatIssueRef(entry.ref));
+        return [];
+      });
+      for (const event of events) {
+        if (event.type !== "merged" || Date.parse(event.at) < since) continue;
+        const title = event.ticket !== undefined ? titles.get(event.ticket.toLowerCase()) : undefined;
+        items.push({
+          track: formatIssueRef(entry.ref),
+          at: event.at,
+          detail: event.detail,
+          ...(event.ticket !== undefined ? { ticket: event.ticket } : {}),
+          ...(event.pr !== undefined ? { pr: event.pr } : {}),
+          ...(title !== undefined ? { title } : {}),
+        });
+      }
+    }
+    items.sort((a, b) => b.at.localeCompare(a.at));
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" });
+    const days: Array<{ date: string; items: ShippedItem[] }> = [];
+    for (const item of items) {
+      const date = day.format(new Date(item.at));
+      const last = days.at(-1);
+      if (last?.date === date) last.items.push(item);
+      else days.push({ date, items: [item] });
+    }
+    return { days, timeZone, total: items.length, ...(unread.length > 0 ? { unread } : {}) };
+  }
+
+  async settings(): Promise<SettingsView> {
+    const [config, entries, log] = await Promise.all([this.deps.config(), this.deps.registry.list(), this.deps.settings.recent()]);
+    return {
+      settings: {
+        maxWorkingSessions: config.maxWorkingSessions,
+        timeZone: config.timeZone,
+        awayHours: config.awayHours,
+        manager: config.sessions.manager,
+        worker: config.sessions.worker,
+      },
+      tracks: entries.map((entry) => ({ ref: formatIssueRef(entry.ref), switches: entry.switches })),
+      log,
+    };
+  }
+
+  private async board(entry: TrackEntry, refresh: boolean): Promise<TrackBoard> {
+    const key = formatIssueRef(entry.ref).toLowerCase();
+    const kept = this.boards.get(key);
+    const now = this.deps.clock.now();
+    if (!refresh && kept !== undefined && now - kept.at < TRACK_TTL_MS) return { ...kept.value, paused: entry.switches.paused };
+    let board: TrackBoard;
+    try {
+      board = toBoard(entry, await (await this.deps.tracks()).read(entry.ref));
+    } catch (error) {
+      // Keep showing the last good copy, with the error.
+      board = kept !== undefined ? { ...kept.value, fresh: false, error: (error as Error).message } : emptyBoard(entry, (error as Error).message);
+    }
+    this.boards.set(key, { at: now, value: board });
+    return board;
+  }
+
+  private async sessionRows(): Promise<{ rows: SessionRow[]; error?: string }> {
+    try {
+      const views = await (await this.deps.sessions()).list();
+      return {
+        rows: views.map((v) => ({
+          name: v.record.name,
+          role: v.record.role,
+          ref: v.record.ref,
+          state: v.state,
+          startedAt: v.record.startedAt,
+          attach: `klyro session attach ${v.record.name}`,
+        })),
+      };
+    } catch (error) {
+      return { rows: [], error: (error as Error).message };
+    }
+  }
+
+  private async healthChecks(refresh: boolean): Promise<readonly HealthItem[]> {
+    const now = this.deps.clock.now();
+    if (!refresh && this.health !== undefined && now - this.health.at < HEALTH_TTL_MS) return this.health.value;
+    try {
+      const value = await this.deps.doctor();
+      this.health = { at: now, value };
+      return value;
+    } catch (error) {
+      // Not kept: the next view tries again.
+      return [{ name: "setup checks", status: "fail", detail: (error as Error).message }];
+    }
+  }
+
+  /** Whether the track has a manager running, and how many events it has not handled. */
+  private async managerCheck(entry: TrackEntry, sessions: readonly SessionRow[]): Promise<HealthItem> {
+    const ref = formatIssueRef(entry.ref);
+    const name = `manager ${ref}`;
+    const manager = sessions.find((s) => s.role === "manager" && s.ref.toLowerCase() === ref.toLowerCase());
+    if (entry.switches.paused) return { name, status: "ok", detail: "the track is paused" };
+    if (manager === undefined || manager.state === "exited" || manager.state === "gone") {
+      return { name, status: "warn", detail: `no manager is running; start one with \`klyro session start manager ${ref}\`` };
+    }
+    const [events, cursor] = await Promise.all([this.deps.events.read(entry.ref), this.deps.events.cursor(entry.ref)]);
+    const waiting = events.filter((e) => e.id > cursor).length;
+    if (manager.state !== "running") return { name, status: "warn", detail: `${manager.name} is ${manager.state}` };
+    return { name, status: "ok", detail: waiting === 0 ? "listening; no events waiting" : `listening; ${waiting} event${waiting === 1 ? "" : "s"} not handled yet` };
+  }
+}
+
+function toBoard(entry: TrackEntry, view: TrackView): TrackBoard {
+  const columns = emptyColumns();
+  for (const ticket of view.track.tickets) columns[ticket.status].push(toCard(ticket));
+  return {
+    ref: formatIssueRef(entry.ref),
+    title: view.track.title,
+    url: view.track.url,
+    paused: entry.switches.paused,
+    fresh: view.fresh,
+    fetchedAt: view.track.fetchedAt,
+    columns,
+  };
+}
+
+function toCard(ticket: Ticket): TicketCard {
+  const why = ticket.status === "ready" ? whyNotStartable(ticket) : undefined;
+  return {
+    ref: formatIssueRef(ticket.ref),
+    title: ticket.title,
+    url: ticket.url,
+    askBeforeMerge: ticket.askBeforeMerge,
+    blocked: why !== undefined,
+    ...(ticket.statusProblem !== undefined ? { problem: ticket.statusProblem } : {}),
+  };
+}
+
+function emptyColumns(): Record<TicketStatusName, TicketCard[]> {
+  return { new: [], ready: [], working: [], review: [], held: [], done: [] };
+}
+
+function emptyBoard(entry: TrackEntry, error: string): TrackBoard {
+  const ref: IssueRef = entry.ref;
+  return {
+    ref: formatIssueRef(ref),
+    title: "",
+    url: `https://github.com/${ref.owner}/${ref.repo}/issues/${ref.number}`,
+    paused: entry.switches.paused,
+    fresh: false,
+    error,
+    columns: emptyColumns(),
+  };
+}
