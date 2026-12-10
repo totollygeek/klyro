@@ -80,6 +80,18 @@ export const configSchema = z.strictObject({
       port: z.number().int().min(1024).max(65535).default(6780),
     })
     .prefault({}),
+  qualityGate: z
+    .strictObject({
+      /**
+       * Scanners whose absence keeps klyro/security from passing. A scanner
+       * left out of this list may be missing: the gap is written in the
+       * status and the PR body instead.
+       */
+      requiredScanners: z.array(z.enum(["gitleaks", "osv-scanner", "semgrep"])).default(["gitleaks"]),
+      /** The ruleset `klyro check scan` passes to semgrep as --config. `auto` needs semgrep's metrics on, so it is not the default. */
+      semgrepConfig: z.string().min(1).default("p/default"),
+    })
+    .prefault({}),
   github: z
     .strictObject({
       /** Pause between two GitHub searches, so bursts stay under the search limit. */

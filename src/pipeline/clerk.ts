@@ -429,6 +429,16 @@ class TrackRun {
       pull.approvedAtHead && (pull.reviewDecision === "approved" || pull.reviewDecision === "none");
     const green = pull.checks === "success";
     const mergeable = pull.mergeState === "clean" || pull.mergeState === "has_hooks";
+    const gateGaps = this.switches.qualityGate ? qualityGateGaps(pull, this.viewer) : [];
+    // Told once per head, and only once CI is green: until then the worker is still on it.
+    if (gateGaps.length > 0 && green) {
+      this.emit(`quality-gate-missing:${atHead}`, {
+        type: "quality-gate-missing",
+        ticket: t,
+        pr,
+        detail: `${pr}: the quality gate has not passed on ${pull.headSha.slice(0, 7)} (${gateGaps.join("; ")}); the worker runs \`klyro check scan\`, the security and code reviews, and \`klyro check report\` for this head`,
+      });
+    }
 
     if (!(approved && green && mergeable)) {
       // Blocked while green, or blocked with checks pending: a required check
@@ -439,6 +449,7 @@ class TrackRun {
       return this.notReady(key, stuck);
     }
     delete this.state.blockedSince[key];
+    if (gateGaps.length > 0) return this.notReady(key);
 
     // Settle: ready on this head for SETTLE_MS before anything merges.
     const since = this.state.readySince[key];
@@ -526,6 +537,9 @@ class TrackRun {
         { fact: `Checks passed on the head commit ${pull.headSha.slice(0, 7)}`, source: pull.url },
         { fact: "A reviewer with write access approved this head, and no change request stands", source: `${pull.url}/files` },
         { fact: `GitHub reports the merge as ${pull.mergeState}, into the default branch ${pull.baseRef}`, source: pull.url },
+        ...(this.switches.qualityGate
+          ? [{ fact: "Klyro's security gate and code review passed on this head (klyro/security, klyro/review)", source: `${pull.url}#security-and-review` }]
+          : []),
       ],
       options: [
         {
@@ -727,6 +741,27 @@ function managerHint(cause: Exclude<WorkerCause, "worker-question">, name: strin
     case "worker-quiet":
       return `${name} (${ticket}) is ${text} without ending its turn, so it may hang on a command; ${peek}`;
   }
+}
+
+/** The commit statuses the quality gate needs on a PR's head (SPEC "Quality gate"). */
+export const QUALITY_CONTEXTS = ["klyro/security", "klyro/review"] as const;
+
+/**
+ * What keeps a PR from passing the quality gate, one line per status. Only a
+ * status the owner's login set counts: anyone with write access, or an app,
+ * could set one with the same name.
+ */
+export function qualityGateGaps(pull: Pick<LinkedPull, "statuses">, viewer: string): string[] {
+  // Without the owner's login no creator can be checked, so nothing passes.
+  if (viewer.trim() === "") return QUALITY_CONTEXTS.map((context) => `${context} cannot be checked: the GitHub login is unknown`);
+  const gaps: string[] = [];
+  for (const context of QUALITY_CONTEXTS) {
+    const status = pull.statuses.find((s) => s.context === context);
+    if (status === undefined) gaps.push(`${context} not reported`);
+    else if (status.creator.toLowerCase() !== viewer.toLowerCase()) gaps.push(`${context} was set by ${status.creator || "an unknown account"}, not ${viewer}`);
+    else if (status.state !== "success") gaps.push(`${context} is ${status.state}`);
+  }
+  return gaps;
 }
 
 

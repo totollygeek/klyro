@@ -35,6 +35,7 @@ It blocks, costing nothing, until events arrive, then prints them and exits. Han
 | `merge-needs-approval` | The clerk asked the owner in the decision inbox. Nothing to do; never answer it yourself. |
 | `decision-answered` | Read it (`klyro decision show <id>`), check it with `klyro decision verify <id>`, act on it, then `klyro decision acted <id> <option>`. Record the decision and its reason in `current-state.md`. A merge question is the clerk's: it acts on that one itself. |
 | `merge-blocked` | Read the reason. A PR into the wrong branch, closing several tickets, or opened by someone else needs the worker or the owner. A missing check or required review is the owner's: tell them. |
+| `quality-gate-missing` | The PR is green but `klyro/security` or `klyro/review` has not passed on its head. If the worker is running, send it the detail: it runs its playbook's quality gate. A failed report lists what is open in the PR's `## Security and review` section; a missing required scanner is the owner's to install (`klyro doctor` names it): tell them once. |
 | `merge-failed` | Read the PR fresh. A new push or a conflict is the worker's to fix. |
 | `merged` | Update `current-state.md`. Check whether this unblocks other tickets. |
 | `pr-closed` | Find out why (the PR's last comments). Either the worker opens a new one, or the ticket goes back to `ready` or is closed. |

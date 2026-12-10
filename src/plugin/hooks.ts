@@ -99,6 +99,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}klyro\\s+decision\\s+answer\\b`), "Only the owner answers decisions."],
   [new RegExp(`${START}klyro\\s+passkey\\b`), "The passkey is the owner's."],
   [new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/(?:decisions\\/[^\\s/]+\\/(?:answer|challenge)|passkey)`), "Only the owner answers decisions, on the inbox page."],
+  [new RegExp(`${START}gh\\s+api\\b.*\\/statuses\\/`), "Klyro's quality gate statuses are set only by `klyro check report`, from a checked findings file."],
   [new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/settings\\b`), "Only the owner changes settings on the web page; ask the owner, or use `klyro` if your playbook allows it."],
   [
     new RegExp(`${GIT}push\\b.*\\s(?:\\S*:)?(?:refs\\/heads\\/)?(?:main|master)(?=\\s|$)`),

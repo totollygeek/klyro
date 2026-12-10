@@ -6,6 +6,7 @@ import { Command, Option } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
 import { registerBriefCommands } from "./commands/briefs.js";
+import { registerCheckCommands } from "./commands/checks.js";
 import { registerDecisionCommands } from "./commands/decisions.js";
 import { registerPipelineCommands } from "./commands/pipeline.js";
 import { registerSessionCommands, registerWorkerCommands } from "./commands/sessions.js";
@@ -182,6 +183,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     });
   registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
   registerExtraCommands(program, deps, { out: deps.out, fail: deps.fail });
+  registerCheckCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerDecisionCommands(program, deps, {
     out: deps.out,
     fail: deps.fail,

@@ -43,6 +43,23 @@ export interface FakePull {
   /** Each reviewer's newest verdict, with the commit it was given on. */
   reviews: Array<{ state: string; oid: string; by?: string; writer?: boolean }>;
   closes: string[];
+  body: string;
+  /**
+   * "pass": the head always carries success klyro/security and klyro/review
+   * statuses set by the owner, so tests about other rules pass the quality
+   * gate. "none": only statuses set through the REST route count.
+   */
+  gate: "pass" | "none";
+}
+
+/** A commit status as set through `POST /repos/{owner}/{repo}/statuses/{sha}`. */
+export interface FakeStatus {
+  repo: string;
+  sha: string;
+  context: string;
+  state: string;
+  description?: string;
+  creator: string;
 }
 
 export interface FakeRequest {
@@ -61,6 +78,12 @@ export class FakeGitHub {
   readonly merges: Array<Record<string, unknown>> = [];
   /** The login of the token the client reads with. */
   viewer = "owner";
+  /** Commit statuses, oldest first. */
+  readonly statuses: FakeStatus[] = [];
+  /** The signed-in login, which sets statuses: the same token as `viewer`. */
+  get login(): string {
+    return this.viewer;
+  }
   /** When set, every request answers with this rate-limit error. */
   rateLimitedUntilEpochSeconds: number | undefined;
 
@@ -106,6 +129,8 @@ export class FakeGitHub {
       checks: "SUCCESS",
       reviews: [{ state: "APPROVED", oid: fields.headRefOid ?? "a".repeat(40) }],
       closes: [],
+      body: "",
+      gate: "pass",
       ...fields,
     };
     this.pulls.push(pull);
@@ -135,8 +160,11 @@ export class FakeGitHub {
   }) as typeof fetch;
 
   private graphql(body: { query: string; variables: Record<string, unknown> }): Response {
-    const operation = /query (\w+)/.exec(body.query)?.[1] ?? "unknown";
+    const operation = /query (\w+)/.exec(body.query)?.[1] ?? (body.query.includes("viewer {") ? "viewer" : "unknown");
     this.requests.push({ method: "POST", path: "/graphql", operation });
+    if (operation === "viewer") {
+      return json(200, { data: { viewer: { login: this.login }, rateLimit: { remaining: 5000, limit: 5000, resetAt: "2026-12-10T13:00:00Z" } } });
+    }
     const v = body.variables;
     const issue = this.issues.get(`${v.owner}/${v.repo}#${v.number}`.toLowerCase());
     if (operation === "KlyroTrack") {
@@ -227,7 +255,17 @@ export class FakeGitHub {
           reviewDecision: p.reviewDecision,
           author: { login: p.author },
           repository: { nameWithOwner: `${p.owner}/${p.repo}`, defaultBranchRef: { name: p.defaultBranch } },
-          commits: { nodes: [{ commit: { oid: p.headRefOid, statusCheckRollup: p.checks === null ? null : { state: p.checks } } }] },
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: p.headRefOid,
+                  statusCheckRollup: p.checks === null ? null : { state: p.checks },
+                  status: { contexts: this.contextsOf(p) },
+                },
+              },
+            ],
+          },
           closingIssuesReferences: { totalCount: p.closes.length },
           latestOpinionatedReviews: {
             nodes: p.reviews
@@ -239,6 +277,20 @@ export class FakeGitHub {
       return json(200, { data: { repository: { issue: { closedByPullRequestsReferences: { nodes } } } } });
     }
     return json(200, { errors: [{ message: `fake: unknown operation ${operation}` }] });
+  }
+
+  /** The newest status per context on the PR's head, as GitHub's `Commit.status.contexts` lists them. */
+  private contextsOf(p: FakePull) {
+    const all = [
+      ...(p.gate === "pass"
+        ? ["klyro/security", "klyro/review"].map((context) => ({ context, state: "SUCCESS", creator: this.login }))
+        : []),
+      ...this.statuses
+        .filter((st) => st.repo.toLowerCase() === `${p.owner}/${p.repo}`.toLowerCase() && st.sha === p.headRefOid)
+        .map((st) => ({ context: st.context, state: st.state.toUpperCase(), creator: st.creator })),
+    ];
+    const newest = new Map(all.map((c) => [c.context, c]));
+    return [...newest.values()].map((c) => ({ context: c.context, state: c.state, creator: { login: c.creator } }));
   }
 
   private issueFields(issue: FakeIssue) {
@@ -289,6 +341,25 @@ export class FakeGitHub {
       if (pull.state !== "OPEN") return json(405, { message: "Pull Request is not mergeable" });
       pull.state = "MERGED";
       return json(200, { merged: true, sha: "m".repeat(40) });
+    }
+    m = /^\/repos\/([^/]+)\/([^/]+)\/statuses\/([0-9a-f]{40})$/.exec(path);
+    if (m && method === "POST") {
+      this.statuses.push({
+        repo: `${m[1]}/${m[2]}`,
+        sha: m[3] ?? "",
+        context: String(body?.context),
+        state: String(body?.state),
+        ...(typeof body?.description === "string" ? { description: body.description } : {}),
+        creator: this.login,
+      });
+      return json(201, { state: body?.state, context: body?.context });
+    }
+    m = /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)$/.exec(path);
+    if (m && (method === "GET" || method === "PATCH")) {
+      const pull = this.pulls.find((p) => `${p.owner}/${p.repo}#${p.number}`.toLowerCase() === `${m?.[1]}/${m?.[2]}#${m?.[3]}`.toLowerCase());
+      if (pull === undefined) return json(404, { message: "Not Found" });
+      if (method === "PATCH" && typeof body?.body === "string") pull.body = body.body;
+      return json(200, { number: pull.number, body: pull.body, head: { sha: pull.headRefOid } });
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);
     if (m && method === "PATCH") {

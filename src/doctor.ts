@@ -13,6 +13,7 @@ import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from ".
 import { readBuildStamp, short } from "./update.js";
 import { FrictionLog } from "./friction.js";
 import { systemClock } from "./clock.js";
+import { INSTALL_HINTS, SCANNERS, VERSION_ARGS } from "./quality/scan.js";
 import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triagePause } from "./triage-cost.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -100,12 +101,32 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       if (warnings.length > 0) return { status: "warn", detail: warnings.join(" ") };
       return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
+    guard("scanners", () => checkScanners(deps)),
     guard("snapshots", () => checkSnapshots(deps)),
     ...(deps.root !== undefined ? [guard("klyro", () => checkFreshness(deps, deps.root as string))] : []),
     guard("triage", () => checkTriage(deps)),
     checkGitHub(deps),
   ];
   return Promise.all(checks);
+}
+
+/**
+ * The quality gate's scanners (SPEC "Quality gate"). A missing one is a
+ * warning: a required one keeps klyro/security from passing, the others are
+ * written down as a gap.
+ */
+async function checkScanners(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  let required: readonly string[] = ["gitleaks"];
+  try {
+    required = (await loadConfig(deps.paths.configFile)).config.qualityGate.requiredScanners;
+  } catch (error) {
+    if (!(error instanceof ConfigError)) throw error;
+  }
+  const probes = await Promise.all(SCANNERS.map(async (tool) => ({ tool, found: (await deps.run(tool, VERSION_ARGS[tool], { timeoutMs: 15_000 })).code !== 127 })));
+  const missing = probes.filter((p) => !p.found);
+  if (missing.length === 0) return { status: "ok", detail: `${SCANNERS.join(", ")} installed` };
+  const lines = missing.map((p) => `${p.tool} (${required.includes(p.tool) ? "required: klyro/security cannot pass without it" : "optional"}; ${INSTALL_HINTS[p.tool]})`);
+  return { status: "warn", detail: `not installed: ${lines.join(", ")}` };
 }
 
 /** Warns when the newest daily snapshot is over 2 days old, or none exists on an install older than that. */

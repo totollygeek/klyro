@@ -12,7 +12,7 @@ import { digestOf } from "../src/decisions/model.js";
 import { PasskeyStore, Signer } from "../src/decisions/passkey.js";
 import { DecisionStore } from "../src/decisions/store.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
-import { BLOCKED_REPORT_MS, Clerk, ESCALATE_MS, mergeQuestionId, REPORT_AFTER_MS, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
+import { BLOCKED_REPORT_MS, Clerk, qualityGateGaps, ESCALATE_MS, mergeQuestionId, REPORT_AFTER_MS, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
 import { QUIET_MS } from "../src/sessions/activity.js";
 import { PipelineRunner } from "../src/pipeline/runner.js";
 import { ClerkStateStore } from "../src/pipeline/state.js";
@@ -333,6 +333,82 @@ describe("clerk", () => {
     expect(w.gh.issue("o/r#2").state).toBe("CLOSED");
     expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
     expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
+  });
+
+  describe("quality gate", () => {
+    const pass = (sha: string, creator = "owner") =>
+      ["klyro/security", "klyro/review"].map((context) => ({ repo: "o/r", sha, context, state: "success", creator }));
+
+    it("blocks a green, approved PR until both klyro statuses pass on its head, and tells the manager once per head", async () => {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+      const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"], gate: "none" });
+      w.gh.statuses.push(...pass(HEAD).slice(0, 1));
+      for (let i = 0; i < 3; i++) {
+        await w.clerk().run();
+        w.clock.advance(SETTLE_MS);
+      }
+      expect(w.gh.merges).toEqual([]);
+      const told = (await w.log()).filter((e) => e.type === "quality-gate-missing");
+      expect(told.map((e) => e.detail)).toEqual([
+        "o/r#10: the quality gate has not passed on aaaaaaa (klyro/review not reported); the worker runs `klyro check scan`, the security and code reviews, and `klyro check report` for this head",
+      ]);
+
+      // A new head without statuses is told again; once both pass there, it merges after settling.
+      pull.headRefOid = NEW_HEAD;
+      pull.reviews = [{ state: "APPROVED", oid: NEW_HEAD }];
+      await w.clerk().run();
+      expect((await w.log()).filter((e) => e.type === "quality-gate-missing")).toHaveLength(2);
+      w.gh.statuses.push(...pass(NEW_HEAD));
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: NEW_HEAD }]);
+    });
+
+    it("counts only statuses the owner's login set and that passed, and tells no one while CI is not green", async () => {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+      w.gh.addPull("o/r#10", { closes: ["o/r#2"], gate: "none", checks: "PENDING" });
+      w.gh.statuses.push(...pass(HEAD, "mallory"));
+      await w.clerk().run();
+      expect((await w.log()).map((e) => e.type)).toEqual([]);
+
+      const [pull] = w.gh.pulls;
+      if (pull) pull.checks = "SUCCESS";
+      w.gh.statuses.push({ repo: "o/r", sha: HEAD, context: "klyro/review", state: "failure", creator: "owner" });
+      for (let i = 0; i < 2; i++) {
+        await w.clerk().run();
+        w.clock.advance(SETTLE_MS);
+      }
+      expect(w.gh.merges).toEqual([]);
+      expect((await w.log()).map((e) => e.detail)).toEqual([
+        "o/r#10: the quality gate has not passed on aaaaaaa (klyro/security was set by mallory, not owner; klyro/review is failure); the worker runs `klyro check scan`, the security and code reviews, and `klyro check report` for this head",
+      ]);
+    });
+
+    it("never merges while the owner's login is unknown, even with passing statuses on the head", async () => {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+      w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+      w.setGithubDown(true);
+      for (let i = 0; i < 2; i++) {
+        await w.clerk().run();
+        w.clock.advance(SETTLE_MS);
+      }
+      expect(w.gh.merges).toEqual([]);
+      expect(qualityGateGaps({ statuses: [{ context: "klyro/security", state: "success", creator: "" }] }, "")).toEqual([
+        "klyro/security cannot be checked: the GitHub login is unknown",
+        "klyro/review cannot be checked: the GitHub login is unknown",
+      ]);
+    });
+
+    it("is off with the track's qualityGate switch", async () => {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0", qualityGate: "false" });
+      w.gh.addPull("o/r#10", { closes: ["o/r#2"], gate: "none" });
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: HEAD }]);
+      expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
+    });
   });
 
   it("does not count an approval on an older commit, by a reader without write access, or by the author", async () => {

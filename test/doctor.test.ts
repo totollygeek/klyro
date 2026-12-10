@@ -32,7 +32,7 @@ describe("runDoctor", () => {
     for (const job of ["runner", "clerk", "inbox", "daily"]) await writeFile(join(home, "Library", "LaunchAgents", `dev.klyro.${job}.plist`), "");
     const results = await runDoctor({ ...d, home });
     expect(results.filter((r) => r.status !== "ok")).toEqual([]);
-    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "snapshots", "triage", "github"]);
+    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "scanners", "snapshots", "triage", "github"]);
     expect(results.find((r) => r.name === "github")?.detail).toBe(
       "signed in as octo (token from GITHUB_TOKEN); 4900/5000 API points left",
     );
@@ -79,6 +79,15 @@ describe("runDoctor", () => {
     const d = await deps();
     const results = await runDoctor({ ...d, home: dirname(d.paths.configDir) });
     expect(results.find((r) => r.name === "jobs")).toMatchObject({ status: "warn", detail: "runner, clerk, inbox, daily not scheduled; run `klyro install`" });
+  });
+
+  it("warns which quality gate scanners are missing, with install hints, and which one is required", async () => {
+    const run = fakeRunner((program) => (program === "gitleaks" || program === "semgrep" ? undefined : allToolsWork(program))).run;
+    const result = (await runDoctor(await deps({ run }))).find((r) => r.name === "scanners");
+    expect(result?.status).toBe("warn");
+    expect(result?.detail).toBe(
+      "not installed: gitleaks (required: klyro/security cannot pass without it; brew install gitleaks), semgrep (optional; pipx install semgrep (or brew install semgrep))",
+    );
   });
 
   it("warns when the API points are nearly used up", async () => {

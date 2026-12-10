@@ -48,7 +48,7 @@ git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.c
 ## 4. CI, then review
 
 - Read every check yourself: `gh pr checks <pr>`. Fix failures your change caused. Re-run one that also fails on the default branch, up to 3 times, and say so.
-- Once the checks are green and the scenario (section 5) passed, mark the PR ready: `gh pr ready <pr>`. The clerk ignores drafts, so only from here does it move the ticket to review and tell the manager about CI and reviews.
+- Once the checks are green, the scenario (section 5) passed and the quality gate (section 6) passed, mark the PR ready: `gh pr ready <pr>`. The clerk ignores drafts, so only from here does it move the ticket to review and tell the manager about CI and reviews.
 - Then ask for review the way the repo does (its AI reviewer, a reviewer it names). The clerk merges only after a reviewer with write access, other than you, approves the head commit.
 - Each round of findings: sort them first. Push fixes only for findings where this diff would break behaviour, lose data, or skip a check, all in one push with the smallest change. Settle the rest without a push: reply with the reason (`## Out of scope`, `## Accepted edge cases`, or a `file:line`), resolve the thread, and record it in the body's `## Reviewed decisions and accepted edge cases`.
 - Never reopen a resolved thread. If findings keep coming after 5 rounds, tell the manager with `klyro worker ask`.
@@ -57,9 +57,30 @@ git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.c
 
 If the brief has a `## Scenario` and the track's `scenarioBeforeMerge` switch is on (`klyro track list`), start a fresh helper agent that has not seen your work. Give it only the scenario and the branch, and have it run the steps and report each result. Fix what fails, then run it again with a new helper.
 
-## 6. Ready
+## 6. Quality gate (before marking the PR ready)
 
-When checks are green and the review has no open finding, write:
+Skip this section when the track's `qualityGate` switch is off (`klyro track list`). Otherwise the clerk merges only once the `klyro/security` and `klyro/review` statuses pass on the PR's head, and only `klyro check report` sets them. Code runs first; each model helper gets only the diff and the brief.
+
+1. **Scan.** Push, then run `klyro check scan` in your worktree. It runs gitleaks, osv-scanner and semgrep on what your branch changes; no model runs. Fix each real finding, push, and scan again. A false positive is declined in step 5. If a required scanner is missing, tell the manager with `klyro worker ask`.
+2. **Review.** Note the head (`git rev-parse HEAD`) and the merge-base with the default branch. Start two fresh helpers at once, `klyro:klyro-security-reviewer` and `klyro:klyro-code-reviewer`, in `REVIEW` mode. Give each only the diff command `git diff <merge-base>..<head>` and the brief (`klyro brief show <ticket>`), never your notes or reasoning.
+3. **Verify.** For each helper that reported findings, start a new helper of the same type in `VERIFY` mode with the same diff, the brief and those findings. Drop what it refutes; keep CONFIRMED and PLAUSIBLE.
+4. **Settle.** Fix a kept finding where this diff would break, lose data or let something through. Otherwise decline it with its reason and evidence (`## Out of scope`, `## Accepted edge cases`, a `file:line`), or defer it to a follow-up issue you open with `gh issue create` and also name in a `FOLLOW-UP:` line. Push the fixes and scan again.
+5. **Report.** Write one findings file per kind outside the worktree, so it is never committed:
+
+   ```json
+   {"version": 1, "reviewedHead": "<full sha the helpers read>", "findings": [
+     {"id": "S1", "severity": "high", "file": "src/a.ts", "line": 12, "title": "...", "scenario": "...",
+      "confidence": "high", "verdict": "confirmed", "disposition": {"kind": "fixed", "commit": "<sha>"}}
+   ]}
+   ```
+
+   A disposition is `{"kind": "fixed", "commit": "<sha>"}`, `{"kind": "declined", "reason": "..."}` or `{"kind": "deferred", "reason": "...", "issue": <n>}`. A scanner finding you decline goes in the security file with `"source": "scanner"` and its `tool`, `rule`, `file` and `line` as the scan printed them. Then run `klyro check report --kind security --file <file>` and `klyro check report --kind review --file <file>`. Each writes its findings into the PR body's `## Security and review` section and sets its status on the head. It refuses a file with an unsettled finding, and fails while a required scanner is missing or a high or critical scanner finding is not recorded.
+
+After any new push the statuses belong to the old head. Run `klyro check scan` again, then both reports with the same files and the same `reviewedHead`. A report passes without new helpers when every commit since `reviewedHead` changes only tests or is a fix the file names. Otherwise it names the commit that needs review: run steps 2 to 4 on `git diff <reviewedHead>..<head>` only, add what they keep to the files, and set `reviewedHead` to the new head.
+
+## 7. Ready
+
+When checks are green, both quality gate statuses passed and the review has no open finding, write:
 
 ```
 READY FOR MERGE: <PR link>

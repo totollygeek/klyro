@@ -112,7 +112,8 @@ export async function createTrackService(deps: ContextDeps): Promise<TrackServic
   return trackServiceFor(deps, await signIn(deps));
 }
 
-async function signIn(deps: ContextDeps): Promise<GitHubClient> {
+/** A GitHub client signed in with the owner's token. */
+export async function signIn(deps: ContextDeps): Promise<GitHubClient> {
   const token = await resolveToken(deps.env, deps.run);
   return createGitHubClient({ token: token.token, ...deps.github });
 }

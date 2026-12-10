@@ -14,6 +14,7 @@ const CONFIRM: Partial<Record<SwitchKey, { value: string; text: string }>> = {
   requireSignature: { value: "false", text: "Answers to ask-first decisions on this track, merges included, will no longer need your passkey. Turn it off?" },
   autoMerge: { value: "true", text: "The clerk will merge this track's approved PRs without asking you. Turn it on?" },
   requireBriefReview: { value: "false", text: "The runner will start workers on ready tickets whose brief was never checked and reviewed, or changed after its review. Turn it off?" },
+  qualityGate: { value: "false", text: "The clerk will merge this track's PRs without Klyro's security and code review statuses. Turn the quality gate off?" },
 };
 
 export function Settings() {
@@ -59,6 +60,7 @@ export function Settings() {
                     <th>Passkey for ask-first</th>
                     <th>Scenario before merge</th>
                     <th>Brief review before claim</th>
+                    <th>Quality gate</th>
                     <th>Ready floor</th>
                   </tr>
                 </thead>
@@ -237,6 +239,7 @@ function TrackRow({ track, switches, apply }: { track: string; switches: SwitchV
       {box("requireSignature", "passkey for ask-first")}
       {box("scenarioBeforeMerge", "scenario before merge")}
       {box("requireBriefReview", "brief review before claim")}
+      {box("qualityGate", "quality gate")}
       <td>
         <span className="inline">
           <input type="number" min={0} max={50} className="narrow" aria-label={`${track} ready floor`} value={floor} onChange={(e) => setFloor(e.target.value)} />
