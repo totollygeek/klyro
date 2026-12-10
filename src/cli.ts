@@ -2,6 +2,8 @@ import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
+import { registerTrackCommands } from "./commands/tracks.js";
+import type { ContextDeps } from "./context.js";
 import { runProcess } from "./exec.js";
 import { resolvePaths } from "./paths.js";
 
@@ -10,8 +12,26 @@ function packageVersion(): string {
   return pkg.version;
 }
 
-export function buildProgram(): Command {
-  const paths = resolvePaths();
+export interface ProgramDeps extends ContextDeps {
+  readonly out: (text: string) => void;
+  /** Marks the run as failed (exit code 1) without stopping it. */
+  readonly fail: () => void;
+}
+
+function defaultDeps(): ProgramDeps {
+  return {
+    env: process.env,
+    paths: resolvePaths(),
+    run: runProcess,
+    out: (text) => process.stdout.write(text),
+    fail: () => {
+      process.exitCode = 1;
+    },
+  };
+}
+
+export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
+  const { paths } = deps;
   const program = new Command()
     .name("klyro")
     .description("Takes GitHub issues from a brief to a merged pull request with Claude Code sessions.")
@@ -23,14 +43,14 @@ export function buildProgram(): Command {
     .option("--json", "print the results as JSON")
     .action(async (options: { json?: boolean }) => {
       const results = await runDoctor({
-        env: process.env,
+        env: deps.env,
         paths,
-        run: runProcess,
+        run: deps.run,
         platform: process.platform,
         nodeVersion: process.version,
       });
-      process.stdout.write(`${options.json ? JSON.stringify(results, null, 2) : formatReport(results)}\n`);
-      if (results.some((r) => r.status === "fail")) process.exitCode = 1;
+      deps.out(`${options.json ? JSON.stringify(results, null, 2) : formatReport(results)}\n`);
+      if (results.some((r) => r.status === "fail")) deps.fail();
     });
 
   const config = program.command("config").description("Read and change Klyro's settings");
@@ -39,7 +59,7 @@ export function buildProgram(): Command {
     .command("path")
     .description("Print where the config file and state live")
     .action(() => {
-      process.stdout.write(`config  ${paths.configFile}\nstate   ${paths.stateDir}\n`);
+      deps.out(`config  ${paths.configFile}\nstate   ${paths.stateDir}\n`);
     });
 
   config
@@ -47,7 +67,7 @@ export function buildProgram(): Command {
     .description("Print the settings in use, defaults included")
     .action(async () => {
       const { config: current } = await loadConfig(paths.configFile);
-      process.stdout.write(`${JSON.stringify(current, null, 2)}\n`);
+      deps.out(`${JSON.stringify(current, null, 2)}\n`);
     });
 
   config
@@ -55,7 +75,7 @@ export function buildProgram(): Command {
     .description("Print one setting, such as maxWorkingSessions or github.searchSpacingMs")
     .action(async (key: string) => {
       const { config: current } = await loadConfig(paths.configFile);
-      process.stdout.write(`${JSON.stringify(getConfigValue(current, key))}\n`);
+      deps.out(`${JSON.stringify(getConfigValue(current, key))}\n`);
     });
 
   config
@@ -65,8 +85,10 @@ export function buildProgram(): Command {
       const { raw } = await loadConfig(paths.configFile);
       const next = setConfigValue(raw, key, value);
       await saveConfig(paths.configFile, next);
-      process.stdout.write(`${key} = ${JSON.stringify(getConfigValue(parseConfig(next), key))}\n`);
+      deps.out(`${key} = ${JSON.stringify(getConfigValue(parseConfig(next), key))}\n`);
     });
+
+  registerTrackCommands(program, deps, { out: deps.out, fail: deps.fail });
 
   return program;
 }
