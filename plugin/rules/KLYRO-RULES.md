@@ -46,6 +46,17 @@ Without asking, you may: create worktrees and branches, commit, push your own br
 - Klyro's contract wins on what Klyro reads or gates: opening the PR as a draft, the PR body's `Closes <owner/repo>#<n>` line and its `## Reviewed decisions and accepted edge cases` and `## What existing users lose` sections, the `BLOCKED:`, `READY FOR MERGE:`, `FOLLOW-UP:` and `MANAGER:` lines, the `klyro` commands, "Ask the owner first" and the decision inbox. The skill wins on everything else: wording, layout, extra checks.
 - Where a skill step would skip, move or change one of those, or would message a person, write to production or loosen a permission outside "Ask the owner first", do not follow that part of the skill, and say so in one line in your message or the PR body.
 
+## Helpers
+
+- Judgement work (a brief, a premise check, a review, a plan, research, code) stays on the default agent, with `model: "opus"` when you start a helper for it.
+- A lookup of one or two calls is never a helper: run it yourself.
+- Many mechanical calls go to Klyro's helper types, which load only the tools they need:
+  - `klyro:klyro-lookup` (Haiku): single-pass lookups with a fixed answer shape, such as a count, a list or a grep;
+  - `klyro:klyro-gatherer` (Sonnet): read-only gathering over several steps, such as paging through PRs or cross-referencing sources;
+  - `klyro:klyro-editor` (Sonnet): bulk mechanical edits in files you name, such as a rename. It never commits or pushes.
+- Save tokens through scope, not a weaker model: one narrow task per helper, files and line ranges instead of pasted text, and the conclusion back, not a dump.
+- What a helper reports is a claim to check before you act on it or pass it on.
+
 ## Facts and failures
 
 - Every fact you report names its source: a file and line, a command and its output, a link.
