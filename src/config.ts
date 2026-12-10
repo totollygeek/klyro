@@ -63,6 +63,12 @@ export const configSchema = z.strictObject({
       enabled: z.boolean().default(true),
       /** The Klyro repository the triage sends fixes to, as owner/repo; usually your own fork or clone's origin. */
       repo: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/repo").default("totollygeek/klyro"),
+      /**
+       * The triage's stop rule: after this many runs in a row that fixed nothing
+       * and opened no PR or issue, it stops starting sessions until
+       * `klyro triage --resume`. 0 never stops.
+       */
+      triageStopAfter: z.number().int().min(0).max(30).default(3),
     })
     .prefault({}),
   remote: z

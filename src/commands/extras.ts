@@ -7,6 +7,7 @@ import { awayMode, type ContextDeps, createSessionService, decisionStore, eventB
 import { FRICTION_STATUSES, type FrictionStatus, FrictionLog, OUTCOMES, type Outcome } from "../friction.js";
 import { writeScorecard } from "../scorecard.js";
 import { TRIAGE_SESSION } from "../sessions/service.js";
+import { claudeProjectsDir, readResumedAt, readTriageRuns, recordTriageStart, resumeTriage, triagePause } from "../triage-cost.js";
 import { localDate, takeSnapshot } from "../snapshot.js";
 import { pluginDir } from "../plugin/hooks.js";
 import { Tailscale } from "../remote/tailscale.js";
@@ -27,7 +28,21 @@ export async function snapshotIfDue(deps: ContextDeps, ifDue: boolean): Promise<
   return `${result.file !== undefined ? `snapshot: wrote ${result.file}` : `snapshot: ${result.skipped ?? "skipped"}`}${removed}`;
 }
 
-/** Starts the triage session when entries wait and it has not run today. */
+/** The stop rule's state, from the recorded runs and the friction log. */
+export async function triageState(deps: ContextDeps, stopAfter: number, options: { usageSince?: number } = {}) {
+  const runs = await readTriageRuns({
+    stateDir: deps.paths.stateDir,
+    friction: await friction(deps).read(),
+    projectsDir: claudeProjectsDir(deps.env),
+    usage: options.usageSince !== undefined,
+    ...(options.usageSince !== undefined ? { usageSince: options.usageSince } : {}),
+  });
+  const sessions = await createSessionService(deps);
+  const inFlight = (await sessions.list()).some((v) => v.record.name === TRIAGE_SESSION && v.state !== "exited" && v.state !== "gone");
+  return { runs, ...triagePause(runs, stopAfter, await readResumedAt(deps.paths.stateDir), inFlight) };
+}
+
+/** Starts the triage session when entries wait, it has not run today, and its stop rule has not paused it. */
 export async function triageIfDue(deps: ContextDeps, ifDue: boolean): Promise<string> {
   const { config } = await loadConfig(deps.paths.configFile);
   if (!config.selfImprovement.enabled) return "triage: selfImprovement.enabled is off";
@@ -40,12 +55,18 @@ export async function triageIfDue(deps: ContextDeps, ifDue: boolean): Promise<st
   const sessions = await createSessionService(deps);
   const running = (await sessions.list()).find((v) => v.record.name === TRIAGE_SESSION && v.state !== "exited" && v.state !== "gone");
   if (running !== undefined) return `triage: ${TRIAGE_SESSION} is still ${running.state}`;
+  const state = await triageState(deps, config.selfImprovement.triageStopAfter);
+  if (state.paused) return `triage: ${PAUSED(state.idleRuns)}`;
   const started = await sessions.startTriage(
     `You are the Klyro triage session. Load the klyro:triage skill and follow it. ${pending.length} friction entr${pending.length === 1 ? "y waits" : "ies wait"}. Fixes to Klyro itself go to ${config.selfImprovement.repo}.`,
   );
   await writeFile(stamp, `${today}\n`, { mode: 0o600 });
+  await recordTriageStart(deps.paths.stateDir, clock.now(), pending.length);
   return `triage: started ${started.record.name} for ${pending.length} entr${pending.length === 1 ? "y" : "ies"}`;
 }
+
+export const PAUSED = (runs: number) =>
+  `paused: the last ${runs} runs fixed nothing and opened no PR or issue. Run \`klyro triage --resume\` to turn it back on.`;
 
 export async function scorecardIfDue(deps: ContextDeps, ifDue: boolean, days = 7): Promise<{ line: string; text?: string }> {
   const { config } = await loadConfig(deps.paths.configFile);
@@ -59,6 +80,7 @@ export async function scorecardIfDue(deps: ContextDeps, ifDue: boolean, days = 7
       clock: deps.clock ?? systemClock,
       stateDir: deps.paths.stateDir,
       timeZone: config.timeZone,
+      triage: await triageState(deps, config.selfImprovement.triageStopAfter, { usageSince: (deps.clock ?? systemClock).now() - days * 24 * 60 * 60_000 }),
     },
     { days, ifDue },
   );
@@ -142,7 +164,14 @@ export function registerExtraCommands(program: Command, deps: ContextDeps, io: C
     .command("triage")
     .description("Start the triage session for the friction log entries that wait")
     .option("--if-due", "only once a day")
-    .action(async (options: { ifDue?: boolean }) => print(await triageIfDue(deps, options.ifDue === true)));
+    .option("--resume", "turn the triage back on after its stop rule paused it, then start it now (with --if-due, only if it has not run today)")
+    .action(async (options: { ifDue?: boolean; resume?: boolean }) => {
+      if (options.resume === true) {
+        await resumeTriage(deps.paths.stateDir, (deps.clock ?? systemClock).now());
+        print("triage: resumed; the stop rule counts runs from now");
+      }
+      print(await triageIfDue(deps, options.ifDue === true));
+    });
 
   program
     .command("scorecard")
