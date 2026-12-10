@@ -29,10 +29,10 @@ describe("runDoctor", () => {
     const d = await deps();
     const home = dirname(d.paths.configDir);
     await mkdir(join(home, "Library", "LaunchAgents"), { recursive: true });
-    for (const job of ["runner", "clerk", "inbox"]) await writeFile(join(home, "Library", "LaunchAgents", `dev.klyro.${job}.plist`), "");
+    for (const job of ["runner", "clerk", "inbox", "daily"]) await writeFile(join(home, "Library", "LaunchAgents", `dev.klyro.${job}.plist`), "");
     const results = await runDoctor({ ...d, home });
     expect(results.filter((r) => r.status !== "ok")).toEqual([]);
-    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "github"]);
+    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "snapshots", "github"]);
     expect(results.find((r) => r.name === "github")?.detail).toBe(
       "signed in as octo (token from GITHUB_TOKEN); 4900/5000 API points left",
     );
@@ -54,7 +54,7 @@ describe("runDoctor", () => {
   it("warns when the scheduled jobs are not installed", async () => {
     const d = await deps();
     const results = await runDoctor({ ...d, home: dirname(d.paths.configDir) });
-    expect(results.find((r) => r.name === "jobs")).toMatchObject({ status: "warn", detail: "runner, clerk, inbox not scheduled; run `klyro install`" });
+    expect(results.find((r) => r.name === "jobs")).toMatchObject({ status: "warn", detail: "runner, clerk, inbox, daily not scheduled; run `klyro install`" });
   });
 
   it("warns when the API points are nearly used up", async () => {

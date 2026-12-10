@@ -3,7 +3,7 @@
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionViewJson, NowView, SettingsView } from "../../src/web/shared";
-import { App, viewFor } from "./App";
+import { App, isRemote, viewFor } from "./App";
 
 interface Call {
   readonly path: string;
@@ -88,6 +88,31 @@ describe("app", () => {
     expect(location.pathname).toBe("/shipped");
     expect(document.title).toBe("Shipped · Klyro");
     expect(calls.every((c) => c.headers["X-Klyro"] === "1")).toBe(true);
+  });
+});
+
+describe("over Tailscale", () => {
+  it("offers only Decisions and Sessions, and sends a passkey answer to the Mac", async () => {
+    expect(isRemote("localhost")).toBe(false);
+    expect(isRemote("mac.tail1234.ts.net")).toBe(true);
+    expect(viewFor("/settings", true)).toBe("/decisions");
+    routes["GET /api/decisions"] = {
+      decisions: [decision("plain"), decision("deploy", { askFirst: "production", needsSignature: true })],
+      passkey: false,
+      remote: true,
+    };
+    routes["GET /api/sessions"] = { sessions: [{ name: "klyro-worker-x", role: "worker", ref: "o/r#2", state: "running", startedAt: "2026-12-10T10:00:00Z", attach: "a" }] };
+    at("/decisions");
+    render(<App remote />);
+    const nav = screen.getByRole("navigation", { name: "Views" });
+    expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Decisions", "Sessions"]);
+    const deploy = await screen.findByRole("article", { name: "Question deploy?" });
+    expect(within(deploy).getByText("This answer needs your passkey. Give it on your Mac.")).toBeTruthy();
+    expect(within(deploy).queryAllByRole("button")).toEqual([]);
+    expect(within(screen.getByRole("article", { name: "Question plain?" })).getAllByRole("button").length).toBe(2);
+    expect(screen.queryByText(/No passkey yet/)).toBeNull();
+    fireEvent.click(within(nav).getByRole("link", { name: "Sessions" }));
+    expect(await screen.findByText("klyro-worker-x")).toBeTruthy();
   });
 });
 

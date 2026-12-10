@@ -49,6 +49,31 @@ export const configSchema = z.strictObject({
       blindPickModel: z.string().min(1).nullable().default(null),
     })
     .prefault({}),
+  snapshots: z
+    .strictObject({
+      /** Where daily snapshots go: an absolute path outside Klyro's own folders. Unset: ~/klyro-snapshots. */
+      dir: z.string().refine((p) => p.startsWith("/"), "must be an absolute path").nullable().default(null),
+      /** How many days of snapshots to keep. */
+      keepDays: z.number().int().min(1).max(365).default(14),
+    })
+    .prefault({}),
+  selfImprovement: z
+    .strictObject({
+      /** Run the daily friction triage and the weekly scorecard. */
+      enabled: z.boolean().default(true),
+      /** The Klyro repository the triage sends fixes to, as owner/repo; usually your own fork or clone's origin. */
+      repo: z.string().regex(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/, "must be owner/repo").default("totollygeek/klyro"),
+    })
+    .prefault({}),
+  remote: z
+    .strictObject({
+      /** Serve the inbox and session list on this machine's Tailscale address too. */
+      enabled: z.boolean().default(false),
+      /** The only Tailscale login let in, recorded by `klyro remote setup`. */
+      login: z.string().min(1).nullable().default(null),
+      port: z.number().int().min(1024).max(65535).default(6780),
+    })
+    .prefault({}),
   github: z
     .strictObject({
       /** Pause between two GitHub searches, so bursts stay under the search limit. */

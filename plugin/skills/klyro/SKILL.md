@@ -30,6 +30,10 @@ Run `klyro <command> --help` for each command's options.
 | See what the runner would claim | `klyro runner --peek` |
 | See what the clerk would do | `klyro clerk --dry-run` |
 | Check the setup | `klyro doctor` |
+| Say whether the owner is away | `klyro away status` |
+| Log what failed or slowed you down | `klyro friction add --what "<text>" [--workaround ...] [--cause ...]` |
+| Take a snapshot of Klyro's state now | `klyro snapshot` |
+| Write the scorecard | `klyro scorecard` |
 
 ## /klyro:klyro status
 

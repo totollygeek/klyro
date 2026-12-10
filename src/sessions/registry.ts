@@ -2,14 +2,14 @@ import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { isNotFound, writeFileAtomic } from "../fsutil.js";
 
-export const ROLES = ["manager", "worker"] as const;
+export const ROLES = ["manager", "worker", "triage"] as const;
 export type Role = (typeof ROLES)[number];
 
 const recordSchema = z.strictObject({
   /** The tmux session name. */
   name: z.string().min(1),
   role: z.enum(ROLES),
-  /** The track (manager) or ticket (worker), as `owner/repo#n`. */
+  /** The track (manager) or ticket (worker), as `owner/repo#n`; "friction" for the triage session. */
   ref: z.string().min(1),
   cwd: z.string().min(1),
   worktree: z.strictObject({ repoDir: z.string(), path: z.string(), branch: z.string() }).optional(),

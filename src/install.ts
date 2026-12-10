@@ -16,6 +16,8 @@ export const JOBS: ReadonlyArray<{ readonly name: string; readonly args: readonl
   { name: "runner", args: ["runner"], intervalSeconds: 15 * 60 },
   { name: "clerk", args: ["clerk"], intervalSeconds: 10 * 60 },
   { name: "inbox", args: ["inbox", "serve"] },
+  // Each step does its work only once a day (the scorecard once a week).
+  { name: "daily", args: ["daily"], intervalSeconds: 60 * 60 },
 ];
 
 /** Variables a job needs from the shell that installs it; nothing secret. */

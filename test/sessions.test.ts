@@ -7,7 +7,8 @@ import { parseConfig } from "../src/config.js";
 import { type Runner, runProcess } from "../src/exec.js";
 import { Workspaces } from "../src/sessions/git.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
-import { SessionService, type TmuxHost, type WorkspaceHost } from "../src/sessions/service.js";
+import { SessionService, TRIAGE_SESSION, type TmuxHost, type WorkspaceHost } from "../src/sessions/service.js";
+import { wasSentByKlyro } from "../src/away.js";
 import { Tmux, type NewSessionOptions, type TmuxSession } from "../src/sessions/tmux.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { FakeClock, fakeRunner, tempDir, tempPaths } from "./helpers.js";
@@ -131,7 +132,7 @@ class FakeWorkspaces implements WorkspaceHost {
   }
 }
 
-async function service(config: Record<string, unknown> = {}) {
+async function service(config: Record<string, unknown> = {}, extra: { keepAwake?: (argv: readonly string[]) => string[] } = {}) {
   const stateDir = await tempDir();
   const tmux = new FakeTmux();
   const workspaces = new FakeWorkspaces();
@@ -142,6 +143,7 @@ async function service(config: Record<string, unknown> = {}) {
     config: parseConfig(config),
     stateDir,
     clock: new FakeClock(),
+    ...extra,
   });
   return { svc, tmux, workspaces, stateDir };
 }
@@ -151,6 +153,26 @@ const W = SessionService.nameFor("worker", ticket);
 const M1 = SessionService.nameFor("manager", parseIssueRef("o/r#1"));
 
 describe("SessionService", () => {
+  it("keeps the machine awake while a session works, and records what Klyro types so it is not taken for the owner", async () => {
+    const { svc, tmux, stateDir } = await service({}, { keepAwake: (argv) => ["/usr/bin/caffeinate", "-i", ...argv] });
+    await svc.startWorker(ticket, { prompt: "go" });
+    expect(tmux.sessions.get(W)?.options.command.slice(0, 3)).toEqual(["/usr/bin/caffeinate", "-i", "claude"]);
+    expect(await wasSentByKlyro(stateDir, W, "go")).toBe(true);
+    await svc.send(W, "please rebase");
+    expect(await wasSentByKlyro(stateDir, W, "please rebase")).toBe(true);
+    // Each match is used up.
+    expect(await wasSentByKlyro(stateDir, W, "go")).toBe(false);
+  });
+
+  it("starts one triage session in its own folder, and never matches it as a ticket", async () => {
+    const { svc, tmux, stateDir } = await service({ sessions: { manager: { model: "opus" } } });
+    const started = await svc.startTriage("triage now");
+    expect(started.record).toMatchObject({ name: TRIAGE_SESSION, role: "triage", ref: "friction", cwd: join(stateDir, "triage") });
+    expect(tmux.sessions.get(TRIAGE_SESSION)?.options.command).toEqual(["claude", "--name", TRIAGE_SESSION, "--model", "opus", "--", "triage now"]);
+    await expect(svc.startTriage("again")).rejects.toThrow("already running");
+    await expect(svc.find("o/r#1")).rejects.toThrow("no Klyro session");
+  });
+
   it("starts a worker in its worktree with the configured model, effort and permission mode", async () => {
     const { svc, tmux } = await service({
       sessions: { permissionMode: "acceptEdits", worker: { model: "opus", effort: "high" } },

@@ -19,7 +19,7 @@ import type { WebViews } from "./views.js";
 export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
 
 /** Paths the web app handles itself; each serves its index.html. */
-const APP_ROUTES = new Set(["/now", "/decisions", "/shipped", "/settings", "/inbox"]);
+export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/inbox"]);
 
 const TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -30,9 +30,9 @@ const TYPES: Record<string, string> = {
 };
 
 /** Requests larger than this are refused; an answer with its signature is a few KB. */
-const MAX_BODY = 256 * 1024;
+export const MAX_BODY = 256 * 1024;
 
-const SECURITY_HEADERS: Record<string, string> = {
+export const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy":
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
@@ -74,7 +74,7 @@ export interface RunningInboxServer {
   close(): Promise<void>;
 }
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -122,7 +122,7 @@ export async function startInboxServer(deps: InboxServerDeps): Promise<RunningIn
   };
 }
 
-function listen(server: Server, port: number, host: string): Promise<void> {
+export function listen(server: Server, port: number, host: string): Promise<void> {
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, host, () => {
@@ -132,7 +132,7 @@ function listen(server: Server, port: number, host: string): Promise<void> {
   });
 }
 
-function close(server: Server): Promise<void> {
+export function close(server: Server): Promise<void> {
   return new Promise((resolve) => {
     server.closeAllConnections();
     server.close(() => resolve());
@@ -228,13 +228,13 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
   }
 }
 
-function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+export function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);
   if (!parsed.success) throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
   return parsed.data;
 }
 
-async function readJson(req: IncomingMessage): Promise<unknown> {
+export async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -249,7 +249,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
-function send(res: ServerResponse, status: number, body: unknown): void {
+export function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
 }
@@ -259,11 +259,11 @@ function send(res: ServerResponse, status: number, body: unknown): void {
  * Vite wrote. File names are checked against a strict pattern, so a request
  * never reaches outside the app's folder.
  */
-async function serveApp(res: ServerResponse, path: string, uiDir: string): Promise<void> {
+export async function serveApp(res: ServerResponse, path: string, uiDir: string, routes: ReadonlySet<string> = APP_ROUTES): Promise<void> {
   let file: string;
   let type: string;
   let immutable = false;
-  if (APP_ROUTES.has(path)) {
+  if (routes.has(path)) {
     file = join(uiDir, "index.html");
     type = "text/html; charset=utf-8";
   } else {
@@ -296,7 +296,7 @@ async function serveApp(res: ServerResponse, path: string, uiDir: string): Promi
   res.end(body);
 }
 
-function redirect(res: ServerResponse, location: string): void {
+export function redirect(res: ServerResponse, location: string): void {
   res.writeHead(302, { ...SECURITY_HEADERS, Location: location });
   res.end();
 }

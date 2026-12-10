@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import { type ContextDeps, createSessionService } from "../context.js";
-import { ROLES, type Role } from "../sessions/registry.js";
+import type { Role } from "../sessions/registry.js";
 import type { SessionView } from "../sessions/service.js";
 import { parseIssueRef } from "../tickets/ref.js";
 import type { CommandIo } from "./tracks.js";
@@ -22,7 +22,7 @@ export function registerSessionCommands(program: Command, deps: ContextDeps, io:
     .description("Start a worker for a ticket (in its own git worktree) or a manager for a track")
     .option("--prompt <text>", "the first message, in place of the default")
     .action(async (role: string, issue: string, options: { prompt?: string }) => {
-      if (!(ROLES as readonly string[]).includes(role)) throw new Error(`role must be ${ROLES.join(" or ")}, not "${role}"`);
+      if (role !== "manager" && role !== "worker") throw new Error(`role must be manager or worker, not "${role}"; \`klyro triage\` starts the triage session`);
       const ref = parseIssueRef(issue);
       const svc = await service();
       const start = { ...(options.prompt !== undefined ? { prompt: options.prompt } : {}) };

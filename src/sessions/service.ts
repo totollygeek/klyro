@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { recordSent } from "../away.js";
 import { join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
@@ -8,6 +9,9 @@ import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tick
 import type { Workspaces } from "./git.js";
 import type { Role, SessionRecord, SessionRegistry } from "./registry.js";
 import type { Tmux, TmuxSession } from "./tmux.js";
+
+/** The one triage session's tmux name. */
+export const TRIAGE_SESSION = "klyro-triage";
 
 export class SessionError extends Error {
   constructor(message: string) {
@@ -62,6 +66,8 @@ export interface SessionServiceDeps {
   readonly pluginDir?: string;
   /** The Node binary the plugin's hooks and `klyro` shim run with. */
   readonly node?: string;
+  /** Wraps the session's command so the machine does not idle-sleep while it works (caffeinate on macOS). */
+  readonly keepAwake?: (argv: readonly string[]) => string[];
 }
 
 export interface StartOptions {
@@ -116,7 +122,7 @@ export class SessionService {
     const prompt =
       options.prompt ??
       `You are the Klyro worker for ${formatIssueRef(ref)}. Load the klyro:worker skill and follow it to deliver this ticket as one pull request from branch ${worktree.branch}.`;
-    return this.launch({ name, role: "worker", ref, cwd: worktree.path, worktree, prompt });
+    return this.launch({ name, role: "worker", ref: formatIssueRef(ref), cwd: worktree.path, worktree, prompt });
   }
 
   /** Starts the manager for a track, in its own folder under the state directory. */
@@ -132,7 +138,18 @@ export class SessionService {
     const prompt =
       options.prompt ??
       `You are the Klyro manager for the track ${formatIssueRef(ref)}. Load the klyro:manager skill and follow it.`;
-    return this.launch({ name, role: "manager", ref, cwd, prompt });
+    return this.launch({ name, role: "manager", ref: formatIssueRef(ref), cwd, prompt });
+  }
+
+  /** Starts the daily friction triage, in its own folder under the state directory. */
+  startTriage(prompt: string): Promise<SessionView> {
+    return this.locked(async () => {
+      const name = TRIAGE_SESSION;
+      await this.refuseIfRunning(name);
+      const cwd = join(this.deps.stateDir, "triage");
+      await ensurePrivateDir(cwd);
+      return this.launch({ name, role: "triage", ref: "friction", cwd, prompt });
+    });
   }
 
   /** Every session Klyro started, with what tmux says about it. */
@@ -163,7 +180,7 @@ export class SessionService {
     } catch {
       ref = undefined;
     }
-    const matches = ref === undefined ? [] : all.filter((v) => sameIssue(parseIssueRef(v.record.ref), ref));
+    const matches = ref === undefined ? [] : all.filter((v) => v.record.role !== "triage" && sameIssue(parseIssueRef(v.record.ref), ref));
     if (matches.length === 1 && matches[0] !== undefined) return matches[0];
     if (matches.length > 1) {
       throw new SessionError(`${nameOrRef} has several sessions: ${matches.map((m) => m.record.name).join(", ")}; name one`);
@@ -185,6 +202,7 @@ export class SessionService {
       );
     }
     if (session.state !== "running") throw new SessionError(`${session.record.name} is ${session.state}; start it again first`);
+    await recordSent(this.deps.stateDir, session.record.name, text);
     await this.deps.tmux.send(session.record.name, text);
     return session;
   }
@@ -230,14 +248,15 @@ export class SessionService {
   private async launch(input: {
     name: string;
     role: Role;
-    ref: IssueRef;
+    ref: string;
     cwd: string;
     worktree?: SessionRecord["worktree"];
     prompt: string;
   }): Promise<SessionView> {
     const { sessions } = this.deps.config;
-    const role = sessions[input.role];
-    const command = [
+    // The triage session runs with the manager's model and effort.
+    const role = sessions[input.role === "triage" ? "manager" : input.role];
+    const claude = [
       sessions.claude,
       "--name",
       input.name,
@@ -249,7 +268,8 @@ export class SessionService {
       "--",
       input.prompt,
     ];
-    const ref = formatIssueRef(input.ref);
+    const command = this.deps.keepAwake !== undefined ? this.deps.keepAwake(claude) : claude;
+    const ref = input.ref;
     const record: SessionRecord = {
       name: input.name,
       role: input.role,
@@ -260,6 +280,8 @@ export class SessionService {
     };
     // Recorded first: a session that starts is never left untracked.
     await this.deps.registry.put(record);
+    // The first prompt is Klyro's, not the owner's: it must not end away mode.
+    await recordSent(this.deps.stateDir, input.name, input.prompt);
     try {
       await this.deps.tmux.newSession({
         name: input.name,

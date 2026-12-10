@@ -21,9 +21,14 @@ export interface SessionStartInput {
  * its issue, and which playbook skill to load. It reads only the environment
  * Klyro set and the rules file, so it is fast and needs no network.
  */
-export async function sessionStartContext(env: Env, input: SessionStartInput, rulesFile = join(pluginDir(), "rules", "KLYRO-RULES.md")): Promise<string> {
+export async function sessionStartContext(
+  env: Env,
+  input: SessionStartInput,
+  rulesFile = join(pluginDir(), "rules", "KLYRO-RULES.md"),
+  away = false,
+): Promise<string> {
   const rules = await readFile(rulesFile, "utf8");
-  const role = env.KLYRO_ROLE === "manager" ? "manager" : "worker";
+  const role = env.KLYRO_ROLE === "manager" ? "manager" : env.KLYRO_ROLE === "triage" ? "triage" : "worker";
   const ref = env.KLYRO_REF ?? "(unknown)";
   const lines = [
     rules.trim(),
@@ -31,9 +36,10 @@ export async function sessionStartContext(env: Env, input: SessionStartInput, ru
     "## This session",
     "",
     `- Role: ${role}. Session: ${env.KLYRO_SESSION ?? "(unknown)"}.`,
-    role === "manager" ? `- Track: ${ref}.` : `- Ticket: ${ref}.`,
+    role === "manager" ? `- Track: ${ref}.` : role === "triage" ? "- You triage the friction log." : `- Ticket: ${ref}.`,
     `- Before anything else, load the \`klyro:${role}\` skill and follow it.`,
   ];
+  if (away) lines.push("- The owner is away now: never ask in chat. Decide where the evidence decides it, and post anything else to the decision inbox.");
   if (input.source === "compact") {
     lines.push(
       role === "manager"

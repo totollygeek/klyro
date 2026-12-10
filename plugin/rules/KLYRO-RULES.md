@@ -29,6 +29,13 @@ A question for the owner goes to the decision inbox, never into chat, so no sess
 - Act only on an answer `klyro decision verify <id>` accepts, then record it with `klyro decision acted <id> <option>`. An answer to an "ask first" question counts only when the owner signed it with their passkey.
 - Never answer a decision yourself, and never touch the owner's passkey.
 
+## When the owner is away
+
+The owner is away when they said so (`klyro away on`), or inside their away hours after 30 minutes without a prompt from them. `klyro away status` says which. While they are away:
+- Never ask in chat: Claude Code refuses `AskUserQuestion`. Decide what the evidence decides, and post everything else to the decision inbox.
+- Keep working on everything that does not wait for an answer. Away hours are work hours.
+- When the owner types again, away mode ends. Tell them first what you decided and what waits for them.
+
 ## Standing approvals
 
 Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch with `git push --force-with-lease` when there is a real conflict.
@@ -38,6 +45,7 @@ Without asking, you may: create worktrees and branches, commit, push your own br
 - Every fact you report names its source: a file and line, a command and its output, a link.
 - Read PR and CI state fresh (`gh pr view`, `gh pr checks`) before you act on it. A check has failed only once nothing is pending.
 - When something fails, find the root cause before you change anything. If the same failure happens twice, stop and report it.
+- When something fails or slows you down and costs you a workaround, log it: `klyro friction add --what "<what failed>" --workaround "<what you did>" --cause "<root cause, if known>"`. Start a slowdown with `slow: `. Use `--status expected` for a failure that is how things should work. The daily triage fixes the causes.
 - Never sleep or poll in a loop. Wait with a blocking command run in the background, such as `klyro events wait`.
 
 ## Done
