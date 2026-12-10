@@ -4,8 +4,10 @@ import {
   DEFAULT_ALLOWED_DOMAINS,
   EXCLUDED_COMMANDS,
   parseClaudeVersion,
+  sandboxReadiness,
   sandboxSupport,
   versionAtLeast,
+  WORKER_DENY,
 } from "../src/sessions/sandbox.js";
 import { fakeRunner } from "./helpers.js";
 
@@ -24,7 +26,7 @@ describe("buildSessionSettings", () => {
     expect(deny).toContain("Edit(//Users/me/.config/klyro/**)");
     expect(deny).toContain("Edit(~/.npmrc)");
     // A single leading slash would anchor at the settings file's folder.
-    expect(deny.every((rule) => /^(?:Read|Edit)\((?:~\/|\/\/)/.test(rule))).toBe(true);
+    expect(deny.filter((rule) => !rule.startsWith("Bash(")).every((rule) => /^(?:Read|Edit)\((?:~\/|\/\/)/.test(rule))).toBe(true);
   });
 
   it("turns the worker's sandbox on with no way out, a strict allowlist the owner can extend, and credentials-bound commands excluded", () => {
@@ -49,7 +51,39 @@ describe("buildSessionSettings", () => {
     // Only the package managers' own caches, never a whole cache folder.
     const writes = (settings.sandbox as { filesystem: { allowWrite: string[] } }).filesystem.allowWrite;
     for (const cache of ["~/.cache/pip", "~/.zuke", "~/.cargo/registry"]) expect(writes).toContain(cache);
-    for (const broad of ["~/.cache", "~/Library/Caches", "~"]) expect(writes).not.toContain(broad);
+    // Never a folder of global commands: a bin written there runs in the owner's shell.
+    for (const broad of ["~/.cache", "~/Library/Caches", "~", "~/.yarn", "~/Library/pnpm", "~/.local/share/pnpm"]) expect(writes).not.toContain(broad);
+    for (const store of ["~/.yarn/berry/cache", "~/Library/pnpm/store", "~/.local/share/pnpm/store"]) expect(writes).toContain(store);
+  });
+
+  it("denies a worker the gh and klyro commands that run code, upload files, reach another host or change the owner's switches", () => {
+    const deny = (role: "worker" | "manager") =>
+      (buildSessionSettings({ ...base, role, sandbox: role === "worker", failIfUnavailable: true }).permissions as { deny: string[] }).deny;
+    for (const rule of [
+      "Bash(gh alias *)",
+      "Bash(gh extension *)",
+      "Bash(gh ext *)",
+      "Bash(gh config *)",
+      "Bash(gh gist *)",
+      "Bash(gh auth *)",
+      "Bash(gh api *--hostname*)",
+      "Bash(gh * --hostname*)",
+      "Bash(klyro track set *)",
+      "Bash(klyro away *)",
+      "Bash(klyro remote *)",
+      "Bash(klyro install*)",
+      "Bash(klyro decision *)",
+    ]) {
+      expect(deny("worker")).toContain(rule);
+      expect(deny("manager")).not.toContain(rule);
+    }
+    // `klyro track list` reads the switches the worker skill needs; it runs sandboxed.
+    expect(deny("worker")).not.toContain("Bash(klyro track *)");
+    // Excluded commands name a subcommand, never a whole program, and none of them is denied.
+    for (const pattern of EXCLUDED_COMMANDS) {
+      expect(pattern.split(" ").length).toBeGreaterThanOrEqual(3);
+      expect(WORKER_DENY).not.toContain(`Bash(${pattern})`);
+    }
   });
 
   it("gives a manager or the triage the deny rules alone", () => {
@@ -57,6 +91,15 @@ describe("buildSessionSettings", () => {
       const settings = buildSessionSettings({ ...base, role, sandbox: false, failIfUnavailable: false });
       expect(Object.keys(settings)).toEqual(["permissions"]);
     }
+  });
+});
+
+describe("sandboxReadiness", () => {
+  it("refuses the sandbox when Claude Code is too old or its version cannot be read", async () => {
+    const at = (stdout: string) => sandboxReadiness("darwin", fakeRunner(() => ({ code: 0, stdout })).run, "claude");
+    expect(await at("2.1.336 (Claude Code)")).toMatchObject({ ok: true });
+    expect(await at("2.1.200 (Claude Code)")).toEqual({ ok: false, detail: "Claude Code 2.1.200 is older than 2.1.314, which Klyro's sandbox settings need; update it" });
+    expect(await at("")).toMatchObject({ ok: false, detail: expect.stringContaining("could not read Claude Code's version") });
   });
 });
 

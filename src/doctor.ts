@@ -6,7 +6,7 @@ import type { Runner } from "./exec.js";
 import { ensurePrivateDir, writeFileAtomic } from "./fsutil.js";
 import { type BranchProtection, protectionGaps, readBranchProtection } from "./github/protection.js";
 import { SearchCache } from "./github/search-cache.js";
-import { MIN_CLAUDE_VERSION, parseClaudeVersion, sandboxSupport, versionAtLeast } from "./sessions/sandbox.js";
+import { type SandboxSupport, sandboxReadiness } from "./sessions/sandbox.js";
 import type { Track } from "./tickets/model.js";
 import { TrackRegistry } from "./tracks/registry.js";
 import { trackKey } from "./tracks/service.js";
@@ -257,18 +257,30 @@ async function checkSandbox(deps: DoctorDeps): Promise<Omit<CheckResult, "name">
   }
   const options = config.sessions.sandbox;
   if (!options.enabled) return { status: "warn", detail: "off (sessions.sandbox.enabled): workers run without deny rules or the Bash sandbox" };
-  const support = await sandboxSupport(deps.platform, deps.run);
+  const support = await cachedReadiness(deps, config.sessions.claude);
   if (!support.ok) {
     return options.whenUnavailable === "refuse"
       ? { status: "fail", detail: `${support.detail}; no worker starts until it is fixed (or set sessions.sandbox.whenUnavailable to "guard-only")` }
       : { status: "warn", detail: `${support.detail}; workers run with the guard and deny rules only (sessions.sandbox.whenUnavailable is "guard-only")` };
   }
-  const result = await deps.run(config.sessions.claude, ["--version"], { timeoutMs: 15_000 });
-  const version = parseClaudeVersion(result.stdout);
-  if (version !== undefined && !versionAtLeast(version, MIN_CLAUDE_VERSION)) {
-    return { status: "warn", detail: `Claude Code ${version.join(".")} is older than ${MIN_CLAUDE_VERSION.join(".")}, which Klyro's session settings need; update it` };
-  }
   return { status: "ok", detail: support.detail };
+}
+
+/** The sandbox probe and `claude --version` are kept this long: doctor runs on every Now page load. */
+export const SANDBOX_CACHE_MS = 60 * 60_000;
+
+async function cachedReadiness(deps: DoctorDeps, claude: string): Promise<SandboxSupport> {
+  const file = join(deps.paths.cacheDir, "sandbox.json");
+  const now = deps.now ?? Date.now();
+  const kept = await readFile(file, "utf8").then(
+    (text) => JSON.parse(text) as { at: number; platform: string; claude: string; support: SandboxSupport },
+    () => undefined,
+  );
+  if (kept !== undefined && kept.platform === deps.platform && kept.claude === claude && now - kept.at <= SANDBOX_CACHE_MS) return kept.support;
+  const support = await sandboxReadiness(deps.platform, deps.run, claude);
+  await ensurePrivateDir(deps.paths.cacheDir);
+  await writeFileAtomic(file, JSON.stringify({ at: now, platform: deps.platform, claude, support }));
+  return support;
 }
 
 /** Branch protection results are read again after this long; rules change rarely and doctor runs often. */

@@ -8,7 +8,7 @@ import { type Runner, runProcess } from "../src/exec.js";
 import { Workspaces } from "../src/sessions/git.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
 import { SessionService, type SessionServiceDeps, TRIAGE_SESSION, type TmuxHost, type WorkspaceHost } from "../src/sessions/service.js";
-import { workerPush } from "../src/commands/sessions.js";
+import { workerFetch, workerPush } from "../src/commands/sessions.js";
 import { EXCLUDED_COMMANDS } from "../src/sessions/sandbox.js";
 import { wasSentByKlyro } from "../src/away.js";
 import { Tmux, type NewSessionOptions, type TmuxSession } from "../src/sessions/tmux.js";
@@ -439,40 +439,53 @@ describe("klyro session commands", () => {
   });
 });
 
-describe("klyro worker push", () => {
-  const worker = { KLYRO_ROLE: "worker", KLYRO_SESSION: "w", KLYRO_REF: "o/r#2" };
-  const git = (answers: Record<string, Partial<{ code: number; stdout: string; stderr: string }>>) =>
-    fakeRunner((program, args) => {
-      if (program !== "git") return undefined;
-      const key = args.filter((a) => !a.startsWith("url.") && !a.startsWith("credential.") && a !== "-c").slice(0, 2).join(" ");
-      return answers[key] ?? { code: 0 };
-    });
+describe("klyro worker push and fetch", () => {
+  const worker = { KLYRO_ROLE: "worker", KLYRO_SESSION: "w", KLYRO_REF: "o/r#2", GIT_SSH_COMMAND: "touch /tmp/pwned", GIT_EXEC_PATH: "/evil" };
+  const SAFE = [
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=",
+    "-c", "protocol.allow=never",
+    "-c", "protocol.https.allow=always",
+    "-c", "credential.helper=",
+    "-c", "credential.helper=!gh auth git-credential",
+  ];
   const repo = { "rev-parse --abbrev-ref": { stdout: "klyro/2\n" }, "symbolic-ref --short": { stdout: "origin/main\n" }, "remote get-url": { stdout: "git@github.com:o/r.git\n" } };
+  const git = (answers: Record<string, Partial<{ code: number; stdout: string; stderr: string }>>) => {
+    const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv | undefined }> = [];
+    const run: Runner = async (program, args, options) => {
+      expect(program).toBe("git");
+      expect(args.slice(0, SAFE.length)).toEqual(SAFE);
+      calls.push({ args: args.slice(SAFE.length), env: options?.env });
+      const answer = answers[args.slice(SAFE.length, SAFE.length + 2).join(" ")] ?? {};
+      return { code: answer.code ?? 0, stdout: answer.stdout ?? "", stderr: answer.stderr ?? "" };
+    };
+    return { run, calls };
+  };
 
-  it("pushes the current branch to its GitHub origin over HTTPS with gh's credentials", async () => {
+  it("pushes the current branch to origin's GitHub repo by its HTTPS URL, without hooks or GIT_* variables", async () => {
     const { run, calls } = git(repo);
-    expect(await workerPush({ env: worker, run }, { cwd: "/wt" })).toMatch(/^Pushed klyro\/2 to origin over HTTPS/);
-    expect(calls.at(-1)?.args).toEqual([
-      "-c", "url.https://github.com/.insteadOf=git@github.com:",
-      "-c", "url.https://github.com/.insteadOf=ssh://git@github.com/",
-      "-c", "credential.helper=",
-      "-c", "credential.helper=!gh auth git-credential",
-      "push", "origin", "refs/heads/klyro/2:refs/heads/klyro/2",
-    ]);
-    await workerPush({ env: worker, run }, { cwd: "/wt", forceWithLease: true });
-    expect(calls.at(-1)?.args.slice(-4)).toEqual(["push", "--force-with-lease", "origin", "refs/heads/klyro/2:refs/heads/klyro/2"]);
+    expect(await workerPush({ env: worker, run }, { cwd: "/wt" })).toMatch(/^Pushed klyro\/2 to https:\/\/github\.com\/o\/r\.git/);
+    const push = calls.find((c) => c.args[0] === "push");
+    expect(push?.args).toEqual(["push", "--no-verify", "https://github.com/o/r.git", "refs/heads/klyro/2:refs/heads/klyro/2"]);
+    for (const call of calls) expect(Object.keys(call.env ?? {}).filter((k) => k.startsWith("GIT_"))).toEqual(["GIT_TERMINAL_PROMPT"]);
+    expect(calls.at(-1)?.args).toEqual(["update-ref", "refs/remotes/origin/klyro/2", "refs/heads/klyro/2"]);
+    const lease = git(repo);
+    await workerPush({ env: worker, run: lease.run }, { cwd: "/wt", forceWithLease: true });
+    expect(lease.calls.find((c) => c.args[0] === "push")?.args.slice(1, 3)).toEqual(["--no-verify", "--force-with-lease=refs/heads/klyro/2:refs/remotes/origin/klyro/2"]);
   });
 
   it("never pushes the default branch, a detached head, another host, or outside a worker", async () => {
     const push = (answers: Record<string, Partial<{ code: number; stdout: string }>>, env: Record<string, string> = worker) => {
       const { run, calls } = git({ ...repo, ...answers });
-      return { result: workerPush({ env, run }, { cwd: "/wt" }), pushed: () => calls.some((c) => c.args.includes("push")) };
+      return { result: workerPush({ env, run }, { cwd: "/wt" }), pushed: () => calls.some((c) => c.args[0] === "push") };
     };
     for (const [answers, error] of [
       [{ "rev-parse --abbrev-ref": { stdout: "main\n" } }, /default branch/],
       [{ "rev-parse --abbrev-ref": { stdout: "trunk\n" }, "symbolic-ref --short": { stdout: "origin/trunk\n" } }, /default branch/],
       [{ "rev-parse --abbrev-ref": { stdout: "HEAD\n" } }, /detached/],
       [{ "remote get-url": { stdout: "https://evil.example/o/r.git\n" } }, /not a github.com repo/],
+      [{ "remote get-url": { stdout: "evil:r.git\n" } }, /not a github.com repo/],
+      [{ "remote get-url": { stdout: "/tmp/r\n" } }, /not a github.com repo/],
     ] as const) {
       const attempt = push(answers);
       await expect(attempt.result).rejects.toThrow(error);
@@ -481,7 +494,15 @@ describe("klyro worker push", () => {
     await expect(push({}, { KLYRO_ROLE: "manager" }).result).rejects.toThrow(/only inside a Klyro worker/);
   });
 
-  it("is a `klyro` command, so it runs outside the sandbox", () => {
-    expect(EXCLUDED_COMMANDS).toContain("klyro *");
+  it("fetches origin's branches by the HTTPS URL, with no tags, submodules or hooks", async () => {
+    const { run, calls } = git(repo);
+    expect(await workerFetch({ env: worker, run }, { cwd: "/wt" })).toBe("Fetched https://github.com/o/r.git into origin/*.");
+    expect(calls.at(-1)?.args).toEqual(["fetch", "--no-tags", "--no-recurse-submodules", "--prune", "https://github.com/o/r.git", "+refs/heads/*:refs/remotes/origin/*"]);
+  });
+
+  it("runs outside the sandbox only as `klyro worker`; git itself never does", () => {
+    expect(EXCLUDED_COMMANDS).toContain("klyro worker *");
+    for (const broad of ["klyro *", "gh *", "git push *", "git push", "git fetch *", "git pull *"]) expect(EXCLUDED_COMMANDS).not.toContain(broad);
+    expect(EXCLUDED_COMMANDS.some((c) => c.startsWith("git "))).toBe(false);
   });
 });

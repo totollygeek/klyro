@@ -44,13 +44,31 @@ import type { Role } from "./registry.js";
  *   in every permission mode.
  *   https://code.claude.com/docs/en/permissions#block-file-tool-reads-and-writes-outside-the-working-directories
  *
+ * - `excludedCommands` entries use `Bash(...)` rule syntax: everything
+ *   before the first `*` is matched as written, a `*` matches any text
+ *   (spaces included), and a trailing ` *` also matches the bare command, so
+ *   `gh pr view *` takes `gh pr view 12 --json x` out of the sandbox but not
+ *   `gh api …`. A redirect, `cd`, `$()`, subshell, `sudo`/`eval`/`xargs`
+ *   start, or a command name from a variable keeps the call sandboxed.
+ *   https://code.claude.com/docs/en/permissions#wildcard-patterns
+ *   https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands
+ *
  * The sandbox leaves `gh`'s and git-over-HTTPS credentials readable by
  * default, and the macOS Keychain is not covered at all. Klyro denies
- * `~/.config/gh` to the model, so `gh`, `git push`/`fetch`/`pull` and `klyro`
- * run outside the sandbox as excluded commands: they read their own
- * credentials as processes, while the Read tool and sandboxed commands such
- * as `cat` cannot. The plugin's guard keeps those excluded commands from
- * naming a credential path, printing a token, or pushing to another host.
+ * `~/.config/gh` to the model, so the few commands that need GitHub's
+ * credentials run outside the sandbox as excluded commands, each named by
+ * its subcommand: the `gh` reads and PR commands a worker uses, and the
+ * `klyro` commands that write Klyro's state or push. A whole `gh *`,
+ * `git push *` or `klyro *` is never excluded: `gh alias set --shell`,
+ * `gh extension install`, a repo's pre-push hook or `--receive-pack=` would
+ * then run code outside the sandbox. Git reaches GitHub only through
+ * `klyro worker push` and `klyro worker fetch`, which pin the URL, the
+ * protocol and the hooks. Worker deny rules (WORKER_DENY) and the plugin's
+ * guard close the rest of those excluded commands' options.
+ *
+ * The guard hooks fail open: a hook that crashes or cannot start lets the
+ * tool call run (Claude Code treats any exit other than 2 as a non-blocking
+ * error). The sandbox and the deny rules here do not depend on them.
  */
 
 /** Claude Code version that has every key used here (blockWritesOutsideWorkingDirectories). */
@@ -109,11 +127,15 @@ export const DEFAULT_WRITABLE: readonly string[] = [
   "~/Library/Caches/go-build",
   "~/go/pkg/mod",
   "~/.cargo/registry",
-  "~/.yarn",
+  // Yarn Berry's global cache and Yarn 1's cache; not ~/.yarn, whose bin/ holds global commands.
+  "~/.yarn/berry/cache",
   "~/.cache/yarn",
   "~/Library/Caches/Yarn",
-  "~/Library/pnpm",
-  "~/.local/share/pnpm",
+  // pnpm's store and metadata cache (https://pnpm.io/settings/store); not ~/Library/pnpm, which holds global bins.
+  "~/Library/pnpm/store",
+  "~/.local/share/pnpm/store",
+  "~/Library/Caches/pnpm",
+  "~/.cache/pnpm",
   "~/.zuke",
   "~/.bun/install/cache",
 ];
@@ -122,8 +144,68 @@ export const DEFAULT_WRITABLE: readonly string[] = [
  * Commands that run outside the sandbox: they need credentials the sandbox
  * hides (gh's sign-in, the Keychain) or write Klyro's own state. Claude Code
  * matches the whole call, so they leave the sandbox only as their own command.
+ * Each names its subcommand: what a worker's playbook runs, and nothing that
+ * runs git hooks, installs code or reaches another host.
  */
-export const EXCLUDED_COMMANDS: readonly string[] = ["gh *", "git push *", "git push", "git fetch *", "git pull *", "klyro *"];
+export const EXCLUDED_COMMANDS: readonly string[] = [
+  "gh pr view *",
+  "gh pr list *",
+  "gh pr create *",
+  "gh pr edit *",
+  "gh pr ready *",
+  "gh pr checks *",
+  "gh pr comment *",
+  "gh pr diff *",
+  "gh pr status *",
+  "gh issue view *",
+  "gh issue list *",
+  "gh run view *",
+  "gh run list *",
+  "gh run rerun *",
+  "gh run watch *",
+  "gh repo view *",
+  "gh api graphql *",
+  "gh api repos/*",
+  "gh api /repos/*",
+  "klyro worker *",
+  "klyro brief show *",
+  "klyro events *",
+  "klyro friction *",
+];
+
+/**
+ * Bash commands a worker never runs, sandboxed or not: gh commands that run
+ * code in the owner's shell, print or change gh's sign-in, upload files, or
+ * reach another host; and Klyro commands that change switches, away mode,
+ * remote access, the jobs or decisions. Deny rules match past leading
+ * variable assignments and inside compound commands.
+ */
+export const WORKER_DENY: readonly string[] = [
+  "Bash(gh alias *)",
+  "Bash(gh extension *)",
+  "Bash(gh ext *)",
+  "Bash(gh config *)",
+  "Bash(gh gist *)",
+  "Bash(gh auth *)",
+  "Bash(gh pr checkout *)",
+  "Bash(gh api *--hostname*)",
+  "Bash(gh * --hostname*)",
+  "Bash(klyro track add *)",
+  "Bash(klyro track remove *)",
+  "Bash(klyro track set *)",
+  "Bash(klyro config *)",
+  "Bash(klyro away *)",
+  "Bash(klyro remote *)",
+  "Bash(klyro install*)",
+  "Bash(klyro uninstall*)",
+  "Bash(klyro update*)",
+  "Bash(klyro decision *)",
+  "Bash(klyro passkey *)",
+  "Bash(klyro ticket *)",
+  "Bash(klyro session *)",
+  "Bash(klyro runner*)",
+  "Bash(klyro clerk*)",
+];
 
 export interface SessionSettingsInput {
   readonly role: Role;
@@ -154,6 +236,7 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     ...klyroSecrets.map((p) => `Read(${p})`),
     ...klyroSecrets.map((p) => `Edit(${p})`),
     ...PROTECTED_WRITES.map((p) => `Edit(${p})`),
+    ...(input.role === "worker" ? WORKER_DENY : []),
   ];
   if (!input.sandbox) return { permissions: { deny } };
   return {
@@ -196,6 +279,24 @@ export async function sandboxSupport(platform: NodeJS.Platform, run: Runner): Pr
       : { ok: false, detail: `${missing.join(" and ")} missing; install them (e.g. \`sudo apt-get install bubblewrap socat\`) so Claude Code can sandbox Bash` };
   }
   return { ok: false, detail: `Claude Code has no Bash sandbox on ${platform}` };
+}
+
+/**
+ * Whether a worker can get the sandbox Klyro asks for: the OS sandbox runs,
+ * and Claude Code is new enough to honour every key (an older one would
+ * ignore `strictAllowlist` or `blockWritesOutsideWorkingDirectories`
+ * without a word).
+ */
+export async function sandboxReadiness(platform: NodeJS.Platform, run: Runner, claude: string): Promise<SandboxSupport> {
+  const support = await sandboxSupport(platform, run);
+  if (!support.ok) return support;
+  const result = await run(claude, ["--version"], { timeoutMs: 15_000 });
+  const version = parseClaudeVersion(result.stdout);
+  if (version === undefined) return { ok: false, detail: `could not read Claude Code's version from \`${claude} --version\`` };
+  if (!versionAtLeast(version, MIN_CLAUDE_VERSION)) {
+    return { ok: false, detail: `Claude Code ${version.join(".")} is older than ${MIN_CLAUDE_VERSION.join(".")}, which Klyro's sandbox settings need; update it` };
+  }
+  return { ok: true, detail: `${support.detail}; Claude Code ${version.join(".")}` };
 }
 
 /** Reads `claude --version` output ("2.1.336 (Claude Code)"); undefined when it cannot. */

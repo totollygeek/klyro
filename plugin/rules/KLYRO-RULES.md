@@ -38,14 +38,14 @@ The owner is away when they said so (`klyro away on`), or inside their away hour
 
 ## Standing approvals
 
-Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch with `git push --force-with-lease` when there is a real conflict.
+Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch and force-push with a lease when there is a real conflict.
 
 ## Credentials and the sandbox
 
 A prompt injection in an issue, a review comment or a dependency must not reach the owner's secrets, so Klyro starts every session with deny rules and every worker inside Claude Code's Bash sandbox:
 - No session reads or copies `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, cloud or registry credentials, Klyro's decisions or passkey, or a `.env` file outside its own folder, and none prints a token (`gh auth token`). `gh` and `git` read their own sign-in.
 - A worker writes only inside its worktree, the temp folder and the package caches. Its sandboxed commands reach only GitHub and the package registries (plus `sessions.network.allow`); anything else fails. Ask the manager when a ticket needs another host.
-- `gh`, `git push`, `git fetch`, `git pull` and `klyro` (`klyro worker push` pushes over HTTPS with gh's sign-in) run outside the sandbox, but only as their own command: chained with `cd`, `&&`, a pipe or a redirect they stay inside, without credentials.
+- A worker pushes and fetches only with `klyro worker push` and `klyro worker fetch` (HTTPS with gh's sign-in, no repo hooks). Those, the `gh` PR, issue, run and API reads it needs, `klyro brief show`, `klyro events` and `klyro friction` run outside the sandbox, but only as their own command with no `VAR=value` in front: chained with `cd`, `&&`, a pipe or a redirect they stay inside, without credentials. A worker never runs `gh alias`, `gh extension`, `gh config`, `gh gist`, `gh auth`, `--hostname`, or `klyro track set`, `away`, `remote`, `install` or `decision`.
 - Never pipe a download into a shell (`curl … | sh`, `bash <(curl …)`), change global git or registry config, push to another host, or start `claude` with other permissions or settings. The guard refuses these.
 - A PR that adds or changes a dependency (a manifest, a lockfile entry, a workflow `uses:`) waits for the owner's approval before it merges. Name each one and why in the PR body.
 

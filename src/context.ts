@@ -18,7 +18,7 @@ import { resolveToken } from "./github/token.js";
 import { Workspaces } from "./sessions/git.js";
 import { SessionRegistry } from "./sessions/registry.js";
 import { SessionService } from "./sessions/service.js";
-import { type SandboxSupport, sandboxSupport } from "./sessions/sandbox.js";
+import { type SandboxSupport, sandboxReadiness } from "./sessions/sandbox.js";
 import { Tmux } from "./sessions/tmux.js";
 import type { Env, KlyroPaths } from "./paths.js";
 import { TrackRegistry } from "./tracks/registry.js";
@@ -148,8 +148,8 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     ...withKeepAwake(deps),
     sandbox: {
       configDir: deps.paths.configDir,
-      // Probed once, when the first worker starts.
-      support: () => (support ??= sandboxSupport(process.platform, deps.run)),
+      // Probed once, when the first worker starts: the OS sandbox and Claude Code's version.
+      support: () => (support ??= sandboxReadiness(process.platform, deps.run, config.sessions.claude)),
     },
   });
 }

@@ -1,7 +1,8 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatReport, PROTECTION_CACHE_MS, runDoctor, type DoctorDeps } from "../src/doctor.js";
+import { protectionGaps } from "../src/github/protection.js";
+import { formatReport, PROTECTION_CACHE_MS, runDoctor, SANDBOX_CACHE_MS, type DoctorDeps } from "../src/doctor.js";
 import { SearchCache } from "../src/github/search-cache.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { trackKey } from "../src/tracks/service.js";
@@ -13,7 +14,7 @@ const viewerBody = {
   data: { viewer: { login: "octo" }, rateLimit: { remaining: 4900, limit: 5000, resetAt: "2026-12-10T13:00:00Z" } },
 };
 
-const allToolsWork = (program: string) => ({ code: 0, stdout: `${program} 1.0\nmore` });
+const allToolsWork = (program: string) => ({ code: 0, stdout: program === "claude" ? "2.1.336 (Claude Code)\n" : `${program} 1.0\nmore` });
 
 async function deps(overrides: Partial<DoctorDeps> = {}): Promise<DoctorDeps> {
   return {
@@ -107,7 +108,7 @@ describe("runDoctor", () => {
     expect(formatReport(results)).not.toContain("test-token");
   });
 
-  it("fails the sandbox where workers cannot get it, and warns where they run guard-only or Claude Code is too old", async () => {
+  it("fails the sandbox where workers cannot get it or Claude Code is too old, and warns where they run guard-only", async () => {
     const noBwrap = fakeRunner((program) => (program === "bwrap" ? undefined : allToolsWork(program))).run;
     const d = await deps({ platform: "linux", run: noBwrap });
     expect((await runDoctor(d)).find((r) => r.name === "sandbox")).toMatchObject({ status: "fail", detail: expect.stringContaining("bubblewrap missing") });
@@ -115,25 +116,39 @@ describe("runDoctor", () => {
     await writeFile(d.paths.configFile, JSON.stringify({ sessions: { sandbox: { whenUnavailable: "guard-only" } } }));
     expect((await runDoctor(d)).find((r) => r.name === "sandbox")).toMatchObject({ status: "warn", detail: expect.stringContaining("guard-only") });
 
+    // An older Claude Code would ignore the allowlist and write keys without a word: no worker starts.
     const old = await deps({ run: fakeRunner((program) => (program === "claude" ? { code: 0, stdout: "2.1.200 (Claude Code)" } : allToolsWork(program))).run });
-    expect((await runDoctor(old)).find((r) => r.name === "sandbox")).toMatchObject({ status: "warn", detail: expect.stringContaining("older than 2.1.314") });
+    expect((await runDoctor(old)).find((r) => r.name === "sandbox")).toMatchObject({ status: "fail", detail: expect.stringContaining("older than 2.1.314") });
+  });
+
+  it("keeps the sandbox probe and Claude Code's version for an hour", async () => {
+    const { run, calls } = fakeRunner(allToolsWork);
+    const d = await deps({ run, now: Date.UTC(2026, 11, 10, 12) });
+    const probes = () => calls.filter((c) => c.program === "/usr/bin/sandbox-exec").length;
+    expect((await runDoctor(d)).find((r) => r.name === "sandbox")?.status).toBe("ok");
+    await runDoctor({ ...d, now: (d.now ?? 0) + SANDBOX_CACHE_MS });
+    expect(probes()).toBe(1);
+    await runDoctor({ ...d, now: (d.now ?? 0) + SANDBOX_CACHE_MS + 1 });
+    expect(probes()).toBe(2);
   });
 
   it("checks branch protection of every repo the tracks work in, and keeps the answer for hours", async () => {
     const requests: string[] = [];
     const protectedRules = [
-      { type: "pull_request", parameters: { required_approving_review_count: 1 } },
-      { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Tests" }] } },
+      { type: "pull_request", ruleset_id: 7, parameters: { required_approving_review_count: 1 } },
+      { type: "required_status_checks", ruleset_id: 7, parameters: { required_status_checks: [{ context: "Tests" }] } },
     ];
     const answers: Record<string, { status: number; body: unknown }> = {
       "/repos/o/r": { status: 200, body: { default_branch: "main" } },
       "/repos/o/r/rules/branches/main": { status: 200, body: protectedRules },
       "/repos/o/r/branches/main/protection": { status: 404, body: { message: "Branch not protected" } },
+      // Read once for both rules; nobody may bypass it.
+      "/repos/o/r/rulesets/7": { status: 200, body: { name: "main", bypass_actors: [] } },
       "/repos/o/lib": { status: 200, body: { default_branch: "trunk" } },
       "/repos/o/lib/rules/branches/trunk": { status: 200, body: [] },
       "/repos/o/lib/branches/trunk/protection": {
         status: 200,
-        body: { required_pull_request_reviews: { required_approving_review_count: 0 }, required_status_checks: null },
+        body: { required_pull_request_reviews: { required_approving_review_count: 0 }, required_status_checks: null, enforce_admins: { enabled: false } },
       },
     };
     const fetchImpl = (async (input: string | URL | Request) => {
@@ -154,10 +169,11 @@ describe("runDoctor", () => {
     expect(await check()).toEqual({
       name: "branch protection",
       status: "warn",
-      detail: "o/lib trunk: pull requests need no approval, no status check is required. Add a branch ruleset that requires a pull request with at least one approval and your CI checks",
+      detail:
+        "o/lib trunk: pull requests need no approval, no status check is required, admins (classic protection does not include administrators) can bypass it. Add a branch ruleset that requires a pull request with at least one approval and your CI checks",
     });
     const restCalls = requests.filter((p) => p !== "/graphql").length;
-    expect(restCalls).toBe(6);
+    expect(restCalls).toBe(7);
     // Read again within the cache time: no new GitHub calls.
     await check();
     expect(requests.filter((p) => p !== "/graphql").length).toBe(restCalls);
@@ -258,5 +274,13 @@ describe("doctor's klyro check", () => {
     expect(plain.check).toEqual({ name: "klyro", status: "ok", detail: `${plain.root} is not a git checkout; not checked` });
     const local = await freshness({ upstream: false, stamp: { commit: HEAD, dirty: false } });
     expect(local.check?.detail).toBe(`aaaaaaa in ${local.root}`);
+  });
+});
+
+describe("protectionGaps", () => {
+  it("names who can bypass the rules", () => {
+    const base = { repo: "o/r", branch: "main", requiresPullRequest: true, approvals: 1, statusChecks: 1 };
+    expect(protectionGaps(base)).toEqual([]);
+    expect(protectionGaps({ ...base, bypass: ['OrganizationAdmin (ruleset "main")'] })).toEqual(['OrganizationAdmin (ruleset "main") can bypass it']);
   });
 });

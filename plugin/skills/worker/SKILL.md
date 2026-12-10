@@ -39,9 +39,9 @@ A PR must close exactly one ticket, or the clerk will not merge it.
 
 If an installed skill covers opening or describing a PR, open it through that skill. Keep `Closes <owner/repo>#<n>` on its own line and the two sections above outside any region the skill manages, as the Klyro rules' "Installed skills and plugins" says.
 
-Run `git push` and `gh` as their own commands, not after `cd` or `&&`: only then do they run outside the sandbox with their credentials.
+Push with `klyro worker push` (after a rebase, `klyro worker push --force-with-lease`), never `git push`. It pushes only your current branch, to origin's GitHub repo, over HTTPS with the GitHub CLI's sign-in, outside the sandbox and without the repo's git hooks. So first run the checks the repo's pre-push hook runs (read `.husky/pre-push` or `.git/hooks/pre-push`; usually the build or tests) as their own command, and push only when they pass. Fetch with `klyro worker fetch`, then rebase as its own command.
 
-If a push fails with `Connection reset` on port 22 after a long pre-push hook, GitHub dropped the idle SSH connection. Push again over HTTPS with the GitHub CLI's credentials: `klyro worker push` (after a rebase, `klyro worker push --force-with-lease`). It pushes only your current branch, to its GitHub origin, and runs outside the sandbox.
+Run `gh` and `klyro` as their own commands, not after `cd` or `&&` and with no `VAR=value` in front: only then do they run outside the sandbox with their credentials. A body file you pass to `gh` (`--body-file`, `-F`) must be in your worktree, named plainly; delete it afterwards.
 
 ## 4. CI, then review
 
@@ -84,7 +84,7 @@ When checks are green, both quality gate statuses passed and the review has no o
 READY FOR MERGE: <PR link>
 ```
 
-The clerk moves the ticket to review, merges it once approved and settled, and tells the manager. After that, wait for messages: a manager may send you new findings or a conflict to fix. Rebase only on a real conflict, as its own command, then `git push --force-with-lease`.
+The clerk moves the ticket to review, merges it once approved and settled, and tells the manager. After that, wait for messages: a manager may send you new findings or a conflict to fix. Rebase only on a real conflict: `klyro worker fetch`, the rebase as its own command, then `klyro worker push --force-with-lease`.
 
 ## Asking
 
