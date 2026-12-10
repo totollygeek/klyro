@@ -7,6 +7,7 @@ import type { FrictionEntry, FrictionLog } from "./friction.js";
 import { ensurePrivateDir } from "./fsutil.js";
 import { localDate } from "./snapshot.js";
 import type { TrackRegistry } from "./tracks/registry.js";
+import { describeRun, type TriageRun } from "./triage-cost.js";
 
 const DAY = 24 * 60 * 60_000;
 
@@ -18,6 +19,8 @@ export interface ScorecardDeps {
   readonly clock: Clock;
   readonly stateDir: string;
   readonly timeZone: string;
+  /** The triage's runs and stop rule, for its cost report. */
+  readonly triage?: { readonly runs: readonly TriageRun[]; readonly paused: boolean; readonly idleRuns: number };
 }
 
 export interface Recurrence {
@@ -154,6 +157,10 @@ export async function writeScorecard(deps: ScorecardDeps, options: { days?: numb
   const notHeld = recurrences(friction).filter((r) => r.later.at >= since);
 
   const date = localDate(now, deps.timeZone);
+  const triageRuns = (deps.triage?.runs ?? []).filter((r) => r.startedAt >= from);
+  const acted = triageRuns.reduce((sum, r) => sum + r.acted, 0);
+  const tokens = triageRuns.reduce((sum, r) => sum + (r.usage?.inputTokens ?? 0) + (r.usage?.outputTokens ?? 0), 0);
+  const unknown = triageRuns.filter((r) => r.usage === undefined).length;
   const lines = [
     `# Klyro scorecard, ${date}`,
     "",
@@ -185,6 +192,14 @@ export async function writeScorecard(deps: ScorecardDeps, options: { days?: numb
     ...(notHeld.length === 0
       ? ["None."]
       : notHeld.map((r) => `- ${r.verdict}: ${r.fixed.id} (${r.fixed.what}) came back as ${r.later.id} on ${r.later.at} (${r.later.what}).`)),
+    "",
+    "## Triage cost",
+    "",
+    triageRuns.length === 0
+      ? "- No triage runs."
+      : `- Runs: ${triageRuns.length}; entries fixed or sent as a PR or issue: ${acted}; tokens: ${tokens}${unknown > 0 ? ` (spend unknown for ${unknown} run${unknown === 1 ? "" : "s"})` : ""}.`,
+    ...triageRuns.map((r) => describeRun(r, (ms) => localDate(ms, deps.timeZone))),
+    ...(deps.triage?.paused === true ? [`- Paused: the last ${deps.triage.idleRuns} runs acted on nothing. \`klyro triage --resume\` turns it back on.`] : []),
     "",
   ];
   const text = lines.join("\n");

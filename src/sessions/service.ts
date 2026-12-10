@@ -11,7 +11,8 @@ import type { Role, SessionRecord, SessionRegistry } from "./registry.js";
 import type { Tmux, TmuxSession } from "./tmux.js";
 
 /** The one triage session's tmux name. */
-export const TRIAGE_SESSION = "klyro-triage";
+import { TRIAGE_SESSION } from "../triage-cost.js";
+export { TRIAGE_SESSION };
 
 export class SessionError extends Error {
   constructor(message: string) {

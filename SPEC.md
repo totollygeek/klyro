@@ -154,6 +154,10 @@ The owner is away when they said so (`klyro away on`, a flag file in the state d
   - decisions posted and answered, with the median time to an answer;
   - friction entries;
   - fixes that did not hold. A fix "recurred" when a later entry names it or repeats its text. It "possibly recurred" when they share at least 3 words and 40% of their words. The triage's own `reopens <id>` entries never count, and the triage reopens a fix only once.
+- The triage is a model step on a schedule, so it follows `AGENTS.md`'s "Token cost":
+  - **Threshold:** it starts only when friction entries wait, at most once a day.
+  - **Cost report:** each start is recorded in `triage-runs.jsonl`. The scorecard's "Triage cost" section lists each run: the entries that waited, what it handled by outcome, and what it spent (model requests and tokens, summed from Claude Code's transcripts for the triage folder; "spend unknown" when none is found).
+  - **Stop rule:** a run that fixed nothing and opened no PR or issue is idle. After `selfImprovement.triageStopAfter` idle runs in a row (default 3; 0 never stops), the triage starts no more sessions. `klyro doctor` and the scorecard say so, and `klyro triage --resume` turns it back on, counting runs from then.
 - `selfImprovement.enabled` (default on) turns the triage and the scorecard off.
 
 ### Snapshots

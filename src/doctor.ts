@@ -11,6 +11,9 @@ import { JOBS, LINGER_HINT } from "./install.js";
 import { detectPlatform } from "./platform/index.js";
 import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from "./snapshot.js";
 import { readBuildStamp, short } from "./update.js";
+import { FrictionLog } from "./friction.js";
+import { systemClock } from "./clock.js";
+import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triagePause } from "./triage-cost.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -99,6 +102,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
     }),
     guard("snapshots", () => checkSnapshots(deps)),
     ...(deps.root !== undefined ? [guard("klyro", () => checkFreshness(deps, deps.root as string))] : []),
+    guard("triage", () => checkTriage(deps)),
     checkGitHub(deps),
   ];
   return Promise.all(checks);
@@ -163,6 +167,30 @@ async function checkFreshness(deps: DoctorDeps, root: string): Promise<Omit<Chec
   else if (stamp.commit !== commit) warnings.push(`dist/ was built from ${short(stamp.commit)} but the checkout is at ${short(commit)}; run \`klyro update\``);
   if (warnings.length > 0) return { status: "warn", detail: warnings.join("; ") };
   return { status: "ok", detail: `${short(commit)} in ${root}${tracking}${stamp?.dirty === true ? ", built with local changes" : ""}` };
+}
+
+/** Warns when the triage's stop rule has paused it. */
+async function checkTriage(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  let config;
+  try {
+    config = (await loadConfig(deps.paths.configFile)).config;
+  } catch (error) {
+    if (error instanceof ConfigError) return { status: "warn", detail: "not checked: the config cannot be read" };
+    throw error;
+  }
+  if (!config.selfImprovement.enabled) return { status: "ok", detail: "off (selfImprovement.enabled)" };
+  const runs = await readTriageRuns({
+    stateDir: deps.paths.stateDir,
+    friction: await new FrictionLog({ stateDir: deps.paths.stateDir, clock: systemClock }).read(),
+    projectsDir: claudeProjectsDir(deps.env, deps.home),
+    usage: false,
+  });
+  const inFlight = (await deps.run("tmux", ["has-session", "-t", `=${TRIAGE_SESSION}`], { timeoutMs: 10_000 })).code === 0;
+  const state = triagePause(runs, config.selfImprovement.triageStopAfter, await readResumedAt(deps.paths.stateDir), inFlight);
+  if (state.paused) {
+    return { status: "warn", detail: `paused: the last ${state.idleRuns} runs fixed nothing and opened no PR or issue; run \`klyro triage --resume\`` };
+  }
+  return { status: "ok", detail: runs.length === 0 ? "no runs yet" : `${runs.length} run${runs.length === 1 ? "" : "s"} recorded` };
 }
 
 async function checkGitHub(deps: DoctorDeps): Promise<CheckResult> {
