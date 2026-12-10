@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { RunResult } from "../exec.js";
-import { isBlocking, SCANNERS, type ScannerName, type ScanRecord, SEVERITIES } from "./scan.js";
+import { isBlocking, SCAN_TOOLS, type ScannerName, type ScanRecord, SEVERITIES } from "./scan.js";
 
 export const CHECK_KINDS = ["security", "review"] as const;
 export type CheckKind = (typeof CHECK_KINDS)[number];
@@ -15,6 +15,8 @@ const dispositionSchema = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("fixed"), commit: z.string().regex(/^[0-9a-f]{7,40}$/, "must be a commit sha") }),
   z.strictObject({ kind: z.literal("declined"), reason }),
   z.strictObject({ kind: z.literal("deferred"), reason, issue: z.number().int().positive() }),
+  /** A leaked secret: revoked and replaced; the reason says where. */
+  z.strictObject({ kind: z.literal("rotated"), reason }),
 ]);
 
 const findingSchema = z
@@ -22,7 +24,7 @@ const findingSchema = z
     id: z.string().regex(/^[A-Za-z0-9_-]{1,20}$/, "must be a short id such as S1"),
     /** review: a reviewer helper found it and the verify pass kept it. scanner: from `klyro check scan`. */
     source: z.enum(["review", "scanner"]).default("review"),
-    tool: z.enum(SCANNERS).optional(),
+    tool: z.enum(SCAN_TOOLS).optional(),
     rule: z.string().min(1).max(200).optional(),
     severity: z.enum(SEVERITIES),
     file: z.string().min(1).max(300),
@@ -43,6 +45,13 @@ const findingSchema = z
       for (const key of ["scenario", "confidence", "verdict"] as const) {
         if (f[key] === undefined) ctx.addIssue({ code: "custom", path: [key], message: "a review finding needs it" });
       }
+    }
+    // A pushed secret stays in GitHub's history: only revoking it settles it.
+    if (f.tool === "gitleaks" && f.disposition.kind !== "rotated") {
+      ctx.addIssue({ code: "custom", path: ["disposition", "kind"], message: "a gitleaks finding is settled only as rotated, with where the secret was revoked" });
+    }
+    if (f.disposition.kind === "rotated" && f.tool !== "gitleaks") {
+      ctx.addIssue({ code: "custom", path: ["disposition", "kind"], message: "rotated is only for a gitleaks finding" });
     }
   });
 
@@ -97,7 +106,7 @@ export function settle(input: {
   file: FindingsFile;
   scan?: ScanRecord;
   requiredScanners: readonly ScannerName[];
-  /** Problems found in the git history (see historyProblems). */
+  /** Problems found in git: the history (historyProblems) and what the scan covered (scanCoverage). */
   history: readonly string[];
 }): Settlement {
   const problems = [...input.history];
@@ -109,7 +118,7 @@ export function settle(input: {
       for (const run of input.scan.tools) {
         if (run.status !== "not-installed" && run.status !== "error") continue;
         const what = `${run.tool} ${run.status === "error" ? "failed" : "not installed"}`;
-        if (input.requiredScanners.includes(run.tool)) problems.push(`${what} (${run.detail}); it is required (qualityGate.requiredScanners)`);
+        if ((input.requiredScanners as readonly string[]).includes(run.tool)) problems.push(`${what} (${run.detail}); it is required (qualityGate.requiredScanners)`);
         else gaps.push(what);
       }
       for (const found of input.scan.tools.flatMap((run) => run.findings).filter(isBlocking)) {
@@ -117,7 +126,7 @@ export function settle(input: {
           (f) => f.source === "scanner" && f.tool === found.tool && f.rule === found.rule && f.file === found.file && (f.line === undefined || f.line === found.line),
         );
         const where = `${found.tool} ${found.rule} at ${found.file}${found.line !== undefined ? `:${found.line}` : ""}`;
-        if (entry === undefined) problems.push(`${found.severity} ${where} is not settled; fix it and scan again, or record it as declined or deferred`);
+        if (entry === undefined) problems.push(`${found.severity} ${where} is not settled; fix it and scan again, or record it with a disposition`);
         else if (entry.disposition.kind === "fixed") problems.push(`${entry.id}: ${where} is recorded as fixed but the scan of this head still finds it`);
       }
     }
@@ -133,14 +142,18 @@ export function settle(input: {
 function countDispositions(file: FindingsFile): string {
   if (file.findings.length === 0) return "No findings";
   const by = (kind: string) => file.findings.filter((f) => f.disposition.kind === kind).length;
-  const parts = [`${by("fixed")} fixed`, `${by("declined")} declined`, `${by("deferred")} deferred`].filter((p) => !p.startsWith("0 "));
+  const parts = [`${by("fixed")} fixed`, `${by("rotated")} rotated`, `${by("declined")} declined`, `${by("deferred")} deferred`].filter((p) => !p.startsWith("0 "));
   return `${file.findings.length} finding${file.findings.length === 1 ? "" : "s"} settled: ${parts.join(", ")}`;
 }
 
-/** A test file by its path: a test folder, or a test or spec suffix as JavaScript, Python, Go and Ruby name them. */
+/**
+ * A test file by its path: a test folder, or a test or spec suffix as
+ * JavaScript, Python, Go and Ruby name them. A `spec/` or `fixtures/` folder
+ * alone does not count: it may hold anything.
+ */
 export function isTestPath(path: string): boolean {
   return (
-    /(^|\/)(tests?|__tests__|spec|specs|testdata|fixtures)\//.test(path) ||
+    /(^|\/)(tests?|__tests__)\//.test(path) ||
     /\.(test|spec)\.[cm]?[jt]sx?$/.test(path) ||
     /(^|\/)test_[^/]+\.py$|_test\.(py|go)$|_spec\.rb$/.test(path)
   );
@@ -148,41 +161,90 @@ export function isTestPath(path: string): boolean {
 
 type Git = (args: readonly string[]) => Promise<RunResult>;
 
+const splitZ = (text: string) => text.split("\0").filter((f) => f !== "");
+
+/**
+ * Whether the scan covers the whole PR: it must start at the PR's merge-base
+ * with `base` (such as origin/main), or before it. A scan from a later
+ * commit (`--base HEAD~1`) would leave part of the PR unscanned.
+ */
+export async function scanCoverage(git: Git, scan: ScanRecord | undefined, base: string, head: string): Promise<string[]> {
+  if (scan === undefined) return [];
+  const mergeBase = await git(["merge-base", base, head]);
+  if (mergeBase.code !== 0) return [`could not find the merge-base of ${base} and ${head.slice(0, 7)}: ${mergeBase.stderr.trim()}`];
+  const expected = mergeBase.stdout.trim();
+  if (scan.mergeBase === expected || (await git(["merge-base", "--is-ancestor", scan.mergeBase, expected])).code === 0) return [];
+  return [`the scan started at ${scan.mergeBase.slice(0, 7)}, after the PR's merge-base ${expected.slice(0, 7)} with ${base}; run \`klyro check scan\` without --base`];
+}
+
 /**
  * What in the branch's history the findings file does not cover: a fix
- * commit that is not in the head, or a commit after the reviewed head that
- * changes more than tests and is not a named fix. Such a change needs the
- * reviewers again; one that only touches tests, or only applies the fixes
- * the verify pass confirmed, does not.
+ * commit that is not in the head, or a change after the reviewed head that
+ * the reviewers have not read. Tests (added or changed, not deleted) and,
+ * in a fix commit, the files of the findings it fixes need no new review.
+ * Merge commits count by what they change beyond their parents (a conflict
+ * resolution); commits that came from `base` do not count. After a rebase,
+ * the files whose content differs from the reviewed head need review.
  */
-export async function historyProblems(git: Git, file: FindingsFile, head: string): Promise<string[]> {
+export async function historyProblems(git: Git, file: FindingsFile, head: string, base: string): Promise<string[]> {
   const problems: string[] = [];
-  const fixes = file.findings.flatMap((f) => (f.disposition.kind === "fixed" ? [{ id: f.id, commit: f.disposition.commit }] : []));
+  const fixes = file.findings.flatMap((f) => (f.disposition.kind === "fixed" ? [{ id: f.id, commit: f.disposition.commit, file: f.file }] : []));
   for (const fix of fixes) {
     if ((await git(["merge-base", "--is-ancestor", fix.commit, head])).code !== 0) {
       problems.push(`${fix.id}: the fix commit ${fix.commit} is not in the head ${head.slice(0, 7)}; push it first`);
     }
   }
-  if (file.reviewedHead === head) return problems;
-  if ((await git(["merge-base", "--is-ancestor", file.reviewedHead, head])).code !== 0) {
-    problems.push(`the reviewed head ${file.reviewedHead.slice(0, 7)} is not in this branch's history (a rebase or a reset); review the diff again`);
-    return problems;
-  }
-  const log = await git(["log", "--format=%x01%H", "--name-only", `${file.reviewedHead}..${head}`]);
-  if (log.code !== 0) {
-    problems.push(`git log ${file.reviewedHead.slice(0, 7)}..${head.slice(0, 7)} failed: ${log.stderr.trim()}`);
-    return problems;
-  }
-  const isFix = (commit: string) => fixes.some((f) => commit.startsWith(f.commit));
-  for (const chunk of log.stdout.split("\x01").filter((c) => c.trim() !== "")) {
-    const [commit = "", ...files] = chunk.split("\n").map((l) => l.trim()).filter((l) => l !== "");
-    if (isFix(commit)) continue;
-    const code = files.filter((f) => !isTestPath(f));
-    if (code.length > 0) {
-      problems.push(
-        `commit ${commit.slice(0, 7)} changes ${code.slice(0, 3).join(", ")}${code.length > 3 ? ` and ${code.length - 3} more` : ""} after the reviewed head ${file.reviewedHead.slice(0, 7)}; review that change again`,
-      );
+  const reviewed = file.reviewedHead;
+  if (reviewed === head) return problems;
+  const needs = (files: readonly string[], why: string) => {
+    if (files.length > 0) {
+      problems.push(`${why} changes ${files.slice(0, 3).join(", ")}${files.length > 3 ? ` and ${files.length - 3} more` : ""} after the reviewed head ${reviewed.slice(0, 7)}; review that change again`);
     }
+  };
+  if ((await git(["merge-base", "--is-ancestor", reviewed, head])).code !== 0) {
+    // A rebase: what the PR changes now, or changed then, and whose content moved since the review.
+    const lists = await Promise.all([
+      git(["diff", "--name-only", "-z", "--no-renames", `${base}...${head}`]),
+      git(["diff", "--name-only", "-z", "--no-renames", `${base}...${reviewed}`]),
+      git(["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", reviewed, head]),
+    ]);
+    const failed = lists.find((l) => l.code !== 0);
+    if (failed !== undefined) {
+      problems.push(`the reviewed head ${reviewed.slice(0, 7)} is not in this branch's history and git could not compare it (${failed.stderr.trim()}); review the diff again`);
+      return problems;
+    }
+    const [now = [], then = [], moved = []] = lists.map((l) => splitZ(l.stdout));
+    const pr = new Set([...now, ...then]);
+    needs(moved.filter((f) => pr.has(f) && !isTestPath(f)), "the rebase");
+    return problems;
+  }
+  const log = await git([
+    "-c",
+    "core.quotePath=false",
+    "log",
+    "--format=%x01%H",
+    "--name-status",
+    "--no-renames",
+    "--diff-merges=dense-combined",
+    `${reviewed}..${head}`,
+    "--not",
+    base,
+  ]);
+  if (log.code !== 0) {
+    problems.push(`git log ${reviewed.slice(0, 7)}..${head.slice(0, 7)} failed: ${log.stderr.trim()}`);
+    return problems;
+  }
+  for (const chunk of log.stdout.split("\x01").filter((c) => c.trim() !== "")) {
+    const [commit = "", ...lines] = chunk.split("\n").filter((l) => l.trim() !== "");
+    const fixed = new Set(fixes.filter((f) => commit.trim().startsWith(f.commit)).map((f) => f.file));
+    const unreviewed = lines.flatMap((line) => {
+      const parts = line.split("\t");
+      const status = parts[0] ?? "";
+      const path = parts.at(-1) ?? "";
+      const testOnly = isTestPath(path) && !status.includes("D");
+      return testOnly || fixed.has(path) ? [] : [path];
+    });
+    needs(unreviewed, `commit ${commit.trim().slice(0, 7)}`);
   }
   return problems;
 }
@@ -199,12 +261,13 @@ const kindEnd = (kind: CheckKind) => `<!-- /klyro:${kind} -->`;
  */
 export function upsertQualitySection(body: string, kind: CheckKind, block: string): string {
   const wrapped = `${kindStart(kind)}\n${block.trim()}\n${kindEnd(kind)}`;
+  // Only a start marker with its end marker after it is spliced.
   const start = body.indexOf(kindStart(kind));
-  const end = body.indexOf(kindEnd(kind));
-  if (start !== -1 && end > start) return `${body.slice(0, start)}${wrapped}${body.slice(end + kindEnd(kind).length)}`;
+  const end = start === -1 ? -1 : body.indexOf(kindEnd(kind), start);
+  if (end !== -1) return `${body.slice(0, start)}${wrapped}${body.slice(end + kindEnd(kind).length)}`;
   const qStart = body.indexOf(QUALITY_START);
-  const qEnd = body.indexOf(QUALITY_END);
-  if (qStart !== -1 && qEnd > qStart) {
+  const qEnd = qStart === -1 ? -1 : body.indexOf(QUALITY_END, qStart);
+  if (qEnd !== -1) {
     // Security first, then review, whichever is reported first.
     const reviewAt = body.indexOf(kindStart("review"), qStart);
     const at = kind === "security" && reviewAt !== -1 && reviewAt < qEnd ? reviewAt : qEnd;
@@ -226,7 +289,7 @@ export function renderBlock(input: { kind: CheckKind; file: FindingsFile; settle
   for (const problem of settlement.problems) lines.push(`- Open: ${inline(problem, 300)}`);
   if (file.findings.length === 0) lines.push(kind === "security" ? "No security findings after the verify pass." : "No review findings after the verify pass.");
   for (const f of file.findings) {
-    const where = `${f.file}${f.line !== undefined ? `:${f.line}` : ""}`.replaceAll("`", "");
+    const where = inline(`${f.file}${f.line !== undefined ? `:${f.line}` : ""}`, 300).replaceAll("`", "");
     const source = f.source === "scanner" ? ` (${f.tool} ${inline(f.rule ?? "", 80)})` : f.verdict !== undefined ? ` (${f.verdict})` : "";
     lines.push(`- **${f.id}** ${f.severity}, \`${where}\`${source}: ${inline(f.title, 200)} ${dispositionText(f)}`);
   }
@@ -242,6 +305,8 @@ function dispositionText(f: Finding): string {
       return `Declined: ${inline(d.reason, 400)}`;
     case "deferred":
       return `Deferred to #${d.issue}: ${inline(d.reason, 400)}`;
+    case "rotated":
+      return `Secret rotated: ${inline(d.reason, 400)}`;
   }
 }
 
@@ -251,10 +316,14 @@ function dispositionText(f: Finding): string {
  * zero-width space so editing the body notifies no one.
  */
 export function inline(text: string, max: number): string {
-  const flat = text
-    // Control and bidi characters could hide or reorder what a reader sees.
-    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, " ")
-    .replace(/<!--|-->/g, "")
+  // Control and bidi characters could hide or reorder what a reader sees.
+  let flat = text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, " ");
+  // Until none is left: removing one may join the halves of another.
+  for (let last = ""; last !== flat; ) {
+    last = flat;
+    flat = flat.replace(/<!--|-->/g, "");
+  }
+  flat = flat
     .replace(/@(?=[A-Za-z0-9])/g, "@​")
     .replace(/\s+/g, " ")
     .trim();

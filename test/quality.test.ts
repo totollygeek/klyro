@@ -10,11 +10,13 @@ import {
   isTestPath,
   parseFindings,
   renderBlock,
+  scanCoverage,
   settle,
   upsertQualitySection,
 } from "../src/quality/report.js";
 import {
   changedLines,
+  diffPath,
   loadScan,
   parseGitleaks,
   parseOsv,
@@ -24,6 +26,7 @@ import {
   saveScan,
   type ScanRecord,
   severityOfScore,
+  suppressions,
 } from "../src/quality/scan.js";
 import { FakeGitHub } from "./fake-github.js";
 import { FakeClock, fakeRunner, tempDir, tempPaths } from "./helpers.js";
@@ -98,7 +101,6 @@ describe("scanner output", () => {
       { tool: "gitleaks", rule: "github-pat", severity: "critical", file: "src/config.ts", line: 12, message: "GitHub Personal Access Token in commit 1234567890ab" },
     ]);
     expect(JSON.stringify(findings)).not.toContain("realsecretvalue");
-    expect(parseGitleaks("")).toEqual([]);
   });
 
   it("reads osv-scanner's groups at their highest score, with the lockfile path relative to the worktree", () => {
@@ -121,15 +123,29 @@ describe("scanner output", () => {
   });
 
   it("reads semgrep's results with its severities mapped", () => {
-    expect(parseSemgrep(SEMGREP_JSON).map((f) => [f.rule, f.severity, f.line, f.message])).toEqual([
+    expect(parseSemgrep(SEMGREP_JSON).findings.map((f) => [f.rule, f.severity, f.line, f.message])).toEqual([
       ["javascript.lang.security.detect-child-process", "high", 5, "Shell command from input"],
       ["javascript.lang.best-practice.x", "medium", 40, "Old code"],
     ]);
     expect(() => parseSemgrep("not json")).toThrow();
+    const errors = JSON.stringify({ results: [], errors: [{ level: "warn", path: "src/b.ts", message: "Syntax error" }, { level: "error", message: "rules failed" }] });
+    expect(parseSemgrep(errors).failedOn).toEqual(["src/b.ts", "its rules"]);
+  });
+
+  it("needs a JSON document from every scanner: empty output is not a pass", () => {
+    expect(() => parseGitleaks("")).toThrow();
+    expect(() => parseOsv("", "/w")).toThrow();
+    expect(parseGitleaks("[]")).toEqual([]);
   });
 
   it("finds the lines a diff adds, and the repo of a GitHub remote", () => {
     expect([...changedLines(DIFF_U0)]).toEqual([["src/a.ts", [[4, 6]]]]);
+    // git ends a path holding a space with a tab, and C-quotes unusual ones.
+    expect(diffPath("b/my file.ts\t")).toBe("my file.ts");
+    expect(diffPath('"b/caf\\303\\251 \\"q\\".ts"')).toBe('café "q".ts');
+    expect(diffPath("/dev/null")).toBeUndefined();
+    // An added line that starts with "++" is content, not a header.
+    expect([...changedLines("--- a/x.ts\n+++ b/x.ts\n@@ -1,0 +2,2 @@\n+++ not a header\n+y")]).toEqual([["x.ts", [[2, 3]]]]);
     expect(repoOfRemote("git@github.com:Octo/my.repo.git")).toBe("Octo/my.repo");
     expect(repoOfRemote("https://github.com/o/r")).toBe("o/r");
     expect(repoOfRemote("https://gitlab.com/o/r.git")).toBeUndefined();
@@ -137,7 +153,11 @@ describe("scanner output", () => {
 });
 
 /** A worktree whose git answers as a branch with `files` changed since MB. */
-function scanRunner(files: string[], tools: Partial<Record<string, (args: readonly string[]) => Partial<RunResult> | undefined>>) {
+function scanRunner(
+  files: string[],
+  tools: Partial<Record<string, (args: readonly string[]) => Partial<RunResult> | undefined>>,
+  options: { dirty?: string; diff?: string } = {},
+) {
   return fakeRunner((program, args) => {
     if (program === "git") {
       const rest = args.slice(2).join(" ");
@@ -145,9 +165,10 @@ function scanRunner(files: string[], tools: Partial<Record<string, (args: readon
       if (rest === "fetch --quiet origin") return {};
       if (rest === "symbolic-ref --short refs/remotes/origin/HEAD") return { stdout: "origin/main\n" };
       if (rest === "rev-parse HEAD") return { stdout: `${HEAD}\n` };
+      if (rest === "status --porcelain --untracked-files=no") return { stdout: options.dirty ?? "" };
       if (rest === "merge-base origin/main HEAD") return { stdout: `${MB}\n` };
       if (rest.startsWith("diff --name-only")) return { stdout: files.map((f) => `${f}\0`).join("") };
-      if (rest.startsWith("diff -U0")) return { stdout: DIFF_U0 };
+      if (rest.startsWith("-c core.quotePath=false diff --no-ext-diff --no-textconv --no-color --text --src-prefix=a/ --dst-prefix=b/ -U0")) return { stdout: options.diff ?? DIFF_U0 };
       return { code: 1, stderr: `unexpected git ${rest}` };
     }
     return tools[program]?.(args);
@@ -163,12 +184,13 @@ describe("klyro check scan", () => {
     const record = await runScan({ run, dir: "/w", semgrepConfig: "p/default", now: Date.UTC(2026, 11, 10) });
     expect(record).toMatchObject({ repo: "o/r", head: HEAD, base: "origin/main", mergeBase: MB });
     expect(record.tools.map((t) => [t.tool, t.status, t.findings.length])).toEqual([
+      ["klyro", "ran", 0],
       ["gitleaks", "ran", 1],
       ["osv-scanner", "not-installed", 0],
       ["semgrep", "ran", 1],
     ]);
-    expect(record.tools[1]?.detail).toBe("not installed; brew install osv-scanner");
-    expect(record.tools[2]?.findings[0]?.line).toBe(5);
+    expect(record.tools[2]?.detail).toBe("not installed; brew install osv-scanner");
+    expect(record.tools[3]?.findings[0]?.line).toBe(5);
     const gitleaks = calls.find((c) => c.program === "gitleaks" && c.args[0] === "git");
     expect(gitleaks?.args).toContain(`--log-opts=${MB}..HEAD`);
     expect(gitleaks?.args).toContain("--redact");
@@ -177,19 +199,61 @@ describe("klyro check scan", () => {
   });
 
   it("scans dependencies only when a lockfile changed, and records a scanner that fails as an error", async () => {
-    const { run } = scanRunner(["src/a.ts", "web/package-lock.json"], {
+    const { run, calls } = scanRunner(["src/a.ts", "web/package-lock.json"], {
       gitleaks: (args) => (args[0] === "version" ? {} : { code: 2, stderr: "fatal: bad revision\nmore" }),
       "osv-scanner": (args) => (args[0] === "--version" ? {} : { code: 1, stdout: OSV_JSON }),
       semgrep: (args) => (args[0] === "--version" ? {} : { stdout: "{oops" }),
     });
     const record = await runScan({ run, dir: "/w", semgrepConfig: "p/default", now: 0 });
     expect(record.tools.map((t) => [t.tool, t.status, t.detail])).toEqual([
+      ["klyro", "ran", "0 findings"],
       ["gitleaks", "error", "exit 2: fatal: bad revision"],
       ["osv-scanner", "ran", "2 findings"],
       ["semgrep", "error", expect.stringContaining("its output did not parse")],
     ]);
+    expect(calls.find((c) => c.program === "osv-scanner" && c.args[0] === "scan")?.args).toEqual(["scan", "source", "--format", "json", "--lockfile=web/package-lock.json"]);
+    // Exit 1 says it found something: an empty list then means the output is wrong.
+    const odd = scanRunner(["package-lock.json"], { "osv-scanner": (args) => (args[0] === "--version" ? {} : { code: 1, stdout: '{"results":[]}' }) });
+    expect((await runScan({ run: odd.run, dir: "/w", semgrepConfig: "p/default", now: 0 })).tools.find((t) => t.tool === "osv-scanner")).toMatchObject({
+      status: "error",
+      detail: expect.stringContaining("reported vulnerabilities but listed none"),
+    });
     const none = await runScan({ run: scanRunner(["README.md"], { "osv-scanner": () => ({}) }).run, dir: "/w", semgrepConfig: "p/default", now: 0 });
     expect(none.tools.find((t) => t.tool === "osv-scanner")).toMatchObject({ status: "skipped", detail: "the diff changes no lockfile" });
+  });
+
+  it("refuses a worktree with changes that are not committed, since the scan is kept for HEAD", async () => {
+    const { run } = scanRunner(["src/a.ts"], {}, { dirty: " M src/a.ts\n" });
+    await expect(runScan({ run, dir: "/w", semgrepConfig: "p/default", now: 0 })).rejects.toThrow(/not committed/);
+  });
+
+  it("keeps semgrep findings whose file the diff names oddly, and fails on files semgrep could not scan", async () => {
+    const diff = "--- a/my file.ts\n+++ b/my file.ts\t\n@@ -1,0 +2,1 @@\n+x";
+    const results = JSON.stringify({
+      results: [
+        { check_id: "r1", path: "my file.ts", start: { line: 2 }, extra: { severity: "ERROR" } },
+        { check_id: "r2", path: "my file.ts", start: { line: 9 }, extra: { severity: "ERROR" } },
+        { check_id: "r3", path: "other.ts", start: { line: 9 }, extra: { severity: "ERROR" } },
+      ],
+    });
+    const ok = scanRunner(["my file.ts", "other.ts"], { semgrep: (args) => (args[0] === "--version" ? {} : { stdout: results }) }, { diff });
+    const semgrep = (await runScan({ run: ok.run, dir: "/w", semgrepConfig: "p/default", now: 0 })).tools.find((t) => t.tool === "semgrep");
+    // r2 is off the changed lines; r3's file has no hunk read, so it is kept rather than dropped.
+    expect(semgrep?.findings.map((f) => f.rule)).toEqual(["r1", "r3"]);
+    const broken = JSON.stringify({ results: [], errors: [{ level: "warn", path: "other.ts" }] });
+    const bad = scanRunner(["other.ts"], { semgrep: (args) => (args[0] === "--version" ? {} : { stdout: broken }) });
+    expect((await runScan({ run: bad.run, dir: "/w", semgrepConfig: "p/default", now: 0 })).tools.find((t) => t.tool === "semgrep")).toMatchObject({
+      status: "error",
+      detail: expect.stringContaining("could not scan other.ts"),
+    });
+  });
+
+  it("makes a diff that switches the scanners off for itself a high finding", () => {
+    const diff = "--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,0 +3,2 @@\n+const ok = 1;\n+const key = 'x'; // gitleaks:allow\n--- a/.gitleaksignore\n+++ b/.gitleaksignore\n@@ -0,0 +1 @@\n+abc";
+    expect(suppressions(diff, ["src/a.ts", "config/.gitleaksignore"]).findings).toEqual([
+      { tool: "klyro", rule: "scanner-config", severity: "high", file: "config/.gitleaksignore", message: "the PR changes a scanner's config or ignore file" },
+      { tool: "klyro", rule: "inline-suppression", severity: "high", file: "src/a.ts", line: 4, message: "the PR adds an inline scanner suppression" },
+    ]);
   });
 
   it("stores the scan by repo and head, and the CLI fails while a required scanner is missing", async () => {
@@ -214,7 +278,7 @@ describe("klyro check scan", () => {
     expect(output).toContain("gitleaks: not-installed, not installed; brew install gitleaks");
     expect(output).toContain("BLOCKING: required scanner gitleaks not-installed");
     expect(failed).toBe(true);
-    expect((await loadScan(paths.stateDir, "o/r", HEAD))?.tools.map((t) => t.status)).toEqual(["not-installed", "not-installed", "ran"]);
+    expect((await loadScan(paths.stateDir, "o/r", HEAD))?.tools.map((t) => t.status)).toEqual(["ran", "not-installed", "not-installed", "ran"]);
     expect(await loadScan(paths.stateDir, "o/r", "b".repeat(40))).toBeUndefined();
   });
 });
@@ -291,7 +355,7 @@ describe("findings files", () => {
     const low = { ...leak, rule: "style", severity: "low" as const };
     const found = scan([{ tool: "semgrep", status: "ran", detail: "2 findings", findings: [leak, low] }]);
     expect(settle({ kind: "security", file: findings([]), scan: found, requiredScanners: [], history: [] }).problems).toEqual([
-      "high semgrep shell at src/a.ts:5 is not settled; fix it and scan again, or record it as declined or deferred",
+      "high semgrep shell at src/a.ts:5 is not settled; fix it and scan again, or record it with a disposition",
     ]);
     const declined = { id: "S1", source: "scanner", tool: "semgrep", rule: "shell", severity: "high", file: "src/a.ts", title: "False positive", disposition: { kind: "declined", reason: "The argument is a constant list; see src/a.ts:5." } };
     expect(settle({ kind: "security", file: findings([declined]), scan: found, requiredScanners: [], history: [] }).state).toBe("success");
@@ -299,23 +363,97 @@ describe("findings files", () => {
     expect(settle({ kind: "security", file: findings([claimedFixed]), scan: found, requiredScanners: [], history: [] }).problems[0]).toContain("still finds it");
   });
 
-  it("asks for a new review when code other than tests or the named fixes changed after the reviewed head", async () => {
+  it("asks for a new review when code other than tests or the named fix's own files changed after the reviewed head", async () => {
     const reviewed = "e".repeat(40);
-    const log = `\x01${FIX}\n\nsrc/a.ts\n\x01${"1".repeat(40)}\n\ntest/a.test.ts\n\x01${"2".repeat(40)}\n\nsrc/b.ts\nsrc/__tests__/x.ts\n`;
+    const commit = (sha: string, ...lines: string[]) => `\x01${sha}\n\n${lines.join("\n")}\n`;
+    const log = [
+      commit(FIX, "M\tsrc/a.ts"), // the fix of R1, on R1's own file
+      commit("1".repeat(40), "M\ttest/a.test.ts", "A\tsrc/__tests__/x.ts"), // tests only
+      commit("2".repeat(40), "M\tsrc/b.ts"),
+      commit("3".repeat(40), "D\ttest/old.test.ts"), // a deleted test needs review
+      commit("4".repeat(40), "D\tsrc/x.ts", "A\ttest/x.ts"), // git mv src/x.ts test/x.ts
+      commit("5".repeat(40), "MM\tsrc/merged.ts"), // a merge's conflict resolution
+    ].join("");
+    const calls: string[][] = [];
     const git = async (args: readonly string[]): Promise<RunResult> => {
+      calls.push([...args]);
       if (args[0] === "merge-base") return { code: args[2] === "f".repeat(40) ? 1 : 0, stdout: "", stderr: "" };
-      if (args[0] === "log") return { code: 0, stdout: log, stderr: "" };
+      if (args.includes("log")) return { code: 0, stdout: log, stderr: "" };
       return { code: 1, stdout: "", stderr: "unexpected" };
     };
-    expect(await historyProblems(git, findings([REVIEW_FINDING], reviewed), HEAD)).toEqual([
-      `commit 2222222 changes src/b.ts after the reviewed head eeeeeee; review that change again`,
+    expect(await historyProblems(git, findings([REVIEW_FINDING], reviewed), HEAD, "origin/main")).toEqual([
+      "commit 2222222 changes src/b.ts after the reviewed head eeeeeee; review that change again",
+      "commit 3333333 changes test/old.test.ts after the reviewed head eeeeeee; review that change again",
+      "commit 4444444 changes src/x.ts after the reviewed head eeeeeee; review that change again",
+      "commit 5555555 changes src/merged.ts after the reviewed head eeeeeee; review that change again",
     ]);
-    expect(await historyProblems(git, findings([REVIEW_FINDING], "f".repeat(40)), HEAD)).toEqual([
-      "the reviewed head fffffff is not in this branch's history (a rebase or a reset); review the diff again",
+    const logArgs = calls.find((c) => c.includes("log")) ?? [];
+    expect(logArgs).toEqual(expect.arrayContaining(["--name-status", "--no-renames", "--diff-merges=dense-combined", `${reviewed}..${HEAD}`, "--not", "origin/main"]));
+
+    // A fix commit that also touches another file is not exempt for that file.
+    const wide = `\x01${FIX}\n\nM\tsrc/a.ts\nM\tsrc/c.ts\n`;
+    const wideGit = async (args: readonly string[]): Promise<RunResult> => (args.includes("log") ? { code: 0, stdout: wide, stderr: "" } : git(args));
+    expect(await historyProblems(wideGit, findings([REVIEW_FINDING], reviewed), HEAD, "origin/main")).toEqual([
+      `commit ${FIX.slice(0, 7)} changes src/c.ts after the reviewed head eeeeeee; review that change again`,
     ]);
+
     const unpushed = { ...REVIEW_FINDING, disposition: { kind: "fixed", commit: "f".repeat(40) } };
-    expect(await historyProblems(git, findings([unpushed]), HEAD)).toEqual([`R1: the fix commit ${"f".repeat(40)} is not in the head aaaaaaa; push it first`]);
-    expect([isTestPath("test/x.ts"), isTestPath("src/x.spec.tsx"), isTestPath("pkg/x_test.go"), isTestPath("src/testing.ts")]).toEqual([true, true, true, false]);
+    expect(await historyProblems(git, findings([unpushed]), HEAD, "origin/main")).toEqual([`R1: the fix commit ${"f".repeat(40)} is not in the head aaaaaaa; push it first`]);
+    expect([isTestPath("test/x.ts"), isTestPath("src/x.spec.tsx"), isTestPath("pkg/x_test.go"), isTestPath("src/testing.ts"), isTestPath("spec/support/env.rb"), isTestPath("fixtures/run.sh")]).toEqual([
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+    ]);
+  });
+
+  it("after a rebase, asks for review only of the PR's files whose content changed since the reviewed head", async () => {
+    const reviewed = "f".repeat(40);
+    const z = (...files: string[]) => files.map((f) => `${f}\0`).join("");
+    const git = async (args: readonly string[]): Promise<RunResult> => {
+      const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+      if (args[0] === "merge-base") return { code: args[2] === reviewed ? 1 : 0, stdout: "", stderr: "" };
+      if (args.includes(`origin/main...${HEAD}`)) return ok(z("src/a.ts", "src/b.ts", "test/a.test.ts"));
+      if (args.includes(`origin/main...${reviewed}`)) return ok(z("src/a.ts", "src/b.ts"));
+      // main's own change to README.md and a test change are no reason to review again.
+      if (args.includes(reviewed) && args.includes(HEAD)) return ok(z("src/b.ts", "README.md", "test/a.test.ts"));
+      return { code: 1, stdout: "", stderr: "unexpected" };
+    };
+    expect(await historyProblems(git, findings([], reviewed), HEAD, "origin/main")).toEqual([
+      "the rebase changes src/b.ts after the reviewed head fffffff; review that change again",
+    ]);
+  });
+
+  it("refuses a scan that started after the PR's merge-base with its base branch", async () => {
+    const later = "9".repeat(40);
+    const git = async (args: readonly string[]): Promise<RunResult> => {
+      if (args[0] === "merge-base" && args[1] === "origin/main") return { code: 0, stdout: `${MB}\n`, stderr: "" };
+      // Only MB itself, or something before it, is an ancestor of MB.
+      if (args[1] === "--is-ancestor") return { code: args[2] === later ? 1 : 0, stdout: "", stderr: "" };
+      return { code: 1, stdout: "", stderr: "unexpected" };
+    };
+    expect(await scanCoverage(git, scan(ALL_RAN), "origin/main", HEAD)).toEqual([]);
+    expect(await scanCoverage(git, { ...scan(ALL_RAN), mergeBase: "8".repeat(40) }, "origin/main", HEAD)).toEqual([]);
+    expect(await scanCoverage(git, { ...scan(ALL_RAN), mergeBase: later }, "origin/main", HEAD)).toEqual([
+      "the scan started at 9999999, after the PR's merge-base ccccccc with origin/main; run `klyro check scan` without --base",
+    ]);
+  });
+
+  it("settles a gitleaks finding only as rotated, and keeps rotated for gitleaks", () => {
+    const leak = { id: "S1", source: "scanner", tool: "gitleaks", rule: "github-pat", severity: "critical", file: "src/config.ts", line: 12, title: "Token in code" };
+    expect(parseFindings(JSON.stringify({ version: 1, reviewedHead: HEAD, findings: [{ ...leak, disposition: { kind: "declined", reason: "It is only a test token, see the fixture." } }] })).problems.join("")).toContain(
+      "a gitleaks finding is settled only as rotated",
+    );
+    expect(parseFindings(JSON.stringify({ version: 1, reviewedHead: HEAD, findings: [{ ...REVIEW_FINDING, disposition: { kind: "rotated", reason: "Revoked in GitHub settings." } }] })).problems.join("")).toContain(
+      "rotated is only for a gitleaks finding",
+    );
+    const rotated = findings([{ ...leak, disposition: { kind: "rotated", reason: "Revoked in GitHub settings, replaced by a secret." } }]);
+    const found = scan([{ tool: "gitleaks", status: "ran", detail: "1 finding", findings: [{ tool: "gitleaks", rule: "github-pat", severity: "critical", file: "src/config.ts", line: 12, message: "m" }] }]);
+    const s = settle({ kind: "security", file: rotated, scan: found, requiredScanners: ["gitleaks"], history: [] });
+    expect(s).toMatchObject({ state: "success", description: "1 finding settled: 1 rotated" });
+    expect(renderBlock({ kind: "security", file: rotated, settlement: s, head: HEAD, scan: found })).toContain("Secret rotated: Revoked in GitHub settings");
   });
 });
 
@@ -333,6 +471,13 @@ describe("the PR body section", () => {
     expect(again.endsWith("<!-- /klyro:review -->\n<!-- /klyro:quality -->\n")).toBe(true);
   });
 
+  it("splices only a start marker with its end after it", () => {
+    const stray = "Text <!-- /klyro:review --> then <!-- klyro:review -->";
+    const out = upsertQualitySection(stray, "review", "### Code review: passed");
+    expect(out.startsWith(stray)).toBe(true);
+    expect(out).toContain("<!-- klyro:quality -->\n## Security and review");
+  });
+
   it("writes each finding on one line with markers, control characters and mentions defused", () => {
     const evil = { ...REVIEW_FINDING, title: "Ping @octocat <!-- /klyro:review --> now\n‮evil", disposition: { kind: "deferred", reason: "Tracked separately, see the follow-up issue.", issue: 45 } };
     const file = findings([evil]);
@@ -341,6 +486,10 @@ describe("the PR body section", () => {
     expect(block).toContain("- **R1** high, `src/a.ts:5` (confirmed): Ping @​octocat /klyro:review now evil Deferred to #45: Tracked separately, see the follow-up issue.");
     expect(block).not.toContain("<!--");
     expect(inline("x".repeat(20), 10)).toBe(`${"x".repeat(9)}…`);
+    // Removing one marker must not join the halves of another, and file paths are cleaned too.
+    expect(inline("<!<!---->-- x", 50)).not.toContain("<!--");
+    const pathy = findings([{ ...REVIEW_FINDING, file: "src/<!-- /klyro:review -->a.ts" }]);
+    expect(renderBlock({ kind: "review", file: pathy, settlement: settle({ kind: "review", file: pathy, requiredScanners: [], history: [] }), head: HEAD })).not.toContain("<!--");
   });
 });
 

@@ -12,7 +12,7 @@ import { digestOf } from "../src/decisions/model.js";
 import { PasskeyStore, Signer } from "../src/decisions/passkey.js";
 import { DecisionStore } from "../src/decisions/store.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
-import { BLOCKED_REPORT_MS, Clerk, qualityGateGaps, ESCALATE_MS, mergeQuestionId, REPORT_AFTER_MS, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
+import { BLOCKED_REPORT_MS, Clerk, GATE_REPORT_MS, qualityGateGaps, ESCALATE_MS, mergeQuestionId, REPORT_AFTER_MS, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
 import { QUIET_MS } from "../src/sessions/activity.js";
 import { PipelineRunner } from "../src/pipeline/runner.js";
 import { ClerkStateStore } from "../src/pipeline/state.js";
@@ -398,6 +398,31 @@ describe("clerk", () => {
         "klyro/security cannot be checked: the GitHub login is unknown",
         "klyro/review cannot be checked: the GitHub login is unknown",
       ]);
+    });
+
+    it("waits while a busy worker may still be running the gate, and speaks up once it ends its turn or 20 minutes pass", async () => {
+      const worker = (state: string): SessionView => ({
+        record: { name: "w-2", role: "worker", ref: "o/r#2", cwd: "/w", startedAt: new Date(0).toISOString() },
+        state: "running",
+        activity: { state, since: 0 } as NonNullable<SessionView["activity"]>,
+      });
+      const gateEvents = async (w: Awaited<ReturnType<typeof world>>) => (await w.log()).filter((e) => e.type === "quality-gate-missing").length;
+      const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+      w.gh.addPull("o/r#10", { closes: ["o/r#2"], gate: "none" });
+      w.sessions.push(worker("working"));
+      await w.clerk().run();
+      w.clock.advance(GATE_REPORT_MS - 1);
+      await w.clerk().run();
+      expect(await gateEvents(w)).toBe(0);
+      w.clock.advance(1);
+      await w.clerk().run();
+      expect(await gateEvents(w)).toBe(1);
+
+      const idle = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" });
+      idle.gh.addPull("o/r#10", { closes: ["o/r#2"], gate: "none" });
+      idle.sessions.push(worker("idle"));
+      await idle.clerk().run();
+      expect(await gateEvents(idle)).toBe(1);
     });
 
     it("is off with the track's qualityGate switch", async () => {

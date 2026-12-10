@@ -19,6 +19,8 @@ import { approvalKey, type ClerkState, type ClerkStateStore } from "./state.js";
 export const SETTLE_MS = 120_000;
 /** An approved, green PR that GitHub still blocks this long is reported: a required check that never ran, say. */
 export const BLOCKED_REPORT_MS = 30 * 60_000;
+/** A green PR whose head lacks the quality gate this long, with its worker still busy, is reported. */
+export const GATE_REPORT_MS = 20 * 60_000;
 /**
  * A working ticket must lack a live worker this long before it is reported,
  * so a worker the runner starts during a clerk run is not reported as gone.
@@ -166,7 +168,8 @@ export class Clerk {
       for (const ticket of view.track.tickets) {
         if (!needsClerk(ticket)) continue;
         try {
-          await run.ticket(ticket, workers.some((w) => sameIssue(parseIssueRef(w.record.ref), ticket.ref)));
+          const worker = workers.find((w) => sameIssue(parseIssueRef(w.record.ref), ticket.ref));
+          await run.ticket(ticket, worker !== undefined, worker?.activity?.state);
         } catch (error) {
           report.notes.push(`${formatIssueRef(ticket.ref)}: ${(error as Error).message}`);
         }
@@ -311,7 +314,8 @@ class TrackRun {
     }
   }
 
-  async ticket(ticket: Ticket, workerLive: boolean): Promise<void> {
+  /** `workerActivity` is the live worker's activity state, when its hooks recorded one. */
+  async ticket(ticket: Ticket, workerLive: boolean, workerActivity?: string): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     // A clerk hold ends when the ticket leaves held; a later hold is the owner's.
     if (ticket.status !== "held") delete this.state.heldForMerge[t.toLowerCase()];
@@ -378,10 +382,11 @@ class TrackRun {
     }
     // Keyed by PR, so a run that failed to write it tries again.
     this.emit(`pr-opened:${pr.toLowerCase()}`, { type: "pr-opened", ticket: t, pr, detail: `${pr} is open for ${t}` });
-    await this.assess(ticket, open);
+    await this.assess(ticket, open, workerLive && workerActivity !== "idle");
   }
 
-  private async assess(ticket: Ticket, pull: LinkedPull): Promise<void> {
+  /** `workerBusy`: a live worker that has not ended its turn, so it may still be running the quality gate. */
+  private async assess(ticket: Ticket, pull: LinkedPull, workerBusy: boolean): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
     const key = pr.toLowerCase();
@@ -430,15 +435,7 @@ class TrackRun {
     const green = pull.checks === "success";
     const mergeable = pull.mergeState === "clean" || pull.mergeState === "has_hooks";
     const gateGaps = this.switches.qualityGate ? qualityGateGaps(pull, this.viewer) : [];
-    // Told once per head, and only once CI is green: until then the worker is still on it.
-    if (gateGaps.length > 0 && green) {
-      this.emit(`quality-gate-missing:${atHead}`, {
-        type: "quality-gate-missing",
-        ticket: t,
-        pr,
-        detail: `${pr}: the quality gate has not passed on ${pull.headSha.slice(0, 7)} (${gateGaps.join("; ")}); the worker runs \`klyro check scan\`, the security and code reviews, and \`klyro check report\` for this head`,
-      });
-    }
+    this.watchGate(t, pr, pull, gateGaps, green, workerBusy);
 
     if (!(approved && green && mergeable)) {
       // Blocked while green, or blocked with checks pending: a required check
@@ -575,6 +572,30 @@ class TrackRun {
     }
   }
 
+  /**
+   * Tells the manager once per head that the quality gate has not passed, but
+   * only when the worker cannot be on it: once CI is green, and either no live
+   * worker is busy or the head has waited GATE_REPORT_MS. A push the worker is
+   * still scanning and reviewing wakes no one.
+   */
+  private watchGate(t: string, pr: string, pull: LinkedPull, gaps: readonly string[], green: boolean, workerBusy: boolean): void {
+    const key = pr.toLowerCase();
+    if (gaps.length === 0 || !green) {
+      delete this.state.gateMissingSince[key];
+      return;
+    }
+    const since = this.state.gateMissingSince[key];
+    if (since === undefined || since.head !== pull.headSha) this.state.gateMissingSince[key] = { head: pull.headSha, since: this.now };
+    const waited = this.now - (this.state.gateMissingSince[key]?.since ?? this.now);
+    if (workerBusy && waited < GATE_REPORT_MS) return;
+    this.emit(`quality-gate-missing:${key}:${pull.headSha}`, {
+      type: "quality-gate-missing",
+      ticket: t,
+      pr,
+      detail: `${pr}: the quality gate has not passed on ${pull.headSha.slice(0, 7)} (${gaps.join("; ")}); the worker runs \`klyro check scan\`, the security and code reviews, and \`klyro check report\` for this head`,
+    });
+  }
+
   private notReady(key: string, keepBlocked = false): void {
     delete this.state.readySince[key];
     if (!keepBlocked) delete this.state.blockedSince[key];
@@ -669,6 +690,7 @@ class TrackRun {
       delete this.state.workerMissing[t.toLowerCase()];
       delete this.state.readySince[pr.toLowerCase()];
       delete this.state.blockedSince[pr.toLowerCase()];
+      delete this.state.gateMissingSince[pr.toLowerCase()];
     }
     this.emit(`merged:${pr.toLowerCase()}`, { type: "merged", ticket: t, pr, detail: `${pr} merged; ${t} is done` });
   }

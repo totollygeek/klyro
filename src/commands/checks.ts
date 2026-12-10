@@ -5,7 +5,7 @@ import { loadConfig } from "../config.js";
 import { type ContextDeps, signIn } from "../context.js";
 import { fetchViewer } from "../github/client.js";
 import { fetchLinkedPulls, readPull, setCommitStatus, setPullBody } from "../github/pulls.js";
-import { CHECK_CONTEXT, CHECK_KINDS, type CheckKind, historyProblems, parseFindings, renderBlock, settle, upsertQualitySection } from "../quality/report.js";
+import { CHECK_CONTEXT, CHECK_KINDS, type CheckKind, historyProblems, parseFindings, renderBlock, scanCoverage, settle, upsertQualitySection } from "../quality/report.js";
 import { isBlocking, loadScan, runScan, saveScan } from "../quality/scan.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
 import { safeText } from "../text.js";
@@ -44,7 +44,7 @@ export function registerCheckCommands(program: Command, deps: ContextDeps, io: C
         print(`Saved ${file}.`);
       }
       const required = config.qualityGate.requiredScanners;
-      const missing = record.tools.filter((t) => (t.status === "not-installed" || t.status === "error") && required.includes(t.tool));
+      const missing = record.tools.filter((t) => (t.status === "not-installed" || t.status === "error") && (required as readonly string[]).includes(t.tool));
       const blocking = record.tools.flatMap((t) => t.findings).filter(isBlocking);
       if (missing.length > 0) print(`BLOCKING: required scanner ${missing.map((t) => `${t.tool} ${t.status}`).join(", ")}; \`klyro doctor\` shows how to install it.`);
       if (blocking.length > 0) print(`BLOCKING: ${blocking.length} high or critical finding${blocking.length === 1 ? "" : "s"}; fix and scan again, or record each in the security report.`);
@@ -86,12 +86,15 @@ export function registerCheckCommands(program: Command, deps: ContextDeps, io: C
 
       const { config } = await loadConfig(deps.paths.configFile);
       const scan = kind === "security" ? await loadScan(deps.paths.stateDir, `${pull.ref.owner}/${pull.ref.repo}`, head) : undefined;
+      // The PR's own base, fresh: what the scan must cover and what review history is measured against.
+      const base = `origin/${pull.baseRef}`;
+      await deps.run("git", ["-C", dir, "fetch", "--quiet", "origin", pull.baseRef], { timeoutMs: 120_000 });
       const settlement = settle({
         kind,
         file: findings,
         ...(scan !== undefined ? { scan } : {}),
         requiredScanners: config.qualityGate.requiredScanners,
-        history: await historyProblems(git, findings, head),
+        history: [...(await scanCoverage(git, scan, base, head)), ...(await historyProblems(git, findings, head, base))],
       });
 
       // The record goes into the PR before the status, so a passed gate always has its findings written down.
