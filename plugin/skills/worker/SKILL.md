@@ -13,7 +13,7 @@ You deliver one ticket as one pull request. The ticket and your worktree are in 
 2. `gh issue view <n> --repo <owner/repo> --comments` shows the issue, and any comment saying the brief was revised. The brief in the body is the current one.
 3. Read the repo's own `AGENTS.md`, `CLAUDE.md` and contributing guide. Its rules win over this playbook where they differ.
 4. Check that nobody else is on it: `gh pr list --repo <owner/repo> --search "<n> in:body"`. If another open PR closes this ticket, ask the manager with `klyro worker ask` (name the PR) and end your turn.
-5. Install dependencies the way the repo does (`npm ci`, `uv sync`, ...) in your worktree.
+5. Install dependencies the way the repo does (`npm ci`, `uv sync`, ...) in your worktree. It runs in the sandbox: a registry other than npm, PyPI, crates.io or the Go proxy fails until the owner adds it to `sessions.network.allow`; ask your manager.
 
 ## 2. Build
 
@@ -38,6 +38,8 @@ Open it as a draft from your branch to the default branch:
 A PR must close exactly one ticket, or the clerk will not merge it.
 
 If an installed skill covers opening or describing a PR, open it through that skill. Keep `Closes <owner/repo>#<n>` on its own line and the two sections above outside any region the skill manages, as the Klyro rules' "Installed skills and plugins" says.
+
+Run `git push` and `gh` as their own commands, not after `cd` or `&&`: only then do they run outside the sandbox with their credentials.
 
 If a push fails with `Connection reset` on port 22 after a long pre-push hook, GitHub dropped the idle SSH connection. Push again over HTTPS with the GitHub CLI's credentials:
 

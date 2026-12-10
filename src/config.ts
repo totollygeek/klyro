@@ -39,6 +39,30 @@ export const configSchema = z.strictObject({
       plugin: z.boolean().default(true),
       manager: roleSettings,
       worker: roleSettings,
+      sandbox: z
+        .strictObject({
+          /**
+           * Start each session with Klyro's own Claude Code settings: deny rules
+           * for credentials and Klyro's secrets, and for workers the Bash
+           * sandbox with a network allowlist (src/sessions/sandbox.ts).
+           */
+          enabled: z.boolean().default(true),
+          /**
+           * What a worker does where the Bash sandbox cannot run (Linux without
+           * bubblewrap or socat): "refuse" starts no worker; "guard-only" starts
+           * it with the deny rules and the plugin's guard but no OS sandbox.
+           */
+          whenUnavailable: z.enum(["refuse", "guard-only"]).default("refuse"),
+          /** More folders a worker's sandboxed commands may write to, beside its worktree, temp and the package caches. */
+          writable: z.array(z.string().min(1)).default([]),
+        })
+        .prefault({}),
+      network: z
+        .strictObject({
+          /** More hosts a worker's sandboxed commands may reach, beside GitHub and the package registries; `*.example.com` covers subdomains. */
+          allow: z.array(z.string().regex(/^(\*\.)?[A-Za-z0-9.-]+(:\d+)?$/, "must be a host such as example.com or *.example.com")).default([]),
+        })
+        .prefault({}),
     })
     .prefault({}),
   inbox: z

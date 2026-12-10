@@ -57,6 +57,8 @@ const stateSchema = z.strictObject({
       }),
     )
     .default({}),
+  /** Per PR: the dependencies its head adds or changes, read once per push. */
+  dependencies: z.record(z.string(), z.strictObject({ head: z.string(), at: z.number(), changes: z.array(z.string()) })).default({}),
 });
 
 export type ClerkState = z.infer<typeof stateSchema>;
@@ -65,7 +67,7 @@ export type ClerkState = z.infer<typeof stateSchema>;
 const SENT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 export function emptyState(): ClerkState {
-  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, gateMissingSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {} };
+  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, gateMissingSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {}, dependencies: {} };
 }
 
 /**
@@ -105,6 +107,7 @@ export class ClerkStateStore {
     for (const map of [state.readySince, state.blockedSince, state.gateMissingSince]) {
       for (const [key, entry] of Object.entries(map)) if (now - entry.since > SENT_RETENTION_MS) delete map[key];
     }
+    for (const [key, entry] of Object.entries(state.dependencies)) if (now - entry.at > SENT_RETENTION_MS) delete state.dependencies[key];
     await writeFileAtomic(this.file, `${JSON.stringify(state, null, 2)}\n`);
   }
 }

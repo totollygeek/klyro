@@ -1,10 +1,13 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatReport, runDoctor, type DoctorDeps } from "../src/doctor.js";
+import { formatReport, PROTECTION_CACHE_MS, runDoctor, type DoctorDeps } from "../src/doctor.js";
+import { SearchCache } from "../src/github/search-cache.js";
+import { parseIssueRef } from "../src/tickets/ref.js";
+import { trackKey } from "../src/tracks/service.js";
 import { createGitHubClient, fetchViewer } from "../src/github/client.js";
 import { NoTokenError, resolveToken } from "../src/github/token.js";
-import { fakeGraphQlFetch, fakeRunner, tempPaths } from "./helpers.js";
+import { FakeClock, fakeGraphQlFetch, fakeRunner, tempPaths } from "./helpers.js";
 
 const viewerBody = {
   data: { viewer: { login: "octo" }, rateLimit: { remaining: 4900, limit: 5000, resetAt: "2026-12-10T13:00:00Z" } },
@@ -32,7 +35,7 @@ describe("runDoctor", () => {
     for (const job of ["runner", "clerk", "inbox", "daily"]) await writeFile(join(home, "Library", "LaunchAgents", `dev.klyro.${job}.plist`), "");
     const results = await runDoctor({ ...d, home });
     expect(results.filter((r) => r.status !== "ok")).toEqual([]);
-    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "scanners", "snapshots", "triage", "github"]);
+    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "scanners", "snapshots", "triage", "sandbox", "github", "branch protection"]);
     expect(results.find((r) => r.name === "github")?.detail).toBe(
       "signed in as octo (token from GITHUB_TOKEN); 4900/5000 API points left",
     );
@@ -102,6 +105,65 @@ describe("runDoctor", () => {
     );
     expect(results.find((r) => r.name === "github")).toMatchObject({ status: "fail", detail: new NoTokenError().message });
     expect(formatReport(results)).not.toContain("test-token");
+  });
+
+  it("fails the sandbox where workers cannot get it, and warns where they run guard-only or Claude Code is too old", async () => {
+    const noBwrap = fakeRunner((program) => (program === "bwrap" ? undefined : allToolsWork(program))).run;
+    const d = await deps({ platform: "linux", run: noBwrap });
+    expect((await runDoctor(d)).find((r) => r.name === "sandbox")).toMatchObject({ status: "fail", detail: expect.stringContaining("bubblewrap missing") });
+    await mkdir(dirname(d.paths.configFile), { recursive: true });
+    await writeFile(d.paths.configFile, JSON.stringify({ sessions: { sandbox: { whenUnavailable: "guard-only" } } }));
+    expect((await runDoctor(d)).find((r) => r.name === "sandbox")).toMatchObject({ status: "warn", detail: expect.stringContaining("guard-only") });
+
+    const old = await deps({ run: fakeRunner((program) => (program === "claude" ? { code: 0, stdout: "2.1.200 (Claude Code)" } : allToolsWork(program))).run });
+    expect((await runDoctor(old)).find((r) => r.name === "sandbox")).toMatchObject({ status: "warn", detail: expect.stringContaining("older than 2.1.314") });
+  });
+
+  it("checks branch protection of every repo the tracks work in, and keeps the answer for hours", async () => {
+    const requests: string[] = [];
+    const protectedRules = [
+      { type: "pull_request", parameters: { required_approving_review_count: 1 } },
+      { type: "required_status_checks", parameters: { required_status_checks: [{ context: "Tests" }] } },
+    ];
+    const answers: Record<string, { status: number; body: unknown }> = {
+      "/repos/o/r": { status: 200, body: { default_branch: "main" } },
+      "/repos/o/r/rules/branches/main": { status: 200, body: protectedRules },
+      "/repos/o/r/branches/main/protection": { status: 404, body: { message: "Branch not protected" } },
+      "/repos/o/lib": { status: 200, body: { default_branch: "trunk" } },
+      "/repos/o/lib/rules/branches/trunk": { status: 200, body: [] },
+      "/repos/o/lib/branches/trunk/protection": {
+        status: 200,
+        body: { required_pull_request_reviews: { required_approving_review_count: 0 }, required_status_checks: null },
+      },
+    };
+    const fetchImpl = (async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      requests.push(url.pathname);
+      if (url.pathname === "/graphql") return new Response(JSON.stringify(viewerBody), { status: 200, headers: { "content-type": "application/json" } });
+      const answer = answers[url.pathname] ?? { status: 404, body: { message: "Not Found" } };
+      return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const d = await deps({ github: { fetch: fetchImpl, throttle: false }, now: Date.UTC(2026, 11, 10, 12) });
+    // A track in o/r whose last read has a ticket in o/lib.
+    await mkdir(d.paths.configDir, { recursive: true });
+    await writeFile(join(d.paths.configDir, "tracks.json"), JSON.stringify({ version: 1, tracks: [{ ref: "o/r#1", addedAt: "2026-12-01T00:00:00.000Z", switches: {} }] }));
+    const cache = new SearchCache({ dir: join(d.paths.cacheDir, "graphql"), clock: new FakeClock(), spacingMs: 0 });
+    await cache.search(trackKey(parseIssueRef("o/r#1")), async () => ({ tickets: [{ ref: parseIssueRef("o/lib#5") }] }));
+
+    const check = async () => (await runDoctor(d)).find((r) => r.name === "branch protection");
+    expect(await check()).toEqual({
+      name: "branch protection",
+      status: "warn",
+      detail: "o/lib trunk: pull requests need no approval, no status check is required. Add a branch ruleset that requires a pull request with at least one approval and your CI checks",
+    });
+    const restCalls = requests.filter((p) => p !== "/graphql").length;
+    expect(restCalls).toBe(6);
+    // Read again within the cache time: no new GitHub calls.
+    await check();
+    expect(requests.filter((p) => p !== "/graphql").length).toBe(restCalls);
+    // Hours later the repos are read again.
+    expect((await runDoctor({ ...d, now: (d.now ?? 0) + PROTECTION_CACHE_MS + 1 })).find((r) => r.name === "branch protection")?.status).toBe("warn");
+    expect(requests.filter((p) => p !== "/graphql").length).toBe(restCalls * 2);
   });
 
   it("fails GitHub on bad credentials", async () => {

@@ -1,5 +1,6 @@
 import { formatIssueRef, type IssueRef, refFromNameWithOwner } from "../tickets/ref.js";
 import type { GitHubClient } from "./client.js";
+import type { PullFile } from "../pipeline/dependencies.js";
 
 /** GitHub's combined state of every check run and commit status on a commit. */
 export type ChecksState = "success" | "pending" | "failure" | "none";
@@ -201,6 +202,12 @@ export async function squashMerge(client: GitHubClient, pull: IssueRef, headSha:
     const e = error as { status?: number; message?: string };
     throw new MergeError(pull, e.status, e.message ?? String(error));
   }
+}
+
+/** A PR's changed files with their patches (GitHub returns at most 3000 files). */
+export async function fetchPullFiles(client: GitHubClient, pull: IssueRef): Promise<PullFile[]> {
+  const files = await client.paginate(client.rest.pulls.listFiles, { owner: pull.owner, repo: pull.repo, pull_number: pull.number, per_page: 100 });
+  return files.map((f) => ({ filename: f.filename, status: f.status, ...(f.patch !== undefined ? { patch: f.patch } : {}) }));
 }
 
 /** Closes a ticket as completed, for a PR that merged without closing it. */

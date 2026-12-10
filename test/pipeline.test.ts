@@ -16,6 +16,7 @@ import { BLOCKED_REPORT_MS, Clerk, GATE_REPORT_MS, qualityGateGaps, ESCALATE_MS,
 import { QUIET_MS } from "../src/sessions/activity.js";
 import { PipelineRunner } from "../src/pipeline/runner.js";
 import { ClerkStateStore } from "../src/pipeline/state.js";
+import type { PullFile } from "../src/pipeline/dependencies.js";
 import type { JobSpec, Scheduler } from "../src/platform/types.js";
 import type { SessionView } from "../src/sessions/service.js";
 import { briefHash, parseBrief, withBrief } from "../src/tickets/brief.js";
@@ -38,7 +39,11 @@ const BRIEF = parseBrief(
 const briefed = (ref: string) => withBrief("", BRIEF, briefHash(BRIEF, parseIssueRef(ref)));
 
 /** A track o/r#1 with tickets o/r#2..; the labels Klyro needs already exist. */
-async function world(tickets: Record<string, string[]> = {}, switches: Record<string, string> = {}, options: { inbox?: boolean } = {}) {
+async function world(
+  tickets: Record<string, string[]> = {},
+  switches: Record<string, string> = {},
+  options: { inbox?: boolean; files?: (pull: IssueRef) => Promise<PullFile[]> } = {},
+) {
   const gh = new FakeGitHub();
   for (const name of ["new", "ready", "working", "review", "held", "done", "track", "ask-before-merge"]) {
     gh.repoLabels.set("o/r", (gh.repoLabels.get("o/r") ?? new Set()).add(`klyro:${name}`));
@@ -100,6 +105,7 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
           if (githubDown) throw new Error("Bad credentials");
           return "owner";
         },
+        ...(options.files !== undefined ? { files: options.files } : {}),
       },
       state,
       stateDir: dir,
@@ -434,6 +440,69 @@ describe("clerk", () => {
       expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: HEAD }]);
       expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
     });
+  });
+
+  it("holds a PR that adds a dependency for the owner, reading its files once per head", async () => {
+    const reads: string[] = [];
+    const files = async (pull: IssueRef): Promise<PullFile[]> => {
+      reads.push(`${pull.owner}/${pull.repo}#${pull.number}`);
+      return [{ filename: "package.json", status: "modified", patch: '@@ -1,3 +1,4 @@\n   "dependencies": {\n+    "left-pad": "^1.3.0",\n     "zod": "4.1.0"' }];
+    };
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" }, { files });
+    const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(w.gh.merges).toEqual([]);
+    expect(w.labels("o/r#2")).toEqual(["klyro:held"]);
+    expect(reads).toEqual(["o/r#10"]);
+    const asked = (await w.log()).find((e) => e.type === "merge-needs-approval");
+    expect(asked?.detail).toMatch(/adds or changes a dependency \(hold_new_dependencies is on\)/);
+
+    // A new push is read again.
+    pull.headRefOid = NEW_HEAD;
+    pull.reviews = [{ state: "APPROVED", oid: NEW_HEAD }];
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    expect(reads).toEqual(["o/r#10", "o/r#10"]);
+  });
+
+  it("lists the dependencies in the inbox question", async () => {
+    const files = async (): Promise<PullFile[]> => [{ filename: ".github/workflows/ci.yml", status: "modified", patch: "@@ -1 +1 @@\n+      - uses: someone/action@main" }];
+    const w = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" }, { inbox: true, files });
+    w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await w.clerk().run();
+    w.clock.advance(SETTLE_MS);
+    await w.clerk().run();
+    const [decision] = await w.inbox.store.list({ pr: "o/r#10" });
+    expect(decision?.posted.evidence.map((e) => e.fact)).toContain("Dependency: .github/workflows/ci.yml: added someone/action main");
+    expect(decision?.posted.why).toMatch(/adds or changes a dependency/);
+  });
+
+  it("merges without reading files when hold_new_dependencies is off, and waits when the files cannot be read", async () => {
+    let reads = 0;
+    const files = async (): Promise<PullFile[]> => {
+      reads += 1;
+      throw new Error("boom");
+    };
+    const off = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0", holdNewDependencies: "false" }, { files });
+    off.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await off.clerk().run();
+    off.clock.advance(SETTLE_MS);
+    await off.clerk().run();
+    expect(off.gh.merges).toHaveLength(1);
+    expect(reads).toBe(0);
+
+    const on = await world({ "o/r#2": ["klyro:review"] }, { autoMerge: "true", readyFloor: "0" }, { files });
+    on.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+    await on.clerk().run();
+    on.clock.advance(SETTLE_MS);
+    const report = await on.clerk().run();
+    expect(on.gh.merges).toEqual([]);
+    expect(report.notes.join("\n")).toMatch(/could not read its files to check dependencies \(boom\)/);
   });
 
   it("does not count an approval on an older commit, by a reader without write access, or by the author", async () => {

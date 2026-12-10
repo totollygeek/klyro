@@ -18,6 +18,7 @@ const storedSwitchesSchema = z.strictObject({
   paused: z.boolean().optional(),
   readyFloor: z.number().int().min(0).max(50).optional(),
   qualityGate: z.boolean().optional(),
+  holdNewDependencies: z.boolean().optional(),
 });
 
 /** Per-track switches (SPEC "Per-track switches"), defaults filled in. */
@@ -33,6 +34,7 @@ export const DEFAULT_SWITCHES: TrackSwitches = {
   paused: false,
   readyFloor: 2,
   qualityGate: true,
+  holdNewDependencies: true,
 };
 
 export const SWITCH_NAMES = Object.keys(DEFAULT_SWITCHES) as SwitchName[];

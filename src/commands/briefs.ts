@@ -5,7 +5,7 @@ import { systemClock } from "../clock.js";
 import { runActivityHook } from "../plugin/activity-hook.js";
 import { type ActivityEvent, recordActivity } from "../sessions/activity.js";
 import { awayMode, type ContextDeps, createTrackService } from "../context.js";
-import { type GuardInput, guardBash, type SessionStartInput, sessionStartContext } from "../plugin/hooks.js";
+import { type GuardContext, type GuardInput, guardBash, guardFile, type SessionStartInput, sessionStartContext } from "../plugin/hooks.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
 import { BriefError, briefHash, parseBrief, renderBrief, SECURITY_TEMPLATE } from "../tickets/brief.js";
 import type { BriefReview } from "../tracks/service.js";
@@ -220,7 +220,11 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
     .action(async () => {
       const input = parseJson<GuardInput>(await io.stdin());
       const command = typeof input.tool_input?.command === "string" ? input.tool_input.command : "";
-      const reason = guardBash(command, deps.env.KLYRO_ROLE);
+      // The sandbox ignores this retry already (allowUnsandboxedCommands: false); refused here too, with the reason.
+      const reason =
+        input.tool_input?.dangerouslyDisableSandbox === true
+          ? "Klyro sessions never run a command outside the sandbox; run it inside, or ask your manager if it cannot work there."
+          : guardBash(command, deps.env.KLYRO_ROLE, guardContext(input));
       if (reason === undefined) return;
       print(
         JSON.stringify({
@@ -228,6 +232,32 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
         }),
       );
     });
+
+  hook
+    .command("guard-file")
+    .description("Refuse file tool calls on credentials, Klyro's secrets, or a .env file outside the session's folder")
+    .action(async () => {
+      const input = parseJson<GuardInput>(await io.stdin());
+      const target = input.tool_input?.file_path ?? input.tool_input?.notebook_path;
+      const reason = typeof target === "string" ? guardFile(target, guardContext(input)) : undefined;
+      if (reason === undefined) return;
+      print(
+        JSON.stringify({
+          hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Klyro: ${reason}` },
+        }),
+      );
+    });
+
+  /** Paths the guard resolves against: the session's folder (KLYRO_ROOT), its current folder, home and state. */
+  function guardContext(input: Partial<GuardInput>): GuardContext {
+    const root = deps.env.KLYRO_ROOT;
+    return {
+      ...(deps.env.HOME !== undefined ? { home: deps.env.HOME } : {}),
+      stateDir: deps.paths.stateDir,
+      ...(root !== undefined && root !== "" ? { root } : {}),
+      ...(typeof input.cwd === "string" ? { cwd: input.cwd } : {}),
+    };
+  }
 }
 
 /** How `brief show` and `brief check` say why a brief is not reviewed. */

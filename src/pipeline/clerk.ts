@@ -14,6 +14,7 @@ import type { TrackService } from "../tracks/service.js";
 import type { Inbox } from "../decisions/inbox.js";
 import type { Decision } from "../decisions/model.js";
 import { approvalKey, type ClerkState, type ClerkStateStore } from "./state.js";
+import { dependencyChanges, type PullFile } from "./dependencies.js";
 
 /** A PR must stay ready on the same head this long before it merges, so a quick follow-up push is not raced. */
 export const SETTLE_MS = 120_000;
@@ -51,6 +52,8 @@ export interface PullHost {
   closeIssue(ref: IssueRef): Promise<void>;
   /** The signed-in GitHub login. Klyro merges only PRs this login opened. */
   viewer(): Promise<string>;
+  /** The PR's changed files with their patches; with it, a PR that adds or changes a dependency waits for the owner. */
+  files?(pull: IssueRef): Promise<PullFile[]>;
 }
 
 export interface ClerkDeps {
@@ -460,13 +463,15 @@ class TrackRun {
       return;
     }
 
-    if (!this.switches.autoMerge || ticket.askBeforeMerge) {
+    const dependencies = await this.newDependencies(pull);
+    if (dependencies === undefined) return;
+    if (!this.switches.autoMerge || ticket.askBeforeMerge || dependencies.length > 0) {
       // `klyro ticket approve-merge` is an unsigned go-ahead: it counts only where the track does not require signatures.
       const cliApproved =
         this.state.approvals[approvalKey(pr, pull.headSha)] !== undefined && (this.deps.inbox === undefined || !this.switches.requireSignature);
       if (!cliApproved) {
-        if (this.deps.inbox === undefined) return this.askOwner(ticket, pull);
-        if (!(await this.askInbox(ticket, pull))) return;
+        if (this.deps.inbox === undefined) return this.askOwner(ticket, pull, undefined, dependencies);
+        if (!(await this.askInbox(ticket, pull, dependencies))) return;
       }
     }
     await this.merge(ticket, pull);
@@ -477,7 +482,29 @@ class TrackRun {
    * reads the answer. Returns true when a settled answer says merge (signed,
    * where the track requires it); otherwise the ticket is held and waits.
    */
-  private async askInbox(ticket: Ticket, pull: LinkedPull): Promise<boolean> {
+  /**
+   * The dependencies this PR adds or changes, read once per head from its
+   * files and kept in the clerk's state. Undefined when they could not be
+   * read: the PR then waits for the next run instead of merging unread.
+   */
+  private async newDependencies(pull: LinkedPull): Promise<string[] | undefined> {
+    const files = this.deps.pulls.files;
+    if (!this.switches.holdNewDependencies || files === undefined) return [];
+    const key = formatIssueRef(pull.ref).toLowerCase();
+    const kept = this.state.dependencies[key];
+    if (kept !== undefined && kept.head === pull.headSha) return kept.changes;
+    let changes: string[];
+    try {
+      changes = dependencyChanges(await files.call(this.deps.pulls, pull.ref));
+    } catch (error) {
+      this.report.notes.push(`${formatIssueRef(pull.ref)}: could not read its files to check dependencies (${(error as Error).message}); not merged this run`);
+      return undefined;
+    }
+    this.state.dependencies[key] = { head: pull.headSha, at: this.now, changes };
+    return changes;
+  }
+
+  private async askInbox(ticket: Ticket, pull: LinkedPull, dependencies: readonly string[] = []): Promise<boolean> {
     const inbox = this.deps.inbox;
     if (inbox === undefined) return false;
     const t = formatIssueRef(ticket.ref);
@@ -511,16 +538,23 @@ class TrackRun {
 
     if (decision === undefined || askAgain) {
       this.act(`ask in the inbox whether to merge ${pr}`);
-      if (!this.dry) decision = (await inbox.post(this.mergeQuestion(ticket, pull, base), { fresh: askAgain })).decision;
+      if (!this.dry) decision = (await inbox.post(this.mergeQuestion(ticket, pull, base, dependencies), { fresh: askAgain })).decision;
     }
-    await this.askOwner(ticket, pull, decision?.posted.id);
+    await this.askOwner(ticket, pull, decision?.posted.id, dependencies);
     return false;
   }
 
-  private mergeQuestion(ticket: Ticket, pull: LinkedPull, id: string): Record<string, unknown> {
+  /** Why a merge waits for the owner, as a clause. */
+  private holdReason(ticket: Ticket, dependencies: readonly string[]): string {
+    if (ticket.askBeforeMerge) return `${formatIssueRef(ticket.ref)} is labelled klyro:ask-before-merge`;
+    if (!this.switches.autoMerge) return `auto_merge is off on the track ${formatIssueRef(this.track)}`;
+    return `it adds or changes ${dependencies.length === 1 ? "a dependency" : `${dependencies.length} dependencies`} (hold_new_dependencies is on)`;
+  }
+
+  private mergeQuestion(ticket: Ticket, pull: LinkedPull, id: string, dependencies: readonly string[] = []): Record<string, unknown> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
-    const why = ticket.askBeforeMerge ? `${t} is labelled klyro:ask-before-merge` : `auto_merge is off on the track ${formatIssueRef(this.track)}`;
+    const why = this.holdReason(ticket, dependencies);
     return {
       id,
       track: formatIssueRef(this.track),
@@ -537,6 +571,7 @@ class TrackRun {
         ...(this.switches.qualityGate
           ? [{ fact: "Klyro's security gate and code review passed on this head (klyro/security, klyro/review)", source: `${pull.url}#security-and-review` }]
           : []),
+        ...dependencies.map((change) => ({ fact: `Dependency: ${change}`, source: `${pull.url}/files` })),
       ],
       options: [
         {
@@ -627,7 +662,7 @@ class TrackRun {
     }
   }
 
-  private async askOwner(ticket: Ticket, pull: LinkedPull, decisionId?: string): Promise<void> {
+  private async askOwner(ticket: Ticket, pull: LinkedPull, decisionId?: string, dependencies: readonly string[] = []): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
     if (ticket.status !== "held") {
@@ -642,7 +677,7 @@ class TrackRun {
         await this.deps.tracks.setStatus(ticket.ref, "held", { from: ["review"] });
       }
     }
-    const why = ticket.askBeforeMerge ? "it is labelled klyro:ask-before-merge" : "autoMerge is off on this track";
+    const why = this.holdReason(ticket, dependencies);
     this.emit(`merge-needs-approval:${pr.toLowerCase()}:${pull.headSha}`, {
       type: "merge-needs-approval",
       ticket: t,
@@ -691,6 +726,7 @@ class TrackRun {
       delete this.state.readySince[pr.toLowerCase()];
       delete this.state.blockedSince[pr.toLowerCase()];
       delete this.state.gateMissingSince[pr.toLowerCase()];
+      delete this.state.dependencies[pr.toLowerCase()];
     }
     this.emit(`merged:${pr.toLowerCase()}`, { type: "merged", ticket: t, pr, detail: `${pr} merged; ${t} is done` });
   }

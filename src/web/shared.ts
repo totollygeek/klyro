@@ -139,6 +139,7 @@ export interface SwitchValues {
   readonly paused: boolean;
   readonly readyFloor: number;
   readonly qualityGate: boolean;
+  readonly holdNewDependencies: boolean;
 }
 
 export interface RoleValues {
@@ -179,7 +180,7 @@ export const WEB_CONFIG_KEYS = [
 ] as const;
 export type WebConfigKey = (typeof WEB_CONFIG_KEYS)[number];
 
-export const SWITCHES = ["autoMerge", "requireSignature", "scenarioBeforeMerge", "requireBriefReview", "paused", "readyFloor", "qualityGate"] as const;
+export const SWITCHES = ["autoMerge", "requireSignature", "scenarioBeforeMerge", "requireBriefReview", "paused", "readyFloor", "qualityGate", "holdNewDependencies"] as const;
 export type SwitchKey = (typeof SWITCHES)[number];
 
 export type SettingsChange =

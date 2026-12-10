@@ -8,7 +8,7 @@ import { DecisionStore } from "./decisions/store.js";
 import type { Runner } from "./exec.js";
 import { EventBus } from "./events/bus.js";
 import { createGitHubClient, fetchViewer, type GitHubClient, type GitHubClientOptions } from "./github/client.js";
-import { closeIssue, fetchLinkedPulls, squashMerge } from "./github/pulls.js";
+import { closeIssue, fetchLinkedPulls, fetchPullFiles, squashMerge } from "./github/pulls.js";
 import { Clerk } from "./pipeline/clerk.js";
 import { PipelineRunner } from "./pipeline/runner.js";
 import { pluginDir } from "./plugin/hooks.js";
@@ -18,6 +18,7 @@ import { resolveToken } from "./github/token.js";
 import { Workspaces } from "./sessions/git.js";
 import { SessionRegistry } from "./sessions/registry.js";
 import { SessionService } from "./sessions/service.js";
+import { type SandboxSupport, sandboxSupport } from "./sessions/sandbox.js";
 import { Tmux } from "./sessions/tmux.js";
 import type { Env, KlyroPaths } from "./paths.js";
 import { TrackRegistry } from "./tracks/registry.js";
@@ -134,6 +135,7 @@ function trackServiceFor(deps: ContextDeps, client: GitHubClient): TrackService 
 export async function createSessionService(deps: ContextDeps): Promise<SessionService> {
   const clock = deps.clock ?? systemClock;
   const { config } = await loadConfig(deps.paths.configFile);
+  let support: Promise<SandboxSupport> | undefined;
   return new SessionService({
     tmux: new Tmux(deps.run, clock, deps.env),
     workspaces: new Workspaces(deps.run, deps.paths.stateDir),
@@ -144,6 +146,11 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     pluginDir: pluginDir(),
     node: process.execPath,
     ...withKeepAwake(deps),
+    sandbox: {
+      configDir: deps.paths.configDir,
+      // Probed once, when the first worker starts.
+      support: () => (support ??= sandboxSupport(process.platform, deps.run)),
+    },
   });
 }
 
@@ -227,6 +234,7 @@ export async function createClerk(deps: ContextDeps, options: { dryRun?: boolean
       linked: (ticket) => fetchLinkedPulls(client, ticket),
       merge: (pull, sha) => squashMerge(client, pull, sha),
       closeIssue: (ref) => closeIssue(client, ref),
+      files: (pull) => fetchPullFiles(client, pull),
       viewer: async () => (login ??= (await fetchViewer(client)).login),
     },
     state: new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")),

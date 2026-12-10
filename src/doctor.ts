@@ -1,9 +1,15 @@
 import { randomBytes } from "node:crypto";
-import { realpath, rm, stat, writeFile } from "node:fs/promises";
+import { readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "./config.js";
 import type { Runner } from "./exec.js";
-import { ensurePrivateDir } from "./fsutil.js";
+import { ensurePrivateDir, writeFileAtomic } from "./fsutil.js";
+import { type BranchProtection, protectionGaps, readBranchProtection } from "./github/protection.js";
+import { SearchCache } from "./github/search-cache.js";
+import { MIN_CLAUDE_VERSION, parseClaudeVersion, sandboxSupport, versionAtLeast } from "./sessions/sandbox.js";
+import type { Track } from "./tickets/model.js";
+import { TrackRegistry } from "./tracks/registry.js";
+import { trackKey } from "./tracks/service.js";
 import { createGitHubClient, fetchViewer, type GitHubClientOptions } from "./github/client.js";
 import { resolveToken } from "./github/token.js";
 import type { Env, KlyroPaths } from "./paths.js";
@@ -105,7 +111,9 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
     guard("snapshots", () => checkSnapshots(deps)),
     ...(deps.root !== undefined ? [guard("klyro", () => checkFreshness(deps, deps.root as string))] : []),
     guard("triage", () => checkTriage(deps)),
+    guard("sandbox", () => checkSandbox(deps)),
     checkGitHub(deps),
+    guard("branch protection", () => checkBranchProtection(deps)),
   ];
   return Promise.all(checks);
 }
@@ -236,6 +244,111 @@ async function checkGitHub(deps: DoctorDeps): Promise<CheckResult> {
       detail: `signed in as ${viewer.login} (token from ${token.source}); ${remaining}/${limit} API points left${low ? `, resets ${resetAt}` : ""}`,
     };
   });
+}
+
+/** Whether workers get Claude Code's Bash sandbox here, and a Claude Code new enough for Klyro's settings. */
+async function checkSandbox(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  let config;
+  try {
+    config = (await loadConfig(deps.paths.configFile)).config;
+  } catch (error) {
+    if (error instanceof ConfigError) return { status: "warn", detail: "not checked: the config cannot be read" };
+    throw error;
+  }
+  const options = config.sessions.sandbox;
+  if (!options.enabled) return { status: "warn", detail: "off (sessions.sandbox.enabled): workers run without deny rules or the Bash sandbox" };
+  const support = await sandboxSupport(deps.platform, deps.run);
+  if (!support.ok) {
+    return options.whenUnavailable === "refuse"
+      ? { status: "fail", detail: `${support.detail}; no worker starts until it is fixed (or set sessions.sandbox.whenUnavailable to "guard-only")` }
+      : { status: "warn", detail: `${support.detail}; workers run with the guard and deny rules only (sessions.sandbox.whenUnavailable is "guard-only")` };
+  }
+  const result = await deps.run(config.sessions.claude, ["--version"], { timeoutMs: 15_000 });
+  const version = parseClaudeVersion(result.stdout);
+  if (version !== undefined && !versionAtLeast(version, MIN_CLAUDE_VERSION)) {
+    return { status: "warn", detail: `Claude Code ${version.join(".")} is older than ${MIN_CLAUDE_VERSION.join(".")}, which Klyro's session settings need; update it` };
+  }
+  return { status: "ok", detail: support.detail };
+}
+
+/** Branch protection results are read again after this long; rules change rarely and doctor runs often. */
+export const PROTECTION_CACHE_MS = 6 * 60 * 60_000;
+const PROTECTION_RETRY_MS = 30 * 60_000;
+
+interface ProtectionCache {
+  readonly repos: Record<string, { readonly at: number; readonly result?: BranchProtection; readonly error?: string }>;
+}
+
+/**
+ * Checks that the default branch of every repo a track works in requires a
+ * PR, an approval and a status check. The repos are the tracks' own and those
+ * of their tickets as last read (no extra GitHub call for them). Results are
+ * kept for PROTECTION_CACHE_MS in the cache directory.
+ */
+async function checkBranchProtection(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  const repos = await trackRepos(deps);
+  if (repos.length === 0) return { status: "ok", detail: "no tracks yet" };
+  const now = deps.now ?? Date.now();
+  const file = join(deps.paths.cacheDir, "branch-protection.json");
+  const cache: ProtectionCache = await readFile(file, "utf8").then(
+    (text) => JSON.parse(text) as ProtectionCache,
+    () => ({ repos: {} }),
+  );
+  const stale = repos.filter((repo) => {
+    const kept = cache.repos[repo];
+    // A failed read is tried again sooner, but not on every Now page refresh.
+    return kept === undefined || now - kept.at > (kept.error !== undefined ? PROTECTION_RETRY_MS : PROTECTION_CACHE_MS);
+  });
+  if (stale.length > 0) {
+    const token = await resolveToken(deps.env, deps.run).catch(() => undefined);
+    if (token === undefined) return { status: "warn", detail: "not checked: no GitHub token" };
+    const client = createGitHubClient({ token: token.token, ...deps.github, maxRetryAfterSeconds: 0, onWarn: () => {} });
+    for (const repo of stale) {
+      const [owner = "", name = ""] = repo.split("/");
+      try {
+        cache.repos[repo] = { at: now, result: await readBranchProtection(client, owner, name) };
+      } catch (error) {
+        cache.repos[repo] = { at: now, error: (error as Error).message };
+      }
+    }
+    await ensurePrivateDir(deps.paths.cacheDir);
+    await writeFileAtomic(file, JSON.stringify(cache));
+  }
+  const problems: string[] = [];
+  const good: string[] = [];
+  for (const repo of repos) {
+    const kept = cache.repos[repo];
+    if (kept?.result === undefined) {
+      problems.push(`${repo}: could not read its protection (${kept?.error ?? "unknown"})`);
+      continue;
+    }
+    const gaps = protectionGaps(kept.result);
+    if (gaps.length > 0) {
+      const unread = kept.result.classicUnreadable !== undefined ? ` (${kept.result.classicUnreadable}; rulesets only)` : "";
+      problems.push(`${repo} ${kept.result.branch}: ${gaps.join(", ")}${unread}`);
+    } else good.push(repo);
+  }
+  if (problems.length > 0) {
+    return {
+      status: "warn",
+      detail: `${problems.join("; ")}. Add a branch ruleset that requires a pull request with at least one approval and your CI checks`,
+    };
+  }
+  return { status: "ok", detail: `${good.join(", ")}: default branch requires a PR, an approval and status checks` };
+}
+
+/** Every repo the registered tracks work in: each track's repo, and its tickets' repos from the last read kept. */
+async function trackRepos(deps: DoctorDeps): Promise<string[]> {
+  const entries = await new TrackRegistry(join(deps.paths.configDir, "tracks.json")).list();
+  const cache = new SearchCache({ dir: join(deps.paths.cacheDir, "graphql"), clock: systemClock, spacingMs: 0 });
+  const repos = new Set<string>();
+  const add = (owner: string, repo: string) => repos.add(`${owner}/${repo}`.toLowerCase());
+  for (const entry of entries) {
+    add(entry.ref.owner, entry.ref.repo);
+    const track = await cache.peek<Track>(trackKey(entry.ref)).catch(() => undefined);
+    for (const ticket of track?.tickets ?? []) add(ticket.ref.owner, ticket.ref.repo);
+  }
+  return [...repos].sort();
 }
 
 function checkNode(version: string): Omit<CheckResult, "name"> {
