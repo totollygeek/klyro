@@ -160,11 +160,12 @@ Klyro runs on the owner's own machine, and every session on it is trusted. Findi
 
 ## Engineering rules
 
-- TypeScript strict mode, Node 22 or newer, ES modules.
+- TypeScript strict mode, Node 26 or newer, ES modules.
 - Octokit for GitHub (GraphQL for sub-issues and dependencies, REST where simpler).
 - Vitest for tests. No test calls the real GitHub API or the owner's account; a fake client covers it.
 - No real sleeps in tests; use a fake clock.
 - One package, one `klyro` binary.
+- The whole build runs through Zuke (`build.ts`, run with `./zuke`). CI is generated from the build and runs the same full check on macOS and Ubuntu. There are no npm scripts.
 
 ## Build plan
 

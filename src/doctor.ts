@@ -27,7 +27,7 @@ export interface DoctorDeps {
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
 }
 
-const MIN_NODE: readonly [number, number] = [22, 12];
+const MIN_NODE: readonly [number, number] = [26, 0];
 
 /** Tools Klyro runs, with the argument that makes each print its version. */
 const TOOLS: ReadonlyArray<readonly [string, string, string]> = [

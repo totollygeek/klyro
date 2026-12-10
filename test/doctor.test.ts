@@ -18,7 +18,7 @@ async function deps(overrides: Partial<DoctorDeps> = {}): Promise<DoctorDeps> {
     paths: await tempPaths(),
     run: fakeRunner(allToolsWork).run,
     platform: "darwin",
-    nodeVersion: "v22.12.0",
+    nodeVersion: "v26.13.1",
     github: { fetch: fakeGraphQlFetch({ body: viewerBody }).fetch, throttle: false },
     ...overrides,
   };
@@ -37,7 +37,7 @@ describe("runDoctor", () => {
 
   it("fails an old Node, a missing tool, a broken config and Linux", async () => {
     const d = await deps({
-      nodeVersion: "v20.19.0",
+      nodeVersion: "v24.11.0",
       platform: "linux",
       run: fakeRunner((program) => (program === "tmux" ? undefined : allToolsWork(program))).run,
     });
