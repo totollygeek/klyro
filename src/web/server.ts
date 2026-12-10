@@ -1,10 +1,33 @@
+import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { extname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import type { Clock } from "../clock.js";
 import type { Inbox } from "../decisions/inbox.js";
 import { type PasskeyStore, SignatureError, Signer } from "../decisions/passkey.js";
 import { DecisionError } from "../decisions/store.js";
-import { INBOX_CSS, INBOX_HTML, INBOX_JS } from "./assets.js";
+import { ConfigError } from "../config.js";
+import { isNotFound } from "../fsutil.js";
+import type { SettingsService } from "../settings.js";
+import { RegistryError } from "../tracks/registry.js";
+import { IssueRefError } from "../tickets/ref.js";
+import { SWITCHES, WEB_CONFIG_KEYS } from "./shared.js";
+import type { WebViews } from "./views.js";
+
+/** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
+export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
+
+/** Paths the web app handles itself; each serves its index.html. */
+const APP_ROUTES = new Set(["/now", "/decisions", "/shipped", "/settings", "/inbox"]);
+
+const TYPES: Record<string, string> = {
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".woff2": "font/woff2",
+};
 
 /** Requests larger than this are refused; an answer with its signature is a few KB. */
 const MAX_BODY = 256 * 1024;
@@ -28,13 +51,21 @@ const answerBody = z.strictObject({
 });
 const challengeBody = z.strictObject({ chosen: z.string().min(1).max(40), note: z.string().max(4000).default("") });
 const registerBody = z.strictObject({ response: z.record(z.string(), z.unknown()) });
+const settingsBody = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("config"), key: z.enum(WEB_CONFIG_KEYS), value: z.string().max(200) }),
+  z.strictObject({ kind: z.literal("switch"), track: z.string().max(300), name: z.enum(SWITCHES), value: z.string().max(20) }),
+]);
 
 export interface InboxServerDeps {
   readonly inbox: Inbox;
   readonly passkeys: PasskeyStore;
   readonly clock: Clock;
+  readonly views: WebViews;
+  readonly settings: SettingsService;
   /** 0 picks a free port (tests). */
   readonly port: number;
+  /** The built web app; tests pass their own. */
+  readonly uiDir?: string;
 }
 
 export interface RunningInboxServer {
@@ -83,7 +114,7 @@ export async function startInboxServer(deps: InboxServerDeps): Promise<RunningIn
   signer = new Signer({ passkeys: deps.passkeys, clock: deps.clock, origin: `http://localhost:${port}` });
   return {
     port,
-    url: `http://localhost:${port}/inbox`,
+    url: `http://localhost:${port}/now`,
     close: async () => {
       await close(v4);
       if (hasV6) await close(v6);
@@ -125,12 +156,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
 
   if (method === "GET" && !url.pathname.startsWith("/api/")) {
     // Passkeys are bound to the name "localhost", never to an address.
-    if (host !== localhost) return redirect(res, `http://${localhost}${url.pathname === "/" ? "/inbox" : url.pathname}`);
-    if (url.pathname === "/" ) return redirect(res, "/inbox");
-    if (url.pathname === "/inbox") return asset(res, "text/html; charset=utf-8", INBOX_HTML);
-    if (url.pathname === "/inbox.js") return asset(res, "text/javascript; charset=utf-8", INBOX_JS);
-    if (url.pathname === "/inbox.css") return asset(res, "text/css; charset=utf-8", INBOX_CSS);
-    return send(res, 404, { error: "not found" });
+    if (host !== localhost) return redirect(res, `http://${localhost}${url.pathname === "/" ? "/now" : url.pathname}`);
+    if (url.pathname === "/") return redirect(res, "/now");
+    return serveApp(res, url.pathname, deps.uiDir ?? DEFAULT_UI_DIR);
   }
 
   // The API is for the page only: same origin, and a header a plain form or link cannot send.
@@ -139,6 +167,9 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
   if (origin !== undefined && origin !== `http://${localhost}`) return send(res, 403, { error: "requests from other pages are refused" });
 
   try {
+    if (method === "GET" && url.pathname === "/api/now") return send(res, 200, await deps.views.now({ refresh: url.searchParams.get("refresh") === "1" }));
+    if (method === "GET" && url.pathname === "/api/shipped") return send(res, 200, await deps.views.shipped());
+    if (method === "GET" && url.pathname === "/api/settings") return send(res, 200, await deps.views.settings());
     if (method === "GET" && url.pathname === "/api/decisions") {
       const all = url.searchParams.get("all") === "1";
       const decisions = await deps.inbox.store.list();
@@ -173,6 +204,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
       );
       return send(res, 200, { ...result.view, told: result.told });
     }
+    if (url.pathname === "/api/settings") {
+      const change = parse(settingsBody, body);
+      const result =
+        change.kind === "config"
+          ? await deps.settings.setConfig(change.key, change.value, "page")
+          : await deps.settings.setSwitch(change.track, change.name, change.value, "page");
+      return send(res, 200, { command: result.command, settings: await deps.views.settings() });
+    }
     if (url.pathname === "/api/passkey/options") return send(res, 200, await deps.signer.registrationOptions());
     if (url.pathname === "/api/passkey/register") {
       const input = parse(registerBody, body);
@@ -184,6 +223,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
     if (error instanceof HttpError) return send(res, error.status, { error: error.message });
     if (error instanceof SignatureError) return send(res, 403, { error: error.message });
     if (error instanceof DecisionError) return send(res, 409, { error: error.message });
+    if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError) return send(res, 400, { error: error.message.replace(/^[^:]*config: /, "") });
     throw error;
   }
 }
@@ -214,8 +254,45 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-function asset(res: ServerResponse, type: string, body: string): void {
-  res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": type });
+/**
+ * Serves the built web app: index.html for each of its routes, and the files
+ * Vite wrote. File names are checked against a strict pattern, so a request
+ * never reaches outside the app's folder.
+ */
+async function serveApp(res: ServerResponse, path: string, uiDir: string): Promise<void> {
+  let file: string;
+  let type: string;
+  let immutable = false;
+  if (APP_ROUTES.has(path)) {
+    file = join(uiDir, "index.html");
+    type = "text/html; charset=utf-8";
+  } else {
+    const match = /^\/(assets\/)?([A-Za-z0-9_-][A-Za-z0-9_.-]*)$/.exec(path);
+    const ext = match === null ? "" : extname(match[2] ?? "");
+    const known = TYPES[ext];
+    if (match === null || known === undefined) return send(res, 404, { error: "not found" });
+    file = join(uiDir, match[1] ?? "", match[2] ?? "");
+    type = known;
+    // Vite puts a content hash in every name under assets/.
+    immutable = match[1] !== undefined;
+  }
+  let body: Buffer;
+  try {
+    body = await readFile(file);
+  } catch (error) {
+    if (!isNotFound(error)) throw error;
+    if (type.startsWith("text/html")) {
+      res.writeHead(503, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
+      res.end("The Klyro web app is not built. Run ./zuke in the klyro checkout, then reload.\n");
+      return;
+    }
+    return send(res, 404, { error: "not found" });
+  }
+  res.writeHead(200, {
+    ...SECURITY_HEADERS,
+    "Content-Type": type,
+    ...(immutable ? { "Cache-Control": "public, max-age=31536000, immutable" } : {}),
+  });
   res.end(body);
 }
 

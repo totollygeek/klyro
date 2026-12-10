@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Command } from "commander";
 import { systemClock } from "../clock.js";
-import { type ContextDeps, createInbox } from "../context.js";
+import { type ContextDeps, createInbox, createWebViews, settingsService } from "../context.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
 import { startInboxServer } from "../web/server.js";
@@ -125,14 +125,21 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
 
   server
     .command("serve")
-    .description("Serve the inbox page on http://localhost:<port> (the scheduled job runs this)")
+    .description("Serve the web app (Now, Decisions, Shipped, Settings) on http://localhost:<port>; the scheduled job runs this")
     .option("--port <port>", "override inbox.port")
     .action(async (options: { port?: string }) => {
       const { inbox: box, passkeys, config } = await createInbox(deps);
       const port = options.port !== undefined ? Number(options.port) : config.inbox.port;
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("--port must be a port number");
-      const running = await startInboxServer({ inbox: box, passkeys, clock: deps.clock ?? systemClock, port });
-      print(`Serving the decision inbox at ${running.url}`);
+      const running = await startInboxServer({
+        inbox: box,
+        passkeys,
+        clock: deps.clock ?? systemClock,
+        port,
+        views: createWebViews(deps, box.store),
+        settings: settingsService(deps),
+      });
+      print(`Serving Klyro's web app at ${running.url}`);
       await (io.untilStopped ?? untilSignal)();
       await running.close();
     });

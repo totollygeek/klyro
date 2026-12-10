@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { createTrackService, trackRegistry, type ContextDeps } from "../context.js";
+import { createTrackService, settingsService, trackRegistry, type ContextDeps } from "../context.js";
 import { whyNotStartable } from "../tickets/model.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
 import { isTicketStatus, STATUSES } from "../tickets/status.js";
@@ -76,7 +76,7 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
     .description("Set a track switch: autoMerge, requireSignature, scenarioBeforeMerge, paused, readyFloor")
     .action(async (issue: string, name: string, value: string) => {
       const ref = parseIssueRef(issue);
-      const switches = await trackRegistry(deps.paths).setSwitch(ref, name, value);
+      const { switches } = await settingsService(deps).setSwitch(formatIssueRef(ref), name, value, "cli");
       print(`${formatIssueRef(ref)}  ${formatSwitches(switches)}`);
     });
 

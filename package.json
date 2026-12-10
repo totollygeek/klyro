@@ -17,13 +17,22 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@testing-library/react": "16.3.3",
     "@types/node": "^26.6.11",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
     "@zuke/core": "npm:@zuke-build/core@^1",
     "@zuke/node": "npm:@zuke-build/node@^1",
     "@zuke/npm": "npm:@zuke-build/npm@^1",
     "@zuke/tsc": "npm:@zuke-build/tsc@^1",
+    "@zuke/vite": "npm:@zuke-build/vite@1.1.0",
     "@zuke/vitest": "npm:@zuke-build/vitest@^1",
+    "happy-dom": "21.0.4",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
     "typescript": "^5.9.3",
+    "vite": "8.4.1",
     "vitest": "^4.1.12"
   },
   "files": [

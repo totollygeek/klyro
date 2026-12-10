@@ -22,6 +22,9 @@ import { Tmux } from "./sessions/tmux.js";
 import type { Env, KlyroPaths } from "./paths.js";
 import { TrackRegistry } from "./tracks/registry.js";
 import { TrackService } from "./tracks/service.js";
+import { runDoctor } from "./doctor.js";
+import { SettingsService } from "./settings.js";
+import { WebViews } from "./web/views.js";
 
 export interface ContextDeps {
   readonly env: Env;
@@ -34,6 +37,46 @@ export interface ContextDeps {
 
 export function trackRegistry(paths: KlyroPaths): TrackRegistry {
   return new TrackRegistry(join(paths.configDir, "tracks.json"));
+}
+
+/** Changes settings and switches, with a lock and a line in settings.log. */
+export function settingsService(deps: Pick<ContextDeps, "paths" | "clock">): SettingsService {
+  return new SettingsService({
+    configFile: deps.paths.configFile,
+    registry: trackRegistry(deps.paths),
+    logFile: join(deps.paths.stateDir, "settings.log"),
+    clock: deps.clock ?? systemClock,
+  });
+}
+
+/** What the web app's Now, Shipped and Settings views read. GitHub is signed in to on first use. */
+export function createWebViews(deps: ContextDeps, store: DecisionStore): WebViews {
+  let tracks: Promise<TrackService> | undefined;
+  let sessions: Promise<SessionService> | undefined;
+  return new WebViews({
+    registry: trackRegistry(deps.paths),
+    tracks: () => {
+      tracks ??= signIn(deps).then((client) => trackServiceFor(deps, client));
+      // A failed sign-in is tried again on the next view.
+      return tracks.catch((error: unknown) => {
+        tracks = undefined;
+        throw error;
+      });
+    },
+    sessions: () => {
+      sessions ??= createSessionService(deps);
+      return sessions.catch((error: unknown) => {
+        sessions = undefined;
+        throw error;
+      });
+    },
+    store,
+    events: eventBus(deps),
+    doctor: () => runDoctor({ env: deps.env, paths: deps.paths, run: deps.run, platform: process.platform, nodeVersion: process.version }),
+    config: async () => (await loadConfig(deps.paths.configFile)).config,
+    settings: settingsService(deps),
+    clock: deps.clock ?? systemClock,
+  });
 }
 
 /** Builds the services a command needs, signed in to GitHub. */
@@ -94,7 +137,7 @@ export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; pa
 }
 
 export function inboxUrl(config: KlyroConfig): string {
-  return `http://localhost:${config.inbox.port}/inbox`;
+  return `http://localhost:${config.inbox.port}/decisions`;
 }
 
 export function eventBus(deps: Pick<ContextDeps, "paths" | "clock">): EventBus {

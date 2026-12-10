@@ -1,7 +1,8 @@
-import { Build, cicd, run, target } from "@zuke/core";
+import { assertFileExists, Build, cicd, run, target } from "@zuke/core";
 import { NodeTasks } from "@zuke/node";
 import { NpmTasks } from "@zuke/npm";
 import { TscTasks } from "@zuke/tsc";
+import { ViteTasks } from "@zuke/vite";
 import { VitestTasks } from "@zuke/vitest";
 
 /**
@@ -42,8 +43,11 @@ class KlyroBuild extends Build {
     .executes(() => NpmTasks.audit((s) => s.auditLevel("high")));
 
   typecheck = target()
-    .description("Type-check sources, tests and the build itself")
-    .executes(() => TscTasks.tsc((s) => s.project("tsconfig.json").noEmit()));
+    .description("Type-check sources, tests, the web app and the build itself")
+    .executes(async () => {
+      await TscTasks.tsc((s) => s.project("tsconfig.json").noEmit());
+      await TscTasks.tsc((s) => s.project("web/tsconfig.json").noEmit());
+    });
 
   test = target()
     .description("Run the test suite")
@@ -53,9 +57,16 @@ class KlyroBuild extends Build {
     .description("Compile src/ to dist/")
     .executes(() => TscTasks.tsc((s) => s.project("tsconfig.build.json")));
 
+  ui = target()
+    .description("Build the web app (web/) into dist/ui, which `klyro inbox serve` serves")
+    .executes(async () => {
+      await ViteTasks.build((s) => s.config("web/vite.config.ts"));
+      await assertFileExists("dist/ui/index.html");
+    });
+
   smoke = target()
     .description("Run the compiled CLI to prove dist/ starts")
-    .dependsOn(this.compile)
+    .dependsOn(this.compile, this.ui)
     .executes(async () => {
       await NodeTasks.run((s) => s.script("dist/bin.js").scriptArgs("--version"));
       await NodeTasks.run((s) => s.script("dist/bin.js").scriptArgs("config", "path"));
@@ -63,7 +74,7 @@ class KlyroBuild extends Build {
 
   /** The full check: what CI runs on every push and pull request. */
   default = target()
-    .description("Full check: audit, typecheck, test, compile and smoke-test")
+    .description("Full check: audit, typecheck, test, compile, build the web app and smoke-test")
     .dependsOn(this.audit, this.typecheck, this.test, this.smoke)
     .executes(() => {});
 }
