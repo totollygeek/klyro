@@ -41,11 +41,7 @@ If an installed skill covers opening or describing a PR, open it through that sk
 
 Run `git push` and `gh` as their own commands, not after `cd` or `&&`: only then do they run outside the sandbox with their credentials.
 
-If a push fails with `Connection reset` on port 22 after a long pre-push hook, GitHub dropped the idle SSH connection. Push again over HTTPS with the GitHub CLI's credentials:
-
-```bash
-git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.com/.insteadOf=ssh://git@github.com/ -c credential.helper= -c 'credential.helper=!gh auth git-credential' push
-```
+If a push fails with `Connection reset` on port 22 after a long pre-push hook, GitHub dropped the idle SSH connection. Push again over HTTPS with the GitHub CLI's credentials: `klyro worker push` (after a rebase, `klyro worker push --force-with-lease`). It pushes only your current branch, to its GitHub origin, and runs outside the sandbox.
 
 ## 4. CI, then review
 

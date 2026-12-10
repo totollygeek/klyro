@@ -129,6 +129,54 @@ export function registerWorkerCommands(program: Command, deps: ContextDeps, io: 
         `Asked the manager of ${formatIssueRef(track)} (event ${event?.id ?? "?"}). Keep working on what does not depend on the answer, or end your turn; the answer arrives as a message in this session.`,
       );
     });
+
+  worker
+    .command("push")
+    .description("Push this worker's branch to its GitHub origin over HTTPS with gh's sign-in (use it when an SSH push drops)")
+    .option("--force-with-lease", "after a rebase: replace the remote branch only if it is where you last saw it")
+    .action(async (options: { forceWithLease?: boolean }) => {
+      print(await workerPush(deps, { ...(options.forceWithLease === true ? { forceWithLease: true } : {}) }));
+    });
+}
+
+/** Pushes over HTTPS with the GitHub CLI's sign-in, whatever protocol the clone's origin uses. */
+const HTTPS_PUSH = [
+  "-c", "url.https://github.com/.insteadOf=git@github.com:",
+  "-c", "url.https://github.com/.insteadOf=ssh://git@github.com/",
+  "-c", "credential.helper=",
+  "-c", "credential.helper=!gh auth git-credential",
+];
+
+/**
+ * `klyro worker push`: the worker's current branch to its GitHub origin over
+ * HTTPS with gh's credentials. It runs outside the sandbox (an excluded
+ * `klyro` command), so it is the way to push when SSH drops. It never
+ * force-pushes (only `--force-with-lease`), never pushes the default branch
+ * or a detached head, and pushes only to a github.com origin.
+ */
+export async function workerPush(deps: Pick<ContextDeps, "env" | "run">, options: { forceWithLease?: boolean; cwd?: string }): Promise<string> {
+  if (deps.env.KLYRO_ROLE !== "worker") throw new Error("`klyro worker push` runs only inside a Klyro worker session");
+  const cwd = options.cwd ?? process.cwd();
+  const env = { ...process.env, ...deps.env, GIT_TERMINAL_PROMPT: "0" };
+  const git = async (args: readonly string[], timeoutMs = 30_000) => {
+    const result = await deps.run("git", args, { cwd, env, timeoutMs });
+    if (result.code !== 0) throw new Error(`git ${args.filter((a) => !a.startsWith("credential.") && !a.startsWith("url.") && a !== "-c").join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`);
+    return result.stdout.trim();
+  };
+  const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (branch === "HEAD" || branch === "") throw new Error("HEAD is detached; check out your ticket's branch first");
+  const head = await deps.run("git", ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd, env });
+  const defaultBranch = head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
+  if (["main", "master", defaultBranch].includes(branch)) throw new Error(`${branch} is the default branch; push your ticket's own branch and open a PR`);
+  const origin = await git(["remote", "get-url", "origin"]);
+  if (!/^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)/.test(origin)) {
+    throw new Error(`origin is ${origin}, not a github.com repo; Klyro pushes only to GitHub`);
+  }
+  const args = [...HTTPS_PUSH, "push", ...(options.forceWithLease === true ? ["--force-with-lease"] : []), "origin", `refs/heads/${branch}:refs/heads/${branch}`];
+  // A pre-push hook may run the whole test suite.
+  const result = await deps.run("git", args, { cwd, env, timeoutMs: 30 * 60_000 });
+  if (result.code !== 0) throw new Error(`the push of ${branch} failed: ${result.stderr.trim() || result.stdout.trim()}`);
+  return `Pushed ${branch} to origin over HTTPS.${result.stderr.trim() !== "" ? `\n${result.stderr.trim()}` : ""}`;
 }
 
 /**

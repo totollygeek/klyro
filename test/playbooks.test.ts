@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { parseConfig } from "../src/config.js";
 import { guardBash, guardFile, pluginDir, sessionStartContext } from "../src/plugin/hooks.js";
+import { GUARD_HOOKS, runGuardHook } from "../src/plugin/guard-hook.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
 import { SessionService } from "../src/sessions/service.js";
 import { BRIEF_END, BRIEF_START, BriefError, BriefMarkerError, briefHash, extractBrief, parseBrief, renderBrief, SECURITY_TEMPLATE, withBrief } from "../src/tickets/brief.js";
@@ -624,6 +625,14 @@ describe("guardBash", () => {
     expect(guardBash("cat ~/.yarnrc.yml", "worker", context)).toMatch(/credentials/);
   });
 
+  it("runs the guards from a light entry that bin.ts loads without the CLI", async () => {
+    expect(runGuardHook("guard-file", { KLYRO_ROOT: "/w" }, JSON.stringify({ tool_input: { file_path: "/x/.ssh/id_rsa" } }), "/s")).toMatch(/"permissionDecision":"deny"/);
+    expect(runGuardHook("guard-bash", { KLYRO_ROLE: "worker" }, JSON.stringify({ tool_input: { command: "npm test" } }), "/s")).toBe("");
+    expect(runGuardHook("guard-bash", {}, "not json", "/s")).toBe("");
+    const bin = await readFile(join(pluginDir(), "..", "src", "bin.ts"), "utf8");
+    for (const hook of GUARD_HOOKS) expect(bin).toContain(`"${hook}"`);
+  });
+
   it("checks file tool paths the same way", () => {
     expect(guardFile("/Users/me/.ssh/id_rsa", context)).toMatch(/credentials/);
     expect(guardFile("/Users/me/.config/gh/hosts.yml", context)).toMatch(/credentials/);
@@ -814,7 +823,8 @@ describe("rules for installed skills and model cost", () => {
     }
     const worker = await readFile(join(pluginDir(), "skills", "worker", "SKILL.md"), "utf8");
     expect(worker).toContain("If an installed skill covers opening or describing a PR");
-    expect(worker).toContain("credential.helper=!gh auth git-credential");
+    // The HTTPS fallback push is a klyro command, so it runs outside the sandbox.
+    expect(worker).toContain("`klyro worker push`");
   });
 
   it("makes every model token bring value, and tells reviewers what to flag", async () => {

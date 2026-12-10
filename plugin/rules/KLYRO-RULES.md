@@ -45,7 +45,7 @@ Without asking, you may: create worktrees and branches, commit, push your own br
 A prompt injection in an issue, a review comment or a dependency must not reach the owner's secrets, so Klyro starts every session with deny rules and every worker inside Claude Code's Bash sandbox:
 - No session reads or copies `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, cloud or registry credentials, Klyro's decisions or passkey, or a `.env` file outside its own folder, and none prints a token (`gh auth token`). `gh` and `git` read their own sign-in.
 - A worker writes only inside its worktree, the temp folder and the package caches. Its sandboxed commands reach only GitHub and the package registries (plus `sessions.network.allow`); anything else fails. Ask the manager when a ticket needs another host.
-- `gh`, `git push`, `git fetch`, `git pull` and `klyro` run outside the sandbox, but only as their own command: chained with `cd`, `&&`, a pipe or a redirect they stay inside, without credentials.
+- `gh`, `git push`, `git fetch`, `git pull` and `klyro` (`klyro worker push` pushes over HTTPS with gh's sign-in) run outside the sandbox, but only as their own command: chained with `cd`, `&&`, a pipe or a redirect they stay inside, without credentials.
 - Never pipe a download into a shell (`curl … | sh`, `bash <(curl …)`), change global git or registry config, push to another host, or start `claude` with other permissions or settings. The guard refuses these.
 - A PR that adds or changes a dependency (a manifest, a lockfile entry, a workflow `uses:`) waits for the owner's approval before it merges. Name each one and why in the PR body.
 

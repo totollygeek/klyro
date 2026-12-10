@@ -95,17 +95,26 @@ export const DEFAULT_ALLOWED_DOMAINS: readonly string[] = [
   "sum.golang.org",
 ];
 
-/** Package caches under the home directory that installs write to; outside them a sandboxed command writes only in the worktree and temp. */
+/**
+ * The package managers' own caches under the home directory, which installs
+ * write to; outside them a sandboxed command writes only in the worktree and
+ * temp. Each is named on its own, never a whole `~/.cache`: what a sandboxed
+ * command leaves in one of these is used later by builds outside the sandbox.
+ */
 export const DEFAULT_WRITABLE: readonly string[] = [
   "~/.npm",
-  "~/.cache",
-  "~/Library/Caches",
-  "~/.cargo/registry",
-  "~/.cargo/git",
+  "~/.cache/pip",
+  "~/Library/Caches/pip",
+  "~/.cache/go-build",
+  "~/Library/Caches/go-build",
   "~/go/pkg/mod",
-  "~/.local/share/pnpm",
+  "~/.cargo/registry",
+  "~/.yarn",
+  "~/.cache/yarn",
+  "~/Library/Caches/Yarn",
   "~/Library/pnpm",
-  "~/.yarn/berry",
+  "~/.local/share/pnpm",
+  "~/.zuke",
   "~/.bun/install/cache",
 ];
 

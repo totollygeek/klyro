@@ -46,6 +46,10 @@ describe("buildSessionSettings", () => {
       network: { allowedDomains: [...DEFAULT_ALLOWED_DOMAINS, "*.example.com"], strictAllowlist: true },
     });
     expect(DEFAULT_ALLOWED_DOMAINS).toEqual(expect.arrayContaining(["github.com", "api.github.com", "*.githubusercontent.com", "registry.npmjs.org", "pypi.org", "proxy.golang.org", "crates.io"]));
+    // Only the package managers' own caches, never a whole cache folder.
+    const writes = (settings.sandbox as { filesystem: { allowWrite: string[] } }).filesystem.allowWrite;
+    for (const cache of ["~/.cache/pip", "~/.zuke", "~/.cargo/registry"]) expect(writes).toContain(cache);
+    for (const broad of ["~/.cache", "~/Library/Caches", "~"]) expect(writes).not.toContain(broad);
   });
 
   it("gives a manager or the triage the deny rules alone", () => {

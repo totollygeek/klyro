@@ -149,6 +149,8 @@ export class SessionService {
         `${working} workers are running, the most maxWorkingSessions allows (${limit}); stop one or raise the limit`,
       );
     }
+    // Before the worktree: a worker refused for a missing sandbox leaves nothing behind.
+    const settings = await this.writeSettings(name, "worker");
     const worktree = await this.deps.workspaces.ensureWorktree(ref);
     const prompt =
       options.prompt ??
@@ -160,6 +162,7 @@ export class SessionService {
       cwd: worktree.path,
       worktree,
       prompt,
+      settings,
       ...(options.track !== undefined ? { track: formatIssueRef(options.track) } : {}),
     });
   }
@@ -347,11 +350,13 @@ export class SessionService {
     worktree?: SessionRecord["worktree"];
     prompt: string;
     track?: string;
+    /** Set when the caller wrote the settings already (a worker, before its worktree); undefined there means none. */
+    settings?: string | undefined;
   }): Promise<SessionView> {
     const { sessions } = this.deps.config;
     // The triage session runs with the manager's model and effort.
     const role = sessions[input.role === "triage" ? "manager" : input.role];
-    const settings = await this.writeSettings(input.name, input.role);
+    const settings = "settings" in input ? input.settings : await this.writeSettings(input.name, input.role);
     const claude = [
       sessions.claude,
       "--name",

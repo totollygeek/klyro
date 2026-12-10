@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -8,7 +8,8 @@ import { type Runner, runProcess } from "../src/exec.js";
 import { Workspaces } from "../src/sessions/git.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
 import { SessionService, type SessionServiceDeps, TRIAGE_SESSION, type TmuxHost, type WorkspaceHost } from "../src/sessions/service.js";
-import { readFile } from "node:fs/promises";
+import { workerPush } from "../src/commands/sessions.js";
+import { EXCLUDED_COMMANDS } from "../src/sessions/sandbox.js";
 import { wasSentByKlyro } from "../src/away.js";
 import { Tmux, type NewSessionOptions, type TmuxSession } from "../src/sessions/tmux.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
@@ -123,8 +124,10 @@ class FakeTmux implements TmuxHost {
 
 class FakeWorkspaces implements WorkspaceHost {
   readonly removed: Array<{ path: string; force: boolean }> = [];
+  readonly ensured: string[] = [];
   dirty = false;
   async ensureWorktree(ref: ReturnType<typeof parseIssueRef>) {
+    this.ensured.push(`${ref.repo}#${ref.number}`);
     return { repoDir: `/repos/${ref.repo}`, path: `/wt/${ref.repo}/${ref.number}`, branch: `klyro/${ref.number}` };
   }
   async removeWorktree(worktree: { path: string }, force = false) {
@@ -217,6 +220,8 @@ describe("SessionService", () => {
     const refusing = await service({}, { sandbox });
     await expect(refusing.svc.startWorker(ticket)).rejects.toThrow(/without the Bash sandbox: bubblewrap missing/);
     expect(refusing.tmux.sessions.size).toBe(0);
+    // Refused before its worktree is made.
+    expect(refusing.workspaces.ensured).toEqual([]);
     expect(await refusing.svc.list()).toEqual([]);
 
     const guardOnly = await service({ sessions: { sandbox: { whenUnavailable: "guard-only" } } }, { sandbox });
@@ -431,5 +436,52 @@ describe("klyro session commands", () => {
     await program.parseAsync(["node", "klyro", "session", "list"]);
     expect(output).toMatch(/No sessions/);
     await expect(program.parseAsync(["node", "klyro", "session", "start", "boss", "o/r#1"])).rejects.toThrow(/manager or worker/);
+  });
+});
+
+describe("klyro worker push", () => {
+  const worker = { KLYRO_ROLE: "worker", KLYRO_SESSION: "w", KLYRO_REF: "o/r#2" };
+  const git = (answers: Record<string, Partial<{ code: number; stdout: string; stderr: string }>>) =>
+    fakeRunner((program, args) => {
+      if (program !== "git") return undefined;
+      const key = args.filter((a) => !a.startsWith("url.") && !a.startsWith("credential.") && a !== "-c").slice(0, 2).join(" ");
+      return answers[key] ?? { code: 0 };
+    });
+  const repo = { "rev-parse --abbrev-ref": { stdout: "klyro/2\n" }, "symbolic-ref --short": { stdout: "origin/main\n" }, "remote get-url": { stdout: "git@github.com:o/r.git\n" } };
+
+  it("pushes the current branch to its GitHub origin over HTTPS with gh's credentials", async () => {
+    const { run, calls } = git(repo);
+    expect(await workerPush({ env: worker, run }, { cwd: "/wt" })).toMatch(/^Pushed klyro\/2 to origin over HTTPS/);
+    expect(calls.at(-1)?.args).toEqual([
+      "-c", "url.https://github.com/.insteadOf=git@github.com:",
+      "-c", "url.https://github.com/.insteadOf=ssh://git@github.com/",
+      "-c", "credential.helper=",
+      "-c", "credential.helper=!gh auth git-credential",
+      "push", "origin", "refs/heads/klyro/2:refs/heads/klyro/2",
+    ]);
+    await workerPush({ env: worker, run }, { cwd: "/wt", forceWithLease: true });
+    expect(calls.at(-1)?.args.slice(-4)).toEqual(["push", "--force-with-lease", "origin", "refs/heads/klyro/2:refs/heads/klyro/2"]);
+  });
+
+  it("never pushes the default branch, a detached head, another host, or outside a worker", async () => {
+    const push = (answers: Record<string, Partial<{ code: number; stdout: string }>>, env: Record<string, string> = worker) => {
+      const { run, calls } = git({ ...repo, ...answers });
+      return { result: workerPush({ env, run }, { cwd: "/wt" }), pushed: () => calls.some((c) => c.args.includes("push")) };
+    };
+    for (const [answers, error] of [
+      [{ "rev-parse --abbrev-ref": { stdout: "main\n" } }, /default branch/],
+      [{ "rev-parse --abbrev-ref": { stdout: "trunk\n" }, "symbolic-ref --short": { stdout: "origin/trunk\n" } }, /default branch/],
+      [{ "rev-parse --abbrev-ref": { stdout: "HEAD\n" } }, /detached/],
+      [{ "remote get-url": { stdout: "https://evil.example/o/r.git\n" } }, /not a github.com repo/],
+    ] as const) {
+      const attempt = push(answers);
+      await expect(attempt.result).rejects.toThrow(error);
+      expect(attempt.pushed()).toBe(false);
+    }
+    await expect(push({}, { KLYRO_ROLE: "manager" }).result).rejects.toThrow(/only inside a Klyro worker/);
+  });
+
+  it("is a `klyro` command, so it runs outside the sandbox", () => {
+    expect(EXCLUDED_COMMANDS).toContain("klyro *");
   });
 });
