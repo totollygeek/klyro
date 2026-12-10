@@ -181,6 +181,21 @@ describe("Settings", () => {
     expect(screen.getByText("klyro config set sessions.worker.model claude-opus-5-5")).toBeTruthy();
   });
 
+  it("shows the new saved value in a field once the server changes it", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    const saved: SettingsView = { ...settingsView, settings: { ...settingsView.settings, worker: { model: "claude-sonnet-5-5", effort: "low" } } };
+    routes["POST /api/settings"] = () => ({ command: "klyro config set sessions.worker.model claude-sonnet-5-5", settings: saved });
+    render(<App />);
+    const model = (await screen.findByLabelText("Worker model")) as HTMLInputElement;
+    fireEvent.change(model, { target: { value: "claude-sonnet-5-5" } });
+    const save = screen.getAllByRole("button", { name: "Save" }).find((b) => !(b as HTMLButtonElement).disabled);
+    await act(async () => fireEvent.click(save as HTMLElement));
+    expect(await screen.findByText(/^Ran:/)).toBeTruthy();
+    expect(model.value).toBe("claude-sonnet-5-5");
+    expect((screen.getByLabelText("Worker effort") as HTMLSelectElement).value).toBe("low");
+  });
+
   it("asks before letting a track merge without asking, and runs it once the owner agrees", async () => {
     at("/settings");
     routes["GET /api/settings"] = settingsView;
