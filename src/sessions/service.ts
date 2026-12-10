@@ -58,6 +58,10 @@ export interface SessionServiceDeps {
   readonly config: KlyroConfig;
   readonly stateDir: string;
   readonly clock: Clock;
+  /** Klyro's plugin folder, passed as `--plugin-dir` when `sessions.plugin` is on. */
+  readonly pluginDir?: string;
+  /** The Node binary the plugin's hooks and `klyro` shim run with. */
+  readonly node?: string;
 }
 
 export interface StartOptions {
@@ -111,7 +115,7 @@ export class SessionService {
     const worktree = await this.deps.workspaces.ensureWorktree(ref);
     const prompt =
       options.prompt ??
-      `You are the Klyro worker for ${formatIssueRef(ref)}. Read it with \`gh issue view ${ref.number} --repo ${ref.owner}/${ref.repo}\` and deliver it as one pull request from branch ${worktree.branch}.`;
+      `You are the Klyro worker for ${formatIssueRef(ref)}. Load the klyro:worker skill and follow it to deliver this ticket as one pull request from branch ${worktree.branch}.`;
     return this.launch({ name, role: "worker", ref, cwd: worktree.path, worktree, prompt });
   }
 
@@ -127,7 +131,7 @@ export class SessionService {
     await ensurePrivateDir(cwd);
     const prompt =
       options.prompt ??
-      `You are the Klyro manager for the track ${formatIssueRef(ref)}. Read it and its sub-issues with \`gh issue view ${ref.number} --repo ${ref.owner}/${ref.repo}\`.`;
+      `You are the Klyro manager for the track ${formatIssueRef(ref)}. Load the klyro:manager skill and follow it.`;
     return this.launch({ name, role: "manager", ref, cwd, prompt });
   }
 
@@ -240,6 +244,7 @@ export class SessionService {
       ...(role.model !== null ? ["--model", role.model] : []),
       ...(role.effort !== null ? ["--effort", role.effort] : []),
       ...(sessions.permissionMode !== null ? ["--permission-mode", sessions.permissionMode] : []),
+      ...(sessions.plugin && this.deps.pluginDir !== undefined ? ["--plugin-dir", this.deps.pluginDir] : []),
       // `--` ends the options, so a prompt that starts with `-` stays a prompt.
       "--",
       input.prompt,
@@ -260,7 +265,12 @@ export class SessionService {
         name: input.name,
         cwd: input.cwd,
         command,
-        env: { KLYRO_SESSION: input.name, KLYRO_ROLE: input.role, KLYRO_REF: ref },
+        env: {
+          KLYRO_SESSION: input.name,
+          KLYRO_ROLE: input.role,
+          KLYRO_REF: ref,
+          ...(this.deps.node !== undefined ? { KLYRO_NODE: this.deps.node } : {}),
+        },
       });
     } catch (error) {
       // Forget the record only when no session of that name exists.

@@ -50,7 +50,7 @@ This document records what v1 is and why. It is the source of truth for scope. A
   | `klyro:held` | Waiting on the owner (decision or hold). |
   | `klyro:done` | PR merged; the issue is closed. |
 
-- **Brief:** a `<!-- klyro:brief -->` section in the ticket body with `## Goal`, `## Acceptance`, `## Scenario` (optional), `## Out of scope` and `## Accepted edge cases`. A later revision is edited in place; the manager adds a comment saying what changed.
+- **Brief:** a section of the ticket body between `<!-- klyro:brief -->` and `<!-- /klyro:brief -->`, with `## Goal`, `## Acceptance` (a list of checks), `## Scenario` (optional), `## Out of scope` and `## Accepted edge cases`. Text outside the markers is left alone. `klyro brief write` refuses an incomplete brief, and a ticket moves to `klyro:ready` only with a complete one. A later revision is edited in place and needs a note, which Klyro posts as a comment saying what changed.
 - **PR link:** the worker's PR body has `Closes owner/repo#number`, so GitHub closes the ticket on merge.
 
 GitHub is the source of truth. Klyro keeps a local cache of each track for speed and for the web UI, and it rebuilds the cache from GitHub when the two disagree.
@@ -96,7 +96,7 @@ Stored on the track and editable in the Settings view.
 | Sessions | `claude` CLI under tmux | Managers and workers are terminal sessions that Klyro starts, messages, and stops. |
 | Event bus | files under the state directory | The clerk appends events; a manager waits on them with a cheap blocking wait instead of polling with model calls. |
 | Web server | scheduled, kept alive | Serves the web UI and its JSON API on `127.0.0.1`. |
-| Claude Code plugin | inside each session | The `/klyro` and `decision-brief` skills, the rules each Klyro session starts with, and hooks for away mode and question discipline. |
+| Claude Code plugin | inside each session | `plugin/` in this repo, loaded with `--plugin-dir` (setting `sessions.plugin`). The rules each session starts with, the `klyro:manager`, `klyro:worker`, `klyro:brief` and `klyro:klyro` skills, a `klyro` command on the session's PATH, and a guard that refuses merges, approvals, force-pushes and pushes to the default branch (and, for a worker, edits to its brief or labels). Phase 6 adds `decision-brief`; phase 8 adds hooks for away mode and question discipline. |
 
 ### Decision inbox
 

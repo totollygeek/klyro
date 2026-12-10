@@ -8,6 +8,8 @@ export interface FakeIssue {
   repo: string;
   number: number;
   title: string;
+  body: string;
+  comments: string[];
   state: "OPEN" | "CLOSED";
   labels: string[];
   /** Sub-issues, in order, as `owner/repo#n`. */
@@ -65,6 +67,8 @@ export class FakeGitHub {
       repo,
       number: Number(num),
       title: fields.title ?? `Issue ${ref}`,
+      body: fields.body ?? "",
+      comments: fields.comments ?? [],
       state: fields.state ?? "OPEN",
       labels: fields.labels ?? [],
       subIssues: fields.subIssues ?? [],
@@ -256,13 +260,27 @@ export class FakeGitHub {
       const issue = this.issues.get(`${m[1]}/${m[2]}#${m[3]}`.toLowerCase());
       if (issue === undefined) return json(404, { message: "Not Found" });
       if (body?.state === "closed") issue.state = "CLOSED";
+      if (typeof body?.body === "string") issue.body = body.body;
       return json(200, { number: issue.number, state: issue.state.toLowerCase() });
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);
     if (m && method === "GET") {
       const issue = this.issues.get(`${m[1]}/${m[2]}#${m[3]}`.toLowerCase());
       if (issue === undefined) return json(404, { message: "Not Found" });
-      return json(200, { number: issue.number, state: issue.state.toLowerCase(), labels: issue.labels.map((name) => ({ name })) });
+      return json(200, {
+        number: issue.number,
+        title: issue.title,
+        body: issue.body,
+        state: issue.state.toLowerCase(),
+        labels: issue.labels.map((name) => ({ name })),
+      });
+    }
+    m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/comments$/.exec(path);
+    if (m && method === "POST") {
+      const issue = this.issues.get(`${m[1]}/${m[2]}#${m[3]}`.toLowerCase());
+      if (issue === undefined) return json(404, { message: "Not Found" });
+      issue.comments.push(String(body?.body));
+      return json(201, { id: issue.comments.length });
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)\/labels(?:\/(.+))?$/.exec(path);
     if (m) {

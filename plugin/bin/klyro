@@ -1,0 +1,3 @@
+#!/bin/sh
+# Klyro's CLI for sessions: Claude Code puts a plugin's bin/ on the Bash PATH.
+exec "${KLYRO_NODE:-node}" "$(dirname "$0")/../../dist/bin.js" "$@"

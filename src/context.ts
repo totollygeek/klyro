@@ -7,6 +7,7 @@ import { createGitHubClient, fetchViewer, type GitHubClient, type GitHubClientOp
 import { closeIssue, fetchLinkedPulls, squashMerge } from "./github/pulls.js";
 import { Clerk } from "./pipeline/clerk.js";
 import { PipelineRunner } from "./pipeline/runner.js";
+import { pluginDir } from "./plugin/hooks.js";
 import { ClerkStateStore } from "./pipeline/state.js";
 import { SearchCache } from "./github/search-cache.js";
 import { resolveToken } from "./github/token.js";
@@ -65,6 +66,8 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     config,
     stateDir: deps.paths.stateDir,
     clock,
+    pluginDir: pluginDir(),
+    node: process.execPath,
   });
 }
 

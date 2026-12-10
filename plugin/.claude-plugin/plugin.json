@@ -1,0 +1,5 @@
+{
+  "name": "klyro",
+  "version": "0.1.0",
+  "description": "Rules, playbooks and guards for Klyro's manager and worker sessions."
+}

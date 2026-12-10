@@ -1,6 +1,8 @@
 import type { Clock } from "../clock.js";
 import type { GitHubClient } from "../github/client.js";
 import {
+  commentOnIssue,
+  fetchIssueText,
   fetchTicket,
   fetchTrack,
   markTrack,
@@ -8,7 +10,10 @@ import {
   setTicketStatus,
   type TicketWithParent,
   unmarkTrack,
+  updateIssueBody,
 } from "../github/issues.js";
+import { type Brief, BriefMarkerError, extractBrief, parseBrief, withBrief } from "../tickets/brief.js";
+import { readStatus } from "../tickets/status.js";
 import type { SearchCache, SearchResult } from "../github/search-cache.js";
 import type { Track } from "../tickets/model.js";
 import { formatIssueRef, type IssueRef } from "../tickets/ref.js";
@@ -87,6 +92,73 @@ export class TrackService {
 
   setStatus(ref: IssueRef, status: TicketStatus, options: SetStatusOptions = {}): Promise<void> {
     return setTicketStatus(this.deps.client, ref, status, options);
+  }
+
+  /**
+   * Reads a ticket's brief. `brief` is undefined when the body has none;
+   * `problem` says why one that exists does not parse.
+   */
+  async readBrief(ref: IssueRef): Promise<{ text?: string; brief?: Brief; problem?: string }> {
+    const issue = await fetchIssueText(this.deps.client, ref);
+    const found = extractBrief(issue.body);
+    if (found.kind === "none") return {};
+    if (found.kind === "unterminated") return { text: "", problem: new BriefMarkerError().message };
+    try {
+      return { text: found.text, brief: parseBrief(found.text) };
+    } catch (error) {
+      return { text: found.text, problem: (error as Error).message };
+    }
+  }
+
+  /**
+   * Writes a brief into the ticket's body, in place of the old one. A brief
+   * that replaces another needs `note`, which goes into a comment saying what
+   * changed. With `ready`, a ticket in `new` moves to `ready` afterwards.
+   *
+   * Every check runs before anything is written. GitHub has no conditional
+   * update for issue bodies, so the body is read again just before the write
+   * and the write is refused if it changed meanwhile; that narrows the window
+   * for losing someone's edit to the moment of the write.
+   */
+  async writeBrief(ref: IssueRef, text: string, options: { note?: string; ready?: boolean } = {}): Promise<{ revised: boolean; readied: boolean }> {
+    const brief = parseBrief(text);
+    const issue = await fetchIssueText(this.deps.client, ref);
+    const name = formatIssueRef(ref);
+    if (issue.closed) throw new Error(`${name} is closed; reopen it before briefing it`);
+    const revised = extractBrief(issue.body).kind !== "none";
+    const note = options.note?.trim() ?? "";
+    if (revised && note === "") throw new Error(`${name} already has a brief; say what changed with --note, so the worker can see it`);
+    if (options.ready === true) {
+      const status = readStatus(issue.labels, issue.closed);
+      if ((status.status !== "new" && status.status !== "ready") || status.problem !== undefined) {
+        throw new Error(`${name} is ${status.status}${status.problem ? ` (${status.problem})` : ""}; --ready moves only a new ticket`);
+      }
+    }
+    const body = withBrief(issue.body, brief);
+    const again = await fetchIssueText(this.deps.client, ref);
+    if (again.body !== issue.body) throw new Error(`${name}'s body changed while the brief was being written; run the command again`);
+    await updateIssueBody(this.deps.client, ref, body);
+    let readied = false;
+    if (options.ready === true) {
+      try {
+        await setTicketStatus(this.deps.client, ref, "ready", { from: ["new", "ready"] });
+      } catch (error) {
+        const comment = revised ? ` The comment saying what changed was not posted; add it by hand.` : "";
+        throw new Error(
+          `the brief of ${name} was written, but the ticket could not be made ready (${(error as Error).message}); run \`klyro ticket status ${name} ready\`.${comment}`,
+        );
+      }
+      readied = true;
+    }
+    if (revised) {
+      try {
+        await commentOnIssue(this.deps.client, ref, `Klyro: the brief was revised. ${note}`);
+      } catch (error) {
+        const state = readied ? " The ticket is ready." : "";
+        throw new Error(`the brief of ${name} was revised, but the comment saying what changed failed (${(error as Error).message}); add it by hand.${state}`);
+      }
+    }
+    return { revised, readied };
   }
 }
 
