@@ -12,6 +12,8 @@ export interface RunOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Written to the program's standard input, which is then closed; without it stdin stays open. */
   readonly input?: string;
+  /** Working directory; the caller's when omitted. */
+  readonly cwd?: string;
 }
 
 /** Runs a program without a shell. Never throws for a non-zero exit. */
@@ -22,7 +24,7 @@ export const runProcess: Runner = (program, args, options = {}) =>
     const child = execFile(
       program,
       [...args],
-      { timeout: options.timeoutMs ?? 30_000, env: options.env ?? process.env, maxBuffer: 16 * 1024 * 1024 },
+      { timeout: options.timeoutMs ?? 30_000, env: options.env ?? process.env, ...(options.cwd !== undefined ? { cwd: options.cwd } : {}), maxBuffer: 16 * 1024 * 1024 },
       (error, stdout, stderr) => {
         if (error === null) {
           resolve({ code: 0, stdout, stderr });

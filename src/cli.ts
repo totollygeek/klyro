@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Command } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
@@ -12,9 +13,12 @@ import { registerTrackCommands } from "./commands/tracks.js";
 import { type ContextDeps, settingsService } from "./context.js";
 import { registerExtraCommands } from "./commands/extras.js";
 import { runProcess } from "./exec.js";
-import type { InstallDeps } from "./install.js";
 import { resolvePaths } from "./paths.js";
 import { detectPlatform } from "./platform/index.js";
+import { type InstallDeps, JOBS } from "./install.js";
+import { LockTimeoutError, withLock } from "./lock.js";
+import { systemClock } from "./clock.js";
+import { runUpdate, UpdateError } from "./update.js";
 
 function packageVersion(): string {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -31,6 +35,8 @@ export interface ProgramDeps extends ContextDeps {
   readonly install?: InstallDeps;
   /** Reads standard input; tests pass the text. */
   readonly stdin?: () => Promise<string>;
+  /** The clone Klyro runs from; tests pass a temporary one. */
+  readonly root?: string;
   /** Keeps `klyro inbox serve` running; tests resolve it at once. */
   readonly untilStopped?: () => Promise<void>;
 }
@@ -56,8 +62,12 @@ function defaultDeps(): ProgramDeps {
   };
 }
 
+/** The clone Klyro runs from, two folders up from dist/cli.js. */
+const CLONE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+
 export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   const { paths } = deps;
+  const root = deps.root ?? CLONE_ROOT;
   const program = new Command()
     .name("klyro")
     .description("Takes GitHub issues from a brief to a merged pull request with Claude Code sessions.")
@@ -74,6 +84,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
         run: deps.run,
         platform: process.platform,
         nodeVersion: process.version,
+        root,
       });
       deps.out(`${options.json ? JSON.stringify(results, null, 2) : formatReport(results)}\n`);
       if (results.some((r) => r.status === "fail")) deps.fail();
@@ -122,6 +133,41 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     bin: fileURLToPath(new URL("./bin.js", import.meta.url)),
   };
   registerPipelineCommands(program, deps, { out: deps.out, fail: deps.fail, install });
+
+  program
+    .command("update")
+    .description("Pull the branch this clone tracks, build it, swap it in and re-install the jobs")
+    .option("--force", "rebuild even when the clone and its build are current")
+    .action(async (options: { force?: boolean }) => {
+      const klyro = (args: readonly string[]) => deps.run(install.node, [join(root, "dist", "bin.js"), ...args], { timeoutMs: 120_000 });
+      try {
+        const result = await withLock(join(paths.stateDir, "update.lock"), { clock: systemClock, waitMs: 0 }, () =>
+          runUpdate({
+            root,
+            run: deps.run,
+            out: (line) => deps.out(`${line}\n`),
+            build: (dir) => deps.run(join(dir, "zuke"), ["smoke"], { cwd: dir, timeoutMs: 30 * 60_000 }),
+            klyro,
+            // The runner and clerk skip a run while these are held, and an update waits for a run in progress.
+            quiet: (fn) =>
+              withLock(join(paths.stateDir, "runner.lock"), { clock: systemClock }, () =>
+                withLock(join(paths.stateDir, "clerk.lock"), { clock: systemClock }, fn),
+              ),
+            jobsInstalled: async () => {
+              const scheduler = install.scheduler();
+              const statuses = await Promise.all(JOBS.map((job) => scheduler.status(job.name)));
+              return statuses.some((status) => status.installed);
+            },
+            ...(options.force === true ? { force: true } : {}),
+          }),
+        );
+        if (result.doctorFailed) deps.fail();
+      } catch (error) {
+        if (!(error instanceof UpdateError) && !(error instanceof LockTimeoutError)) throw error;
+        deps.out(`klyro update: ${error.message}\n`);
+        deps.fail();
+      }
+    });
   registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
   registerExtraCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerDecisionCommands(program, deps, {

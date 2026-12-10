@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { rm, stat, writeFile } from "node:fs/promises";
+import { realpath, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "./config.js";
 import type { Runner } from "./exec.js";
@@ -10,6 +10,7 @@ import type { Env, KlyroPaths } from "./paths.js";
 import { JOBS, LINGER_HINT } from "./install.js";
 import { detectPlatform } from "./platform/index.js";
 import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from "./snapshot.js";
+import { readBuildStamp, short } from "./update.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -29,6 +30,8 @@ export interface DoctorDeps {
   readonly home?: string;
   /** Now, in epoch ms; tests pass a fixed time. */
   readonly now?: number;
+  /** The clone Klyro runs from; with it, doctor checks the clone and its build are current. */
+  readonly root?: string;
   /** Lets tests reach a fake GitHub. */
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
 }
@@ -95,6 +98,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
     guard("snapshots", () => checkSnapshots(deps)),
+    ...(deps.root !== undefined ? [guard("klyro", () => checkFreshness(deps, deps.root as string))] : []),
     checkGitHub(deps),
   ];
   return Promise.all(checks);
@@ -130,6 +134,35 @@ async function checkSnapshots(deps: DoctorDeps): Promise<Omit<CheckResult, "name
     return { status: "warn", detail: `the newest, ${newest.name}, is ${Math.floor(age / (24 * 60 * 60_000))} days old; check the daily job's log` };
   }
   return { status: "ok", detail: `${newest.name} in ${dir}` };
+}
+
+/** Warns when the clone is behind the branch it tracks, or dist/ was built from another commit. */
+async function checkFreshness(deps: DoctorDeps, root: string): Promise<Omit<CheckResult, "name">> {
+  // Never stop at a password, passphrase or host-key prompt: doctor runs unattended too.
+  const env = { ...deps.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" };
+  const git = (...args: string[]) => deps.run("git", ["-C", root, ...args], { timeoutMs: 20_000, env });
+  const top = await git("rev-parse", "--show-toplevel");
+  const isClone =
+    top.code === 0 && (await realpath(top.stdout.trim()).catch(() => "")) === (await realpath(root).catch(() => root));
+  if (!isClone) return { status: "ok", detail: `${root} is not a git checkout; not checked` };
+  const commit = (await git("rev-parse", "HEAD")).stdout.trim();
+  const warnings: string[] = [];
+  const upstream = await git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}");
+  let tracking = "";
+  if (upstream.code === 0) {
+    const name = upstream.stdout.trim();
+    const fetched = await git("fetch", "--quiet");
+    const behind = await git("rev-list", "--count", "HEAD..@{u}");
+    const count = Number(behind.stdout.trim());
+    const stale = fetched.code === 0 ? "" : " as last fetched (could not fetch it now)";
+    if (behind.code === 0 && count > 0) warnings.push(`${count} ${count === 1 ? "commit" : "commits"} behind ${name}${stale}; run \`klyro update\``);
+    tracking = `, tracking ${name}${fetched.code === 0 ? "" : " (could not fetch it)"}`;
+  }
+  const stamp = await readBuildStamp(root);
+  if (stamp === undefined) warnings.push("dist/ has no build stamp; run `klyro update`");
+  else if (stamp.commit !== commit) warnings.push(`dist/ was built from ${short(stamp.commit)} but the checkout is at ${short(commit)}; run \`klyro update\``);
+  if (warnings.length > 0) return { status: "warn", detail: warnings.join("; ") };
+  return { status: "ok", detail: `${short(commit)} in ${root}${tracking}${stamp?.dirty === true ? ", built with local changes" : ""}` };
 }
 
 async function checkGitHub(deps: DoctorDeps): Promise<CheckResult> {

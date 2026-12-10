@@ -132,3 +132,60 @@ describe("formatReport", () => {
     ).toBe("ok    node    v22\nFAIL  github  no token");
   });
 });
+
+describe("doctor's klyro check", () => {
+  const HEAD = "a".repeat(40);
+  const OLD = "b".repeat(40);
+
+  async function freshness(answers: { behind?: string; upstream?: boolean; fetch?: boolean; git?: boolean; stamp?: object | undefined }) {
+    const root = dirname((await tempPaths()).configDir);
+    if (answers.stamp !== undefined) {
+      await mkdir(join(root, "dist"), { recursive: true });
+      await writeFile(join(root, "dist", "build.json"), JSON.stringify(answers.stamp));
+    }
+    const run = fakeRunner((program, args) => {
+      if (program !== "git") return allToolsWork(program);
+      if (answers.git === false) return { code: 128, stderr: "fatal: not a git repository" };
+      const command = args.slice(2).join(" ");
+      if (command === "rev-parse --show-toplevel") return { code: 0, stdout: `${root}\n` };
+      if (command === "rev-parse HEAD") return { code: 0, stdout: `${HEAD}\n` };
+      if (command.startsWith("rev-parse --abbrev-ref")) return answers.upstream === false ? { code: 128, stderr: "no upstream" } : { code: 0, stdout: "origin/main\n" };
+      if (command === "fetch --quiet") return answers.fetch === false ? { code: 128, stderr: "offline" } : { code: 0 };
+      if (command === "rev-list --count HEAD..@{u}") return { code: 0, stdout: `${answers.behind ?? "0"}\n` };
+      return allToolsWork(program);
+    }).run;
+    const results = await runDoctor(await deps({ run, root }));
+    return { root, check: results.find((r) => r.name === "klyro") };
+  }
+
+  it("is ok on a current clone and build", async () => {
+    const { root, check } = await freshness({ stamp: { commit: HEAD, dirty: false } });
+    expect(check).toEqual({ name: "klyro", status: "ok", detail: `aaaaaaa in ${root}, tracking origin/main` });
+  });
+
+  it("warns when the clone is behind or dist/ is from another commit", async () => {
+    const { check } = await freshness({ behind: "3", stamp: { commit: OLD, dirty: false } });
+    expect(check?.status).toBe("warn");
+    expect(check?.detail).toBe(
+      "3 commits behind origin/main; run `klyro update`; dist/ was built from bbbbbbb but the checkout is at aaaaaaa; run `klyro update`",
+    );
+  });
+
+  it("warns on a build with no stamp, and says when the remote could not be fetched", async () => {
+    expect((await freshness({ fetch: false })).check?.detail).toBe("dist/ has no build stamp; run `klyro update`");
+    const offline = await freshness({ fetch: false, stamp: { commit: HEAD, dirty: true } });
+    expect(offline.check?.detail).toBe(`aaaaaaa in ${offline.root}, tracking origin/main (could not fetch it), built with local changes`);
+  });
+
+  it("says a behind count may be stale when the fetch failed", async () => {
+    const { check } = await freshness({ behind: "1", fetch: false, stamp: { commit: HEAD, dirty: false } });
+    expect(check?.detail).toBe("1 commit behind origin/main as last fetched (could not fetch it now); run `klyro update`");
+  });
+
+  it("skips a folder that is not a git checkout and a branch with no upstream", async () => {
+    const plain = await freshness({ git: false });
+    expect(plain.check).toEqual({ name: "klyro", status: "ok", detail: `${plain.root} is not a git checkout; not checked` });
+    const local = await freshness({ upstream: false, stamp: { commit: HEAD, dirty: false } });
+    expect(local.check?.detail).toBe(`aaaaaaa in ${local.root}`);
+  });
+});
