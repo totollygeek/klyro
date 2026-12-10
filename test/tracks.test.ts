@@ -313,6 +313,7 @@ describe("klyro track and ticket commands", () => {
         fail: () => {
           failed = true;
         },
+        interactive: async () => 0,
         github: { fetch: gh.fetch, throttle: false },
         clock: new FakeClock(),
       });

@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { Command } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
+import { registerSessionCommands } from "./commands/sessions.js";
 import { registerTrackCommands } from "./commands/tracks.js";
 import type { ContextDeps } from "./context.js";
 import { runProcess } from "./exec.js";
@@ -16,6 +18,8 @@ export interface ProgramDeps extends ContextDeps {
   readonly out: (text: string) => void;
   /** Marks the run as failed (exit code 1) without stopping it. */
   readonly fail: () => void;
+  /** Runs a program attached to this terminal and resolves with its exit code. */
+  readonly interactive: (argv: readonly string[]) => Promise<number>;
 }
 
 function defaultDeps(): ProgramDeps {
@@ -27,6 +31,15 @@ function defaultDeps(): ProgramDeps {
     fail: () => {
       process.exitCode = 1;
     },
+    interactive: ([program = "", ...args]) =>
+      new Promise((resolve) => {
+        // Without TMUX, attaching from inside the owner's own tmux is not refused as nesting.
+        const env = { ...process.env };
+        delete env.TMUX;
+        const child = spawn(program, args, { stdio: "inherit", env });
+        child.on("error", () => resolve(127));
+        child.on("exit", (code) => resolve(code ?? 1));
+      }),
   };
 }
 
@@ -89,6 +102,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     });
 
   registerTrackCommands(program, deps, { out: deps.out, fail: deps.fail });
+  registerSessionCommands(program, deps, { out: deps.out, fail: deps.fail, interactive: deps.interactive });
 
   return program;
 }

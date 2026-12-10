@@ -5,7 +5,8 @@ export interface IssueRef {
   readonly number: number;
 }
 
-const NAME = "[A-Za-z0-9_.-]+";
+// GitHub names never start with "-", and refusing one keeps it from reading as a flag.
+const NAME = "[A-Za-z0-9_.][A-Za-z0-9_.-]*";
 const SHORT = new RegExp(`^(${NAME})/(${NAME})#(\\d+)$`);
 const URL_FORM = new RegExp(`^https://github\\.com/(${NAME})/(${NAME})/issues/(\\d+)/?(?:[?#].*)?$`);
 
