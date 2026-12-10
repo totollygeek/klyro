@@ -14,6 +14,7 @@ const storedSwitchesSchema = z.strictObject({
   autoMerge: z.boolean().optional(),
   requireSignature: z.boolean().optional(),
   scenarioBeforeMerge: z.boolean().optional(),
+  requireBriefReview: z.boolean().optional(),
   paused: z.boolean().optional(),
   readyFloor: z.number().int().min(0).max(50).optional(),
 });
@@ -27,6 +28,7 @@ export const DEFAULT_SWITCHES: TrackSwitches = {
   autoMerge: false,
   requireSignature: true,
   scenarioBeforeMerge: false,
+  requireBriefReview: true,
   paused: false,
   readyFloor: 2,
 };

@@ -135,6 +135,7 @@ export interface SwitchValues {
   readonly autoMerge: boolean;
   readonly requireSignature: boolean;
   readonly scenarioBeforeMerge: boolean;
+  readonly requireBriefReview: boolean;
   readonly paused: boolean;
   readonly readyFloor: number;
 }
@@ -177,7 +178,7 @@ export const WEB_CONFIG_KEYS = [
 ] as const;
 export type WebConfigKey = (typeof WEB_CONFIG_KEYS)[number];
 
-export const SWITCHES = ["autoMerge", "requireSignature", "scenarioBeforeMerge", "paused", "readyFloor"] as const;
+export const SWITCHES = ["autoMerge", "requireSignature", "scenarioBeforeMerge", "requireBriefReview", "paused", "readyFloor"] as const;
 export type SwitchKey = (typeof SWITCHES)[number];
 
 export type SettingsChange =

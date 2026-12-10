@@ -67,13 +67,13 @@ new ──brief──▶ ready ──claim──▶ working ──PR──▶ re
 ```
 
 1. **Brief.** The manager writes the brief, checks its facts and reviews it with the two helpers (see "Brief review"), fixes or declines each finding, and moves the ticket to `klyro:ready` with the review record.
-2. **Claim.** The runner picks the top startable `ready` ticket of an active track, while the number of working sessions stays under `max_working_sessions`. It labels the ticket `klyro:working` and starts a worker.
+2. **Claim.** The runner picks the top startable `ready` ticket of an active track whose brief is complete and, with `require_brief_review` on, reviewed as it stands (a ready label set by hand or a brief edited after its review is skipped), while the number of working sessions stays under `max_working_sessions`. It labels the ticket `klyro:working` and starts a worker.
 3. **Work.** The worker works in its own git worktree, opens one PR, and works through the AI reviewer's findings. If the brief has a `## Scenario` and the track's `scenario_before_merge` switch is on, a fresh helper runs it before the PR counts as ready.
 4. **Review.** The ticket waits on CI and approvals.
 5. **Merge.** The clerk squash-merges a PR that is green and approved: not a draft, its checks passed on the head commit, an approval given on the head commit with no request for changes standing, and GitHub's merge state clean. It counts only PRs the owner's GitHub login opened, and only approvals from reviewers with write access other than the author. It merges only a PR that closes one ticket, only into the repo's default branch, and only after the PR has stayed ready on one head for two minutes. The merge names the head commit, so a later push makes GitHub refuse it. The clerk never updates a branch that is behind; the worker does. On a track with `auto_merge` off, or a ticket labelled `klyro:ask-before-merge`, it asks the owner in the decision inbox first.
 6. **Done.** GitHub closes the ticket on merge. The clerk labels it `klyro:done` and tells the manager.
 
-Events go to the track's manager (see "Components"): `claimed`, `claim-failed`, `pr-opened`, `ci-failed`, `changes-requested`, `conflicts`, `merge-needs-approval`, `merge-blocked`, `merge-failed`, `merged`, `pr-closed`, `worker-gone`, `ready-low`, `decision-answered`, and the session watch's `worker-question`, `worker-waiting`, `worker-idle` and `worker-quiet` (see "Session watch"). Each is sent once per cause; one about a PR's head is sent again after a new push. A held merge is asked in the decision inbox as a question about the PR at its current head; a new push withdraws it and asks again. On a track with `require_signature` on, only a passkey-signed "merge" answer releases it. Where it is off, a plain answer or `klyro ticket approve-merge owner/repo#n` does.
+Events go to the track's manager (see "Components"): `claimed`, `claim-failed`, `pr-opened`, `ci-failed`, `changes-requested`, `conflicts`, `merge-needs-approval`, `merge-blocked`, `merge-failed`, `merged`, `pr-closed`, `worker-gone`, `ready-low`, `decision-answered`, `brief-not-reviewed` (the runner skipped a ready ticket whose brief is not reviewed as it stands; once per ticket and brief text), and the session watch's `worker-question`, `worker-waiting`, `worker-idle` and `worker-quiet` (see "Session watch"). Each is sent once per cause; one about a PR's head is sent again after a new push. A held merge is asked in the decision inbox as a question about the PR at its current head; a new push withdraws it and asks again. On a track with `require_signature` on, only a passkey-signed "merge" answer releases it. Where it is off, a plain answer or `klyro ticket approve-merge owner/repo#n` does.
 
 ### Session watch
 
@@ -95,6 +95,7 @@ Stored on the track and editable in the Settings view.
 | `auto_merge` | `false` | Merge green and approved PRs without asking. |
 | `require_signature` | `true` | An "ask me first" answer needs a passkey signature. |
 | `scenario_before_merge` | `false` | Run the brief's scenario before the PR counts as ready. |
+| `require_brief_review` | `true` | The runner claims a ready ticket only when its brief passes the write checks and its review marker matches the brief as it stands. Turn it off for a track whose tickets were readied before brief review existed. |
 | `paused` | `false` | The runner claims nothing on this track. |
 | `ready_floor` | `2` | The clerk wakes the manager when fewer startable tickets remain. |
 

@@ -199,6 +199,7 @@ describe("TrackRegistry", () => {
       autoMerge: false,
       requireSignature: true,
       scenarioBeforeMerge: false,
+      requireBriefReview: true,
       paused: false,
       readyFloor: 2,
     });
@@ -285,7 +286,7 @@ describe("formatTrack", () => {
     const entry = {
       ref: track.ref,
       addedAt: "2026-12-10T00:00:00.000Z",
-      switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, paused: false, readyFloor: 2 },
+      switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, requireBriefReview: true, paused: false, readyFloor: 2 },
     };
     expect(formatTrack({ track, fresh: true, entry })).toContain("next: octo/lib#4\n");
     expect(formatTrack({ track, fresh: false, entry })).toContain("next: octo/lib#4 (from the cached copy; may be out of date)");

@@ -18,6 +18,7 @@ import { PipelineRunner } from "../src/pipeline/runner.js";
 import { ClerkStateStore } from "../src/pipeline/state.js";
 import type { JobSpec, Scheduler } from "../src/platform/types.js";
 import type { SessionView } from "../src/sessions/service.js";
+import { briefHash, parseBrief, withBrief } from "../src/tickets/brief.js";
 import { parseIssueRef, type IssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
 import { TrackService } from "../src/tracks/service.js";
@@ -27,7 +28,14 @@ import { FakeClock, tempDir, tempPaths } from "./helpers.js";
 const TRACK = "o/r#1";
 const HEAD = "a".repeat(40);
 const NEW_HEAD = "b".repeat(40);
-const BRIEFED = "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
+/** A brief from before `## Security` and review existed: readable, but not reviewed. */
+const OLD_BRIEF = "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
+const BRIEF = parseBrief(
+  "## Goal\n\nG\n\n## Acceptance\n\n- `klyro x` prints y\n\n## Security\n\nNone: the change only rewords a help line.\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.",
+  "write",
+);
+/** A written and reviewed brief: what the runner claims. */
+const BRIEFED = withBrief("", BRIEF, briefHash(BRIEF));
 
 /** A track o/r#1 with tickets o/r#2..; the labels Klyro needs already exist. */
 async function world(tickets: Record<string, string[]> = {}, switches: Record<string, string> = {}, options: { inbox?: boolean } = {}) {
@@ -191,6 +199,44 @@ describe("runner", () => {
     expect(outcome.notes.find((n) => n.startsWith("o/r#3: not claimed:"))).toMatch(/Acceptance" is missing/);
     expect(w.labels("o/r#2")).toEqual(["klyro:ready"]);
     expect(w.labels("o/r#3")).toEqual(["klyro:ready"]);
+  });
+
+  it("skips a ready ticket whose brief is not reviewed as it stands, and tells the manager once per brief text", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"], "o/r#3": ["klyro:ready"], "o/r#4": ["klyro:ready"] });
+    // Labelled ready by hand with a brief from before review; one edited on GitHub after its review.
+    w.gh.issue("o/r#2").body = OLD_BRIEF;
+    w.gh.issue("o/r#3").body = BRIEFED.replace("rewords a help line", "rewords two help lines");
+    const outcome = await w.runner().run();
+    expect(outcome).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#4")] });
+    if (outcome.kind !== "ran") throw new Error("expected a run");
+    expect(outcome.notes.find((n) => n.startsWith("o/r#2: not claimed:"))).toMatch(/brief not reviewed: it does not pass the write checks: "## Security" is missing/);
+    expect(outcome.notes).toContain("o/r#3: not claimed: brief not reviewed: it changed after its review");
+    expect(w.labels("o/r#2")).toEqual(["klyro:ready"]);
+    expect(w.labels("o/r#3")).toEqual(["klyro:ready"]);
+    const told = (await w.log()).filter((e) => e.type === "brief-not-reviewed");
+    expect(told.map((e) => e.ticket)).toEqual(["o/r#2", "o/r#3"]);
+    expect(told[1]?.detail).toContain("--reviewed <record>");
+
+    // Later runs skip them again but say nothing new.
+    await w.runner().run();
+    await w.runner().peek();
+    expect((await w.log()).filter((e) => e.type === "brief-not-reviewed")).toHaveLength(2);
+
+    // A new edit is a new brief text: the manager hears again.
+    w.gh.issue("o/r#3").body = w.gh.issue("o/r#3").body.replace("two help lines", "three help lines");
+    await w.runner().run();
+    expect((await w.log()).filter((e) => e.type === "brief-not-reviewed").map((e) => e.ticket)).toEqual(["o/r#2", "o/r#3", "o/r#3"]);
+
+    // Reviewed again: claimed.
+    w.gh.issue("o/r#3").body = BRIEFED;
+    expect(await w.runner().run()).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#3")] });
+  });
+
+  it("claims an unreviewed but complete brief on a track with requireBriefReview off", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] }, { requireBriefReview: "false" });
+    w.gh.issue("o/r#2").body = OLD_BRIEF;
+    expect(await w.runner().run()).toMatchObject({ kind: "ran", claimed: [parseIssueRef("o/r#2")] });
+    expect((await w.log()).map((e) => e.type)).toEqual(["claimed"]);
   });
 
   it("does not claim a ticket whose brief has no end marker", async () => {

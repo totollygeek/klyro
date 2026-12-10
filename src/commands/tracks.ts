@@ -74,7 +74,7 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
 
   track
     .command("set <issue> <switch> <value>")
-    .description("Set a track switch: autoMerge, requireSignature, scenarioBeforeMerge, paused, readyFloor")
+    .description("Set a track switch: autoMerge, requireSignature, scenarioBeforeMerge, requireBriefReview, paused, readyFloor")
     .action(async (issue: string, name: string, value: string) => {
       const ref = parseIssueRef(issue);
       const { switches } = await settingsService(deps).setSwitch(formatIssueRef(ref), name, value, "cli");
