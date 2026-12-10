@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
 import { ensurePrivateDir } from "../fsutil.js";
+import { withLock } from "../lock.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import type { Workspaces } from "./git.js";
 import type { Role, SessionRecord, SessionRegistry } from "./registry.js";
@@ -14,7 +16,7 @@ export class SessionError extends Error {
   }
 }
 
-export type SessionState = "running" | "needs-trust" | "exited" | "gone";
+export type SessionState = "running" | "needs-trust" | "needs-attention" | "exited" | "gone";
 
 /**
  * Claude Code asks once per repo whether to trust a folder it has not seen,
@@ -24,12 +26,22 @@ export type SessionState = "running" | "needs-trust" | "exited" | "gone";
  */
 const TRUST_PROMPT = /Yes, I trust this folder|Do you trust the files in this folder/;
 
+/**
+ * Any other Claude Code menu waiting for a choice (a tool permission, a
+ * confirmation). An Enter from `send` would pick its default, which may
+ * approve a tool call nobody read or end the session, so nothing is sent.
+ */
+const MENU_PROMPT = /Enter to confirm|Do you want to proceed|❯\s*\d+\.\s/;
+
+/** States in which a worker holds a working slot. */
+const LIVE: ReadonlySet<SessionState> = new Set(["running", "needs-trust", "needs-attention"]);
+
 export interface SessionView {
   readonly record: SessionRecord;
   /**
    * running: the program is up; needs-trust: Claude Code waits for the owner
-   * to trust the folder; exited: it ended and its screen is kept; gone: no
-   * tmux session.
+   * to trust the folder; needs-attention: another Claude Code menu waits for
+   * a choice; exited: it ended and its screen is kept; gone: no tmux session.
    */
   readonly state: SessionState;
   readonly exitCode?: number;
@@ -64,17 +76,32 @@ export interface StopOptions {
 export class SessionService {
   constructor(private readonly deps: SessionServiceDeps) {}
 
+  /**
+   * tmux reserves `.` and `:` in targets, so names keep to a plain set. The
+   * readable part can be the same for two issues (`a-b/c#1`, `a/b-c#1`), so
+   * a short hash of the issue keeps each name to one issue.
+   */
   static nameFor(role: Role, ref: IssueRef): string {
-    // tmux reserves `.` and `:` in targets; keep names to a plain set.
+    const key = formatIssueRef(ref).toLowerCase();
     const slug = `${ref.owner}-${ref.repo}-${ref.number}`.toLowerCase().replace(/[^a-z0-9_-]/g, "-");
-    return `klyro-${role}-${slug}`;
+    const hash = createHash("sha256").update(key).digest("hex").slice(0, 6);
+    return `klyro-${role}-${slug}-${hash}`;
+  }
+
+  /** One start or stop at a time across every klyro process. */
+  private locked<T>(fn: () => Promise<T>): Promise<T> {
+    return withLock(join(this.deps.stateDir, "sessions.lock"), { clock: this.deps.clock }, fn);
   }
 
   /** Starts the worker for a ticket in the ticket's own worktree. */
-  async startWorker(ref: IssueRef, options: StartOptions = {}): Promise<SessionView> {
+  startWorker(ref: IssueRef, options: StartOptions = {}): Promise<SessionView> {
+    return this.locked(() => this.startWorkerLocked(ref, options));
+  }
+
+  private async startWorkerLocked(ref: IssueRef, options: StartOptions): Promise<SessionView> {
     const name = SessionService.nameFor("worker", ref);
     await this.refuseIfRunning(name);
-    const working = (await this.list()).filter((v) => v.record.role === "worker" && v.state === "running").length;
+    const working = (await this.list()).filter((v) => v.record.role === "worker" && LIVE.has(v.state)).length;
     const limit = this.deps.config.maxWorkingSessions;
     if (working >= limit) {
       throw new SessionError(
@@ -89,7 +116,11 @@ export class SessionService {
   }
 
   /** Starts the manager for a track, in its own folder under the state directory. */
-  async startManager(ref: IssueRef, options: StartOptions = {}): Promise<SessionView> {
+  startManager(ref: IssueRef, options: StartOptions = {}): Promise<SessionView> {
+    return this.locked(() => this.startManagerLocked(ref, options));
+  }
+
+  private async startManagerLocked(ref: IssueRef, options: StartOptions): Promise<SessionView> {
     const name = SessionService.nameFor("manager", ref);
     await this.refuseIfRunning(name);
     const cwd = join(this.deps.stateDir, "managers", ref.owner.toLowerCase(), ref.repo.toLowerCase(), String(ref.number));
@@ -107,10 +138,14 @@ export class SessionService {
     return Promise.all(records.map((record) => this.withTrust(view(record, byName.get(record.name)))));
   }
 
+  /** Reads only the bottom of the visible screen, where Claude Code draws its menus. */
   private async withTrust(v: SessionView): Promise<SessionView> {
     if (v.state !== "running") return v;
-    const screen = await this.deps.tmux.capture(v.record.name, 60).catch(() => "");
-    return TRUST_PROMPT.test(screen) ? { ...v, state: "needs-trust" } : v;
+    const screen = await this.deps.tmux.capture(v.record.name).catch(() => "");
+    const bottom = screen.trimEnd().split("\n").slice(-25).join("\n");
+    if (TRUST_PROMPT.test(bottom)) return { ...v, state: "needs-trust" };
+    if (MENU_PROMPT.test(bottom)) return { ...v, state: "needs-attention" };
+    return v;
   }
 
   /** Finds a session by its name, or by the ticket or track it runs. */
@@ -140,6 +175,11 @@ export class SessionService {
         `${session.record.name} waits for you to trust its folder; \`klyro session attach ${session.record.name}\` and answer Claude Code's prompt first`,
       );
     }
+    if (session.state === "needs-attention") {
+      throw new SessionError(
+        `${session.record.name} shows a Claude Code menu waiting for a choice; \`klyro session attach ${session.record.name}\` and answer it first`,
+      );
+    }
     if (session.state !== "running") throw new SessionError(`${session.record.name} is ${session.state}; start it again first`);
     await this.deps.tmux.send(session.record.name, text);
     return session;
@@ -157,7 +197,11 @@ export class SessionService {
    * committed, and then the session is still ended but stays listed, so
    * nothing is lost and stopping again with `force` or `keepWorktree` finishes.
    */
-  async stop(nameOrRef: string, options: StopOptions = {}): Promise<SessionView> {
+  stop(nameOrRef: string, options: StopOptions = {}): Promise<SessionView> {
+    return this.locked(() => this.stopLocked(nameOrRef, options));
+  }
+
+  private async stopLocked(nameOrRef: string, options: StopOptions): Promise<SessionView> {
     const session = await this.find(nameOrRef);
     await this.deps.tmux.kill(session.record.name);
     const { worktree } = session.record;
@@ -219,7 +263,9 @@ export class SessionService {
         env: { KLYRO_SESSION: input.name, KLYRO_ROLE: input.role, KLYRO_REF: ref },
       });
     } catch (error) {
-      await this.deps.registry.remove(input.name);
+      // Forget the record only when no session of that name exists.
+      const live = await this.deps.tmux.list().catch(() => []);
+      if (!live.some((s) => s.name === input.name)) await this.deps.registry.remove(input.name);
       throw error;
     }
     return { record, state: "running" };

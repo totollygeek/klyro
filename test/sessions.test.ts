@@ -15,24 +15,25 @@ import { FakeClock, fakeRunner, tempDir, tempPaths } from "./helpers.js";
 describe("Tmux", () => {
   it("starts a detached session on Klyro's own server, running the command without a shell", async () => {
     const { run, calls } = fakeRunner(() => ({ code: 0 }));
-    await new Tmux(run, new FakeClock()).newSession({
+    await new Tmux(run, new FakeClock(), {}).newSession({
       name: "klyro-worker-o-r-1",
       cwd: "/w",
       command: ["claude", "--", "hello; rm -rf /"],
       env: { KLYRO_ROLE: "worker" },
     });
-    expect(calls[0]?.args).toEqual([
+    expect(calls[0]?.args).toEqual(["-L", "klyro", "show-environment", "-g"]);
+    expect(calls[1]?.args).toEqual([
       "-L", "klyro", "new-session", "-d", "-s", "klyro-worker-o-r-1", "-c", "/w", "-x", "200", "-y", "50",
       "-e", "KLYRO_ROLE=worker", "--", "claude", "--", "hello; rm -rf /",
     ]);
-    expect(calls[1]?.args).toEqual(["-L", "klyro", "set-option", "-w", "-t", "=klyro-worker-o-r-1:", "remain-on-exit", "on"]);
+    expect(calls[2]?.args).toEqual(["-L", "klyro", "set-option", "-w", "-t", "=klyro-worker-o-r-1:", "remain-on-exit", "on"]);
   });
 
   it("reads running and exited sessions, and none when the server is down", async () => {
     let stdout = "a|0||1765368000\nb|1|3|1765368060\n";
     let code = 0;
     let stderr = "";
-    const tmux = new Tmux(fakeRunner(() => ({ code, stdout, stderr })).run, new FakeClock());
+    const tmux = new Tmux(fakeRunner(() => ({ code, stdout, stderr })).run, new FakeClock(), {});
     expect(await tmux.list()).toEqual([
       { name: "a", alive: true, createdAt: "2025-12-10T12:00:00.000Z" },
       { name: "b", alive: false, exitCode: 3, createdAt: "2025-12-10T12:01:00.000Z" },
@@ -46,23 +47,44 @@ describe("Tmux", () => {
   it("sends a message as one bracketed paste, then Enter", async () => {
     const { run, calls } = fakeRunner(() => ({ code: 0 }));
     const clock = new FakeClock();
-    await new Tmux(run, clock).send("s", "line one\nline two Enter C-c");
+    await new Tmux(run, clock, {}).send("s", "line one\nline two Enter C-c");
+    const buffer = calls[0]?.args[4] ?? "";
+    expect(buffer).toMatch(/^klyro-[0-9a-f]{12}$/);
     expect(calls.map((c) => c.args.slice(2))).toEqual([
-      ["set-buffer", "-b", "klyro-s", "--", "line one\nline two Enter C-c"],
-      ["paste-buffer", "-p", "-d", "-b", "klyro-s", "-t", "=s:"],
+      ["set-buffer", "-b", buffer, "--", "line one\nline two Enter C-c"],
+      ["paste-buffer", "-p", "-d", "-b", buffer, "-t", "=s:"],
       ["send-keys", "-t", "=s:", "Enter"],
     ]);
     expect(clock.sleeps).toEqual([300]);
   });
 
+  it("gives sessions a clean environment: no Claude Code or tmux variables, PATH from this call", async () => {
+    const calls: Array<{ args: readonly string[]; env: NodeJS.ProcessEnv | undefined }> = [];
+    const run: Runner = async (_program, args, options) => {
+      calls.push({ args, env: options?.env });
+      if (args[2] === "show-environment") return { code: 0, stdout: "CLAUDECODE=1\nHOME=/h\n-CLAUDE_CODE_SESSION_ID\nTMUX_PANE=%1\n", stderr: "" };
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const env = { PATH: "/opt/bin:/bin", HOME: "/h", CLAUDECODE: "1", CLAUDE_CODE_SESSION_ID: "abc", TMUX: "/tmp/x,1,0" };
+    await new Tmux(run, new FakeClock(), env).newSession({ name: "s", cwd: "/", command: ["claude"] });
+    expect(calls.every((c) => c.env !== undefined && Object.keys(c.env).sort().join() === "HOME,PATH")).toBe(true);
+    expect(calls.filter((c) => c.args[2] === "set-environment").map((c) => c.args.slice(2))).toEqual([
+      ["set-environment", "-g", "-u", "CLAUDECODE"],
+      ["set-environment", "-g", "-u", "CLAUDE_CODE_SESSION_ID"],
+      ["set-environment", "-g", "-u", "TMUX_PANE"],
+    ]);
+    const created = calls.find((c) => c.args[2] === "new-session")?.args ?? [];
+    expect(created.slice(created.indexOf("-e"), created.indexOf("--"))).toEqual(["-e", "PATH=/opt/bin:/bin"]);
+  });
+
   it("ends the session again when it cannot be set up", async () => {
     const { run, calls } = fakeRunner((_p, args) => (args[2] === "set-option" ? { code: 1, stderr: "no such window" } : { code: 0 }));
-    await expect(new Tmux(run, new FakeClock()).newSession({ name: "s", cwd: "/", command: ["true"] })).rejects.toThrow(/set up s/);
+    await expect(new Tmux(run, new FakeClock(), {}).newSession({ name: "s", cwd: "/", command: ["true"] })).rejects.toThrow(/set up s/);
     expect(calls.at(-1)?.args.slice(2)).toEqual(["kill-session", "-t", "=s"]);
   });
 
   it("treats a missing session as already stopped", async () => {
-    const tmux = new Tmux(fakeRunner(() => ({ code: 1, stderr: "can't find session: =x" })).run, new FakeClock());
+    const tmux = new Tmux(fakeRunner(() => ({ code: 1, stderr: "can't find session: =x" })).run, new FakeClock(), {});
     expect(await tmux.kill("x")).toBe(false);
   });
 });
@@ -125,6 +147,8 @@ async function service(config: Record<string, unknown> = {}) {
 }
 
 const ticket = parseIssueRef("Octo/App#12");
+const W = SessionService.nameFor("worker", ticket);
+const M1 = SessionService.nameFor("manager", parseIssueRef("o/r#1"));
 
 describe("SessionService", () => {
   it("starts a worker in its worktree with the configured model, effort and permission mode", async () => {
@@ -132,21 +156,21 @@ describe("SessionService", () => {
       sessions: { permissionMode: "acceptEdits", worker: { model: "opus", effort: "high" } },
     });
     const started = await svc.startWorker(ticket, { prompt: "-starts with a dash" });
-    expect(started.record).toMatchObject({ name: "klyro-worker-octo-app-12", role: "worker", ref: "Octo/App#12", cwd: "/wt/App/12" });
-    const options = tmux.sessions.get("klyro-worker-octo-app-12")?.options;
+    expect(started.record).toMatchObject({ name: W, role: "worker", ref: "Octo/App#12", cwd: "/wt/App/12" });
+    const options = tmux.sessions.get(W)?.options;
     expect(options?.command).toEqual([
-      "claude", "--name", "klyro-worker-octo-app-12", "--model", "opus", "--effort", "high",
+      "claude", "--name", W, "--model", "opus", "--effort", "high",
       "--permission-mode", "acceptEdits", "--", "-starts with a dash",
     ]);
-    expect(options?.env).toEqual({ KLYRO_SESSION: "klyro-worker-octo-app-12", KLYRO_ROLE: "worker", KLYRO_REF: "Octo/App#12" });
+    expect(options?.env).toEqual({ KLYRO_SESSION: W, KLYRO_ROLE: "worker", KLYRO_REF: "Octo/App#12" });
     expect((await svc.list()).map((v) => v.state)).toEqual(["running"]);
   });
 
   it("leaves Claude Code's own defaults when nothing is configured", async () => {
     const { svc, tmux } = await service();
     await svc.startManager(parseIssueRef("o/r#1"));
-    const command = tmux.sessions.get("klyro-manager-o-r-1")?.options.command ?? [];
-    expect(command.slice(0, 4)).toEqual(["claude", "--name", "klyro-manager-o-r-1", "--"]);
+    const command = tmux.sessions.get(M1)?.options.command ?? [];
+    expect(command.slice(0, 4)).toEqual(["claude", "--name", M1, "--"]);
     expect(command[4]).toMatch(/Klyro manager for the track o\/r#1/);
   });
 
@@ -154,7 +178,7 @@ describe("SessionService", () => {
     const { svc, tmux } = await service();
     await svc.startWorker(ticket);
     await expect(svc.startWorker(ticket)).rejects.toThrow(/already running/);
-    tmux.exit("klyro-worker-octo-app-12", 0);
+    tmux.exit(W, 0);
     expect((await svc.list())[0]).toMatchObject({ state: "exited", exitCode: 0 });
     await svc.startWorker(ticket);
     expect((await svc.list())[0]?.state).toBe("running");
@@ -164,7 +188,7 @@ describe("SessionService", () => {
     const { svc, tmux } = await service({ maxWorkingSessions: 1 });
     await svc.startWorker(ticket);
     await expect(svc.startWorker(parseIssueRef("o/r#2"))).rejects.toThrow(/maxWorkingSessions/);
-    tmux.exit("klyro-worker-octo-app-12", 0);
+    tmux.exit(W, 0);
     await svc.startWorker(parseIssueRef("o/r#2"));
     // Managers do not count.
     await svc.startManager(parseIssueRef("o/r#1"));
@@ -174,9 +198,9 @@ describe("SessionService", () => {
     const { svc, tmux } = await service();
     await svc.startWorker(ticket);
     await svc.send("octo/app#12", "please rebase");
-    expect(tmux.sent).toEqual([{ name: "klyro-worker-octo-app-12", text: "please rebase" }]);
-    await expect(svc.send("klyro-worker-octo-app-12", "  ")).rejects.toThrow(/empty/);
-    tmux.exit("klyro-worker-octo-app-12", 1);
+    expect(tmux.sent).toEqual([{ name: W, text: "please rebase" }]);
+    await expect(svc.send(W, "  ")).rejects.toThrow(/empty/);
+    tmux.exit(W, 1);
     await expect(svc.send("octo/app#12", "hi")).rejects.toThrow(/is exited/);
     await expect(svc.find("o/r#99")).rejects.toThrow(/no Klyro session/);
   });
@@ -184,13 +208,46 @@ describe("SessionService", () => {
   it("reports Claude Code's folder-trust prompt and sends nothing while it shows", async () => {
     const { svc, tmux } = await service();
     await svc.startWorker(ticket);
-    tmux.screens.set("klyro-worker-octo-app-12", " ❯ No, exit\n   Yes, I trust this folder and its repository\n");
+    tmux.screens.set(W, " ❯ No, exit\n   Yes, I trust this folder and its repository\n");
     expect((await svc.list())[0]?.state).toBe("needs-trust");
     await expect(svc.send("octo/app#12", "hi")).rejects.toThrow(/trust its folder/);
     expect(tmux.sent).toEqual([]);
-    tmux.screens.delete("klyro-worker-octo-app-12");
+    tmux.screens.delete(W);
     await svc.send("octo/app#12", "hi");
     expect(tmux.sent).toHaveLength(1);
+  });
+
+  it("sends nothing while another Claude Code menu waits for a choice", async () => {
+    const { svc, tmux } = await service();
+    await svc.startWorker(ticket);
+    tmux.screens.set(W, " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n");
+    expect((await svc.list())[0]?.state).toBe("needs-attention");
+    await expect(svc.send(W, "hi")).rejects.toThrow(/menu waiting/);
+    expect(tmux.sent).toEqual([]);
+  });
+
+  it("counts workers waiting on a prompt toward maxWorkingSessions", async () => {
+    const { svc, tmux } = await service({ maxWorkingSessions: 1 });
+    await svc.startWorker(ticket);
+    tmux.screens.set(W, "   Yes, I trust this folder and its repository\n");
+    await expect(svc.startWorker(parseIssueRef("o/r#2"))).rejects.toThrow(/maxWorkingSessions/);
+  });
+
+  it("gives issues whose readable names match their own session names", async () => {
+    expect(SessionService.nameFor("worker", parseIssueRef("a-b/c#1"))).not.toBe(SessionService.nameFor("worker", parseIssueRef("a/b-c#1")));
+    expect(SessionService.nameFor("worker", parseIssueRef("o/my.repo#3"))).not.toBe(SessionService.nameFor("worker", parseIssueRef("o/my-repo#3")));
+    expect(SessionService.nameFor("worker", parseIssueRef("O/R#3"))).toBe(SessionService.nameFor("worker", parseIssueRef("o/r#3")));
+    expect(W).toMatch(/^klyro-worker-octo-app-12-[0-9a-f]{6}$/);
+  });
+
+  it("keeps the record when a start fails but a session of that name runs", async () => {
+    const { svc, tmux } = await service();
+    tmux.newSession = async (options) => {
+      tmux.sessions.set(options.name, { name: options.name, alive: true, createdAt: "", options });
+      throw new Error("set up failed");
+    };
+    await expect(svc.startWorker(ticket)).rejects.toThrow(/set up failed/);
+    expect((await svc.list()).map((v) => v.record.name)).toEqual([W]);
   });
 
   it("asks for a name when a ticket and its track share an issue", async () => {
@@ -233,13 +290,15 @@ describe("SessionService", () => {
   });
 });
 
+const gitEnv = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
 describe("Workspaces against real git", () => {
   let origin: string;
   // One origin repo for the whole block, kept past tempDir's per-test cleanup;
   // each test gets its own state directory.
   beforeAll(async () => {
     origin = await mkdtemp(join(tmpdir(), "klyro-origin-"));
-    const git = (...args: string[]) => runProcess("git", ["-C", origin, ...args]);
+    const git = (...args: string[]) => runProcess("git", ["-C", origin, ...args], { env: gitEnv });
     await git("init", "-q", "-b", "trunk");
     await writeFile(join(origin, "README.md"), "hi\n");
     await git("add", ".");
@@ -250,9 +309,11 @@ describe("Workspaces against real git", () => {
     await rm(origin, { recursive: true, force: true });
   });
 
-  /** Runs real git; `gh repo clone` becomes a plain clone of the local origin. */
+  /** Runs real git without the owner's git config; `gh repo clone` becomes a plain clone of the local origin. */
   const runner: Runner = (program, args, options) =>
-    program === "gh" ? runProcess("git", ["clone", "-q", origin, args[3] ?? ""], options) : runProcess(program, args, options);
+    program === "gh"
+      ? runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env: gitEnv })
+      : runProcess(program, args, { ...options, env: gitEnv });
 
   it("clones once, makes a worktree on klyro/<n> from the default branch, and reuses it", async () => {
     const state = await tempDir();
@@ -262,6 +323,9 @@ describe("Workspaces against real git", () => {
     expect(first).toEqual({ repoDir: join(state, "repos/o/r"), path: join(state, "worktrees/o/r/7"), branch: "klyro/7" });
     const branch = await runProcess("git", ["-C", first.path, "branch", "--show-current"]);
     expect(branch.stdout.trim()).toBe("klyro/7");
+    // No upstream: a plain `git push` must never reach the default branch.
+    const upstream = await runProcess("git", ["-C", first.path, "rev-parse", "--abbrev-ref", "@{u}"], { env: gitEnv });
+    expect(upstream.code).not.toBe(0);
     expect(await ws.ensureWorktree(ref)).toEqual(first);
   });
 

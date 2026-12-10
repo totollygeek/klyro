@@ -51,7 +51,9 @@ export class Workspaces {
     }
     await ensurePrivateDir(join(this.stateDir, "repos", owner.toLowerCase()));
     const cloned = await this.run("gh", ["repo", "clone", `${owner}/${repo}`, dir], { timeoutMs: 600_000 });
-    if (cloned.code !== 0) throw new GitError(`clone ${owner}/${repo}`, cloned.stderr);
+    if (cloned.code !== 0) {
+      throw new GitError(`clone ${owner}/${repo} into ${dir} (delete that folder if a clone stopped partway, then start again)`, cloned.stderr);
+    }
     return dir;
   }
 
@@ -66,11 +68,19 @@ export class Workspaces {
     const branch = this.branchFor(ref);
     if (await this.hasWorktree(repoDir, path)) return { repoDir, path, branch };
     await ensurePrivateDir(join(this.stateDir, "worktrees"));
+    // Forget worktrees whose folders are gone, so their branch can be checked out again.
+    await this.git(repoDir, ["worktree", "prune"]);
     const branchExists = (await this.git(repoDir, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`])).code === 0;
     const added = branchExists
       ? await this.git(repoDir, ["worktree", "add", path, branch])
-      : await this.git(repoDir, ["worktree", "add", "-b", branch, path, await this.defaultBranch(repoDir)]);
-    if (added.code !== 0) throw new GitError(`make a worktree for ${branch}`, added.stderr);
+      : // --no-track: the branch must not push to or pull from the default branch.
+        await this.git(repoDir, ["worktree", "add", "--no-track", "-b", branch, path, await this.defaultBranch(repoDir)]);
+    if (added.code !== 0) {
+      throw new GitError(
+        `make a worktree for ${branch} at ${path} (if that folder is left over from an earlier run and holds nothing you need, delete it and start again)`,
+        added.stderr,
+      );
+    }
     return { repoDir, path, branch };
   }
 

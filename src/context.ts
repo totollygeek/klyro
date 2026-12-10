@@ -47,7 +47,7 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
   const clock = deps.clock ?? systemClock;
   const { config } = await loadConfig(deps.paths.configFile);
   return new SessionService({
-    tmux: new Tmux(deps.run, clock),
+    tmux: new Tmux(deps.run, clock, deps.env),
     workspaces: new Workspaces(deps.run, deps.paths.stateDir),
     registry: new SessionRegistry(join(deps.paths.stateDir, "sessions.json")),
     config,

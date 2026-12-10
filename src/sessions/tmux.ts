@@ -1,5 +1,19 @@
+import { randomBytes } from "node:crypto";
 import type { Clock } from "../clock.js";
 import type { Runner } from "../exec.js";
+import type { Env } from "../paths.js";
+
+/**
+ * Variables a Klyro session must not inherit: Claude Code's own (a session
+ * started from inside Claude Code would otherwise take it for its parent,
+ * share its session id or messaging socket, or refuse to start as nested)
+ * and the owner's tmux pointers.
+ */
+const INHERITED = /^(CLAUDE|TMUX$|TMUX_PANE$)/;
+
+export function sessionEnv(env: Env): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.entries(env).filter(([key, value]) => value !== undefined && !INHERITED.test(key)));
+}
 
 /**
  * Klyro's sessions live on their own tmux server (`tmux -L klyro`), so they
@@ -36,13 +50,33 @@ export interface NewSessionOptions {
 const PASTE_SETTLE_MS = 300;
 
 export class Tmux {
+  private readonly env: NodeJS.ProcessEnv;
+
   constructor(
     private readonly run: Runner,
     private readonly clock: Clock,
-  ) {}
+    env: Env,
+  ) {
+    // The first tmux call starts Klyro's server, which keeps this environment
+    // for every session after it.
+    this.env = sessionEnv(env);
+  }
 
   private tmux(args: readonly string[], timeoutMs = 15_000) {
-    return this.run("tmux", ["-L", TMUX_SOCKET, ...args], { timeoutMs });
+    return this.run("tmux", ["-L", TMUX_SOCKET, ...args], { timeoutMs, env: this.env });
+  }
+
+  /**
+   * Removes inherited variables from a server that was started before Klyro
+   * cleaned its environment, or by hand.
+   */
+  private async scrubServer(): Promise<void> {
+    const shown = await this.tmux(["show-environment", "-g"]);
+    if (shown.code !== 0) return; // no server yet: it starts with the clean environment
+    for (const line of shown.stdout.split("\n")) {
+      const name = line.replace(/^-/, "").split("=")[0] ?? "";
+      if (name !== "" && INHERITED.test(name)) await this.tmux(["set-environment", "-g", "-u", name]);
+    }
   }
 
   /**
@@ -50,7 +84,11 @@ export class Tmux {
    * `list` can say how it ended and `capture` can show the last screen.
    */
   async newSession(options: NewSessionOptions): Promise<void> {
-    const env = Object.entries(options.env ?? {}).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
+    await this.scrubServer();
+    // PATH comes from this call, not the server, so a server first started
+    // under launchd's short PATH still finds claude, gh and git.
+    const vars = { ...(this.env.PATH !== undefined ? { PATH: this.env.PATH } : {}), ...options.env };
+    const env = Object.entries(vars).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
     // Several arguments after `--` are run directly, not through a shell.
     const created = await this.tmux([
       "new-session",
@@ -111,7 +149,8 @@ export class Tmux {
    * submitting it early, and nothing in it is read as a tmux key name.
    */
   async send(name: string, text: string): Promise<void> {
-    const buffer = `klyro-${name}`;
+    // Own buffer per send, so two sends at once never swap their texts.
+    const buffer = `klyro-${randomBytes(6).toString("hex")}`;
     const set = await this.tmux(["set-buffer", "-b", buffer, "--", text]);
     if (set.code !== 0) throw new TmuxError(`send to ${name}`, set.stderr);
     const pasted = await this.tmux(["paste-buffer", "-p", "-d", "-b", buffer, "-t", pane(name)]);
@@ -121,9 +160,10 @@ export class Tmux {
     if (entered.code !== 0) throw new TmuxError(`send to ${name}`, entered.stderr);
   }
 
-  /** The last `lines` lines of the session's screen and scrollback. */
-  async capture(name: string, lines = 50): Promise<string> {
-    const result = await this.tmux(["capture-pane", "-p", "-J", "-t", pane(name), "-S", `-${lines}`]);
+  /** The visible screen, or with `lines` that many lines of scrollback too. */
+  async capture(name: string, lines?: number): Promise<string> {
+    const history = lines === undefined ? [] : ["-S", `-${lines}`];
+    const result = await this.tmux(["capture-pane", "-p", "-J", "-t", pane(name), ...history]);
     if (result.code !== 0) throw new TmuxError(`read ${name}`, result.stderr);
     return result.stdout;
   }

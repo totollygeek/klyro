@@ -33,7 +33,10 @@ function defaultDeps(): ProgramDeps {
     },
     interactive: ([program = "", ...args]) =>
       new Promise((resolve) => {
-        const child = spawn(program, args, { stdio: "inherit" });
+        // Without TMUX, attaching from inside the owner's own tmux is not refused as nesting.
+        const env = { ...process.env };
+        delete env.TMUX;
+        const child = spawn(program, args, { stdio: "inherit", env });
         child.on("error", () => resolve(127));
         child.on("exit", (code) => resolve(code ?? 1));
       }),
