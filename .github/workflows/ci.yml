@@ -1,0 +1,32 @@
+name: CI
+"on":
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - "**"
+permissions:
+  contents: read
+concurrency:
+  group: "ci-${{ github.ref }}"
+  cancel-in-progress: true
+jobs:
+  check:
+    name: "Full check (${{ matrix.os }})"
+    runs-on: "${{ matrix.os }}"
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - macos-latest
+          - ubuntu-latest
+    steps:
+      - name: Harden and check out with Zuke
+        uses: zuke-build/zuke@7a62523bb4569e4d90e972dee74bf9cf09cd436f # v1.0.1
+        with:
+          egress-policy: audit
+          persist-credentials: "false"
+      - name: Build
+        run: ./zuke

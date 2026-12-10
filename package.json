@@ -8,14 +8,7 @@
     "klyro": "dist/bin.js"
   },
   "engines": {
-    "node": ">=22.12"
-  },
-  "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "prepare": "npm run build",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "vitest run",
-    "check": "npm run typecheck && npm test"
+    "node": ">=26"
   },
   "dependencies": {
     "commander": "^15.1.0",
@@ -23,7 +16,12 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.20.7",
+    "@types/node": "^26.6.11",
+    "@zuke/core": "npm:@zuke-build/core@^1",
+    "@zuke/node": "npm:@zuke-build/node@^1",
+    "@zuke/npm": "npm:@zuke-build/npm@^1",
+    "@zuke/tsc": "npm:@zuke-build/tsc@^1",
+    "@zuke/vitest": "npm:@zuke-build/vitest@^1",
     "typescript": "^5.9.3",
     "vitest": "^4.1.12"
   },
