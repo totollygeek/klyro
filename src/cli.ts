@@ -5,6 +5,7 @@ import { Command } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
 import { registerBriefCommands } from "./commands/briefs.js";
+import { registerDecisionCommands } from "./commands/decisions.js";
 import { registerPipelineCommands } from "./commands/pipeline.js";
 import { registerSessionCommands } from "./commands/sessions.js";
 import { registerTrackCommands } from "./commands/tracks.js";
@@ -29,6 +30,8 @@ export interface ProgramDeps extends ContextDeps {
   readonly install?: InstallDeps;
   /** Reads standard input; tests pass the text. */
   readonly stdin?: () => Promise<string>;
+  /** Keeps `klyro inbox serve` running; tests resolve it at once. */
+  readonly untilStopped?: () => Promise<void>;
 }
 
 function defaultDeps(): ProgramDeps {
@@ -121,6 +124,12 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   };
   registerPipelineCommands(program, deps, { out: deps.out, fail: deps.fail, install });
   registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
+  registerDecisionCommands(program, deps, {
+    out: deps.out,
+    fail: deps.fail,
+    stdin: deps.stdin ?? readStdin,
+    ...(deps.untilStopped !== undefined ? { untilStopped: deps.untilStopped } : {}),
+  });
 
   return program;
 }

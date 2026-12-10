@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { type Clock, systemClock } from "./clock.js";
-import { loadConfig } from "./config.js";
+import { type KlyroConfig, loadConfig } from "./config.js";
+import { runBlindPick } from "./decisions/blind.js";
+import { Inbox } from "./decisions/inbox.js";
+import { PasskeyStore } from "./decisions/passkey.js";
+import { DecisionStore } from "./decisions/store.js";
 import type { Runner } from "./exec.js";
 import { EventBus } from "./events/bus.js";
 import { createGitHubClient, fetchViewer, type GitHubClient, type GitHubClientOptions } from "./github/client.js";
@@ -71,6 +75,28 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
   });
 }
 
+/** The decision inbox, with its store, passkey, events and blind pick. */
+export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; passkeys: PasskeyStore; config: KlyroConfig }> {
+  const clock = deps.clock ?? systemClock;
+  const { config } = await loadConfig(deps.paths.configFile);
+  const passkeys = new PasskeyStore(join(deps.paths.stateDir, "passkey.json"));
+  const inbox = new Inbox({
+    store: new DecisionStore({ dir: join(deps.paths.stateDir, "decisions"), clock }),
+    passkeys,
+    registry: trackRegistry(deps.paths),
+    events: eventBus(deps),
+    blindPick: (decision) =>
+      runBlindPick(decision, { run: deps.run, env: deps.env, claude: config.sessions.claude, model: config.inbox.blindPickModel }),
+    url: inboxUrl(config),
+    now: () => clock.now(),
+  });
+  return { inbox, passkeys, config };
+}
+
+export function inboxUrl(config: KlyroConfig): string {
+  return `http://localhost:${config.inbox.port}/inbox`;
+}
+
 export function eventBus(deps: Pick<ContextDeps, "paths" | "clock">): EventBus {
   return new EventBus({ dir: join(deps.paths.stateDir, "events"), clock: deps.clock ?? systemClock });
 }
@@ -107,6 +133,7 @@ export async function createClerk(deps: ContextDeps, options: { dryRun?: boolean
       viewer: async () => (login ??= (await fetchViewer(client)).login),
     },
     state: new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")),
+    inbox: (await createInbox(deps)).inbox,
     stateDir: deps.paths.stateDir,
     clock,
     ...(options.dryRun ? { dryRun: true } : {}),

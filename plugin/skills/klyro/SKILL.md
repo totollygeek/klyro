@@ -1,6 +1,6 @@
 ---
 name: klyro
-description: Klyro's commands for tracks, tickets, briefs, sessions, events, the runner and the clerk. Use when you need to read or change Klyro's state, or when the owner asks for Klyro's status.
+description: Klyro's commands for tracks, tickets, briefs, decisions, sessions, events, the runner and the clerk. Use when you need to read or change Klyro's state, or when the owner asks for Klyro's status.
 argument-hint: "[status | help]"
 ---
 
@@ -18,6 +18,11 @@ Run `klyro <command> --help` for each command's options.
 | Revise a brief | `klyro brief write <ticket> --file <file> --note "<what changed>"` |
 | Set a ticket's status | `klyro ticket status <ticket> <new|ready|working|review|held|done>` |
 | Change a track switch | `klyro track set <track> <autoMerge|paused|readyFloor|...> <value>` |
+| Ask the owner | `klyro decision post --file <file>` (see the `klyro:decision-brief` skill) |
+| Wait for, read and check an answer | `klyro decision wait <id>`, `klyro decision show <id>`, `klyro decision verify <id>` |
+| Record that you acted on an answer | `klyro decision acted <id> <option>` |
+| Take a question back | `klyro decision withdraw <id> --reason "<why>"` |
+| List what waits for the owner | `klyro decision list`; the page is at `klyro inbox url` |
 | List sessions and their state | `klyro session list` |
 | Message a session | `klyro session send <session-or-ticket> "<message>"` |
 | Read a session's screen | `klyro session peek <session-or-ticket>` |
@@ -28,4 +33,4 @@ Run `klyro <command> --help` for each command's options.
 
 ## /klyro:klyro status
 
-Run `klyro doctor`, `klyro track show` and `klyro session list`. Report in a few lines: setup problems first, then per track the count of tickets by status and what needs the owner (held tickets, `merge-needs-approval`, sessions in `needs-trust` or `needs-attention`).
+Run `klyro doctor`, `klyro track show` and `klyro session list`. Report in a few lines: setup problems first, then per track the count of tickets by status and what needs the owner (open decisions from `klyro decision list`, held tickets, sessions in `needs-trust` or `needs-attention`).

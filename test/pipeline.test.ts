@@ -1,4 +1,4 @@
-import { appendFile, readFile, rm } from "node:fs/promises";
+import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
@@ -7,7 +7,12 @@ import { createGitHubClient } from "../src/github/client.js";
 import { closeIssue, fetchLinkedPulls, squashMerge } from "../src/github/pulls.js";
 import { SearchCache } from "../src/github/search-cache.js";
 import { jobSpecs } from "../src/install.js";
-import { BLOCKED_REPORT_MS, Clerk, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
+import { Inbox } from "../src/decisions/inbox.js";
+import { digestOf } from "../src/decisions/model.js";
+import { PasskeyStore, Signer } from "../src/decisions/passkey.js";
+import { DecisionStore } from "../src/decisions/store.js";
+import { SoftAuthenticator } from "./soft-authenticator.js";
+import { BLOCKED_REPORT_MS, Clerk, mergeQuestionId, SETTLE_MS, WORKER_GRACE_MS } from "../src/pipeline/clerk.js";
 import { PipelineRunner } from "../src/pipeline/runner.js";
 import { ClerkStateStore } from "../src/pipeline/state.js";
 import type { JobSpec, Scheduler } from "../src/platform/types.js";
@@ -24,7 +29,7 @@ const NEW_HEAD = "b".repeat(40);
 const BRIEFED = "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
 
 /** A track o/r#1 with tickets o/r#2..; the labels Klyro needs already exist. */
-async function world(tickets: Record<string, string[]> = {}, switches: Record<string, string> = {}) {
+async function world(tickets: Record<string, string[]> = {}, switches: Record<string, string> = {}, options: { inbox?: boolean } = {}) {
   const gh = new FakeGitHub();
   for (const name of ["new", "ready", "working", "review", "held", "done", "track", "ask-before-merge"]) {
     gh.repoLabels.set("o/r", (gh.repoLabels.get("o/r") ?? new Set()).add(`klyro:${name}`));
@@ -61,6 +66,16 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
     },
   };
   const state = new ClerkStateStore(join(dir, "clerk.json"));
+  const passkeys = new PasskeyStore(join(dir, "passkey.json"));
+  const inbox = new Inbox({
+    store: new DecisionStore({ dir: join(dir, "decisions"), clock }),
+    passkeys,
+    registry,
+    events,
+    blindPick: async () => ({ state: "failed", error: "not in tests" }),
+    url: "http://localhost:6767/inbox",
+    now: () => clock.now(),
+  });
   const clerk = (dryRun = false) =>
     new Clerk({
       tracks,
@@ -77,6 +92,7 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
       stateDir: dir,
       clock,
       dryRun,
+      ...(options.inbox === true ? { inbox } : {}),
     });
   const runner = (max = 3) =>
     new PipelineRunner({ tracks, registry, sessions: sessionHost, events, config: { maxWorkingSessions: max }, stateDir: dir, clock });
@@ -88,6 +104,8 @@ async function world(tickets: Record<string, string[]> = {}, switches: Record<st
     dir,
     clock,
     clerk,
+    inbox,
+    passkeys,
     runner,
     log,
     sessions,
@@ -333,6 +351,132 @@ describe("clerk", () => {
     expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
   });
 
+  describe("with the decision inbox", () => {
+    async function heldWithQuestion(switches: Record<string, string> = {}) {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { readyFloor: "0", ...switches }, { inbox: true });
+      const pull = w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+      await w.clerk().run();
+      const id = mergeQuestionId({ ref: parseIssueRef("o/r#10"), headSha: HEAD });
+      return { ...w, pull, id };
+    }
+
+    async function signedMerge(w: Awaited<ReturnType<typeof heldWithQuestion>>, chosen = "merge") {
+      const signer = new Signer({ passkeys: w.passkeys, clock: w.clock, origin: "http://localhost:6767" });
+      const key = new SoftAuthenticator();
+      if (!(await signer.registered())) await signer.register(key.register(await signer.registrationOptions()) as never);
+      const decision = await w.inbox.store.get(w.id);
+      const options = await signer.answerOptions(decision, chosen, "");
+      return w.inbox.answer(w.id, { chosen, by: "page", digest: decision.digest, assertion: key.sign(options) as never }, signer);
+    }
+
+    it("asks in the inbox, refuses unsigned answers, and merges on a signed one", async () => {
+      const w = await heldWithQuestion();
+      expect(w.labels("o/r#2")).toEqual(["klyro:held"]);
+      const question = await w.inbox.store.get(w.id);
+      expect(question.posted).toMatchObject({ kind: "approval", askFirst: "merge", pr: "o/r#10", ticket: "o/r#2", session: "clerk" });
+      expect((await w.log())[0]?.detail).toContain(`answer ${w.id} at http://localhost:6767/inbox`);
+
+      await expect(w.inbox.answer(w.id, { chosen: "merge", by: "cli" })).rejects.toThrow(/answer it on the inbox page/);
+      // An unsigned go-ahead from the terminal does not count on a track that requires signatures.
+      await w.clerk().approveMerge(parseIssueRef("o/r#2"));
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([]);
+
+      await signedMerge(w);
+      expect((await w.log()).map((e) => e.type)).toEqual(["merge-needs-approval", "decision-answered"]);
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: HEAD }]);
+      expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
+      expect((await w.inbox.store.get(w.id)).acted).toMatchObject({ chosen: "merge" });
+    });
+
+    it("does not merge on a signed answer whose decision was edited afterwards", async () => {
+      const w = await heldWithQuestion();
+      await signedMerge(w);
+      const file = join(w.dir, "decisions", `${w.id}.json`);
+      const saved = JSON.parse(await readFile(file, "utf8"));
+      saved.posted.question = "Merge something else?";
+      saved.digest = digestOf(saved.posted);
+      await writeFile(file, JSON.stringify(saved));
+      const report = await w.clerk().run();
+      expect(w.gh.merges).toEqual([]);
+      expect(report.notes.some((n) => n.includes("is not signed"))).toBe(true);
+    });
+
+    it("withdraws the question on a new push and asks again for the new head", async () => {
+      const w = await heldWithQuestion();
+      w.pull.headRefOid = NEW_HEAD;
+      w.pull.reviews = [{ state: "APPROVED", oid: NEW_HEAD }];
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+      await w.clerk().run();
+      expect((await w.inbox.store.get(w.id)).withdrawn?.reason).toContain("new head");
+      const next = mergeQuestionId({ ref: parseIssueRef("o/r#10"), headSha: NEW_HEAD });
+      expect((await w.inbox.store.get(next)).status).toBe("open");
+      await expect(signedMerge(w)).rejects.toThrow(/was withdrawn/);
+    });
+
+    it("keeps a ticket held on a hold answer, and asks again once the owner sets it back to review", async () => {
+      const w = await heldWithQuestion();
+      await signedMerge(w, "hold");
+      await w.clerk().run();
+      expect((await w.inbox.store.get(w.id)).acted).toMatchObject({ chosen: "hold" });
+      expect(w.labels("o/r#2")).toEqual(["klyro:held"]);
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([]);
+
+      w.gh.issue("o/r#2").labels = ["klyro:review"];
+      await w.clerk().run();
+      expect(w.labels("o/r#2")).toEqual(["klyro:held"]);
+      expect((await w.inbox.store.latest(w.id))?.posted.id).toBe(`${w.id}-2`);
+      expect((await w.inbox.store.get(`${w.id}-2`)).status).toBe("open");
+    });
+
+    it("never lets a signed answer for one head merge another", async () => {
+      const w = await heldWithQuestion();
+      await signedMerge(w);
+      w.pull.headRefOid = NEW_HEAD;
+      w.pull.reviews = [{ state: "APPROVED", oid: NEW_HEAD }];
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([]);
+      expect((await w.inbox.store.get(mergeQuestionId({ ref: parseIssueRef("o/r#10"), headSha: NEW_HEAD }))).status).toBe("open");
+    });
+
+    it("withdraws the question when the PR is closed without merging", async () => {
+      const w = await heldWithQuestion();
+      w.pull.state = "CLOSED";
+      await w.clerk().run();
+      expect((await w.inbox.store.get(w.id)).withdrawn?.reason).toContain("closed without merging");
+    });
+
+    it("posts, marks and withdraws nothing on a dry run", async () => {
+      const w = await world({ "o/r#2": ["klyro:review"] }, { readyFloor: "0" }, { inbox: true });
+      w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
+      await w.clerk().run();
+      w.clock.advance(SETTLE_MS);
+      const report = await w.clerk(true).run();
+      expect(report.actions).toContain("would ask in the inbox whether to merge o/r#10");
+      expect(await w.inbox.store.list()).toEqual([]);
+    });
+
+    it("keeps merge question ids short for any repo name", () => {
+      const id = mergeQuestionId({ ref: parseIssueRef(`${"o".repeat(39)}/${"r".repeat(100)}#123456`), headSha: HEAD });
+      expect(id).toMatch(/^merge-123456-[0-9a-f]{10}-a{12}$/);
+      expect(id.length).toBeLessThan(60);
+    });
+
+    it("takes a plain answer, from the page or the terminal, where the track does not require signatures", async () => {
+      const w = await heldWithQuestion({ requireSignature: "false" });
+      await w.inbox.answer(w.id, { chosen: "merge", by: "cli" });
+      await w.clerk().run();
+      expect(w.gh.merges).toEqual([{ pull: "o/r#10", merge_method: "squash", sha: HEAD }]);
+    });
+  });
+
   it("asks first for a ticket labelled klyro:ask-before-merge even with autoMerge on", async () => {
     const w = await world({ "o/r#2": ["klyro:review", "klyro:ask-before-merge"] }, { autoMerge: "true", readyFloor: "0" });
     w.gh.addPull("o/r#10", { closes: ["o/r#2"] });
@@ -558,10 +702,11 @@ describe("install", () => {
     expect(specs).toEqual([
       { name: "runner", program: ["/usr/local/bin/node", "/k/dist/bin.js", "runner"], intervalSeconds: 900, env: { PATH: "/opt/homebrew/bin:/usr/bin", KLYRO_STATE_DIR: "/s" } },
       { name: "clerk", program: ["/usr/local/bin/node", "/k/dist/bin.js", "clerk"], intervalSeconds: 600, env: { PATH: "/opt/homebrew/bin:/usr/bin", KLYRO_STATE_DIR: "/s" } },
+      { name: "inbox", program: ["/usr/local/bin/node", "/k/dist/bin.js", "inbox", "serve"], env: { PATH: "/opt/homebrew/bin:/usr/bin", KLYRO_STATE_DIR: "/s" } },
     ]);
   });
 
-  it("installs and removes both jobs from the CLI", async () => {
+  it("installs and removes every job from the CLI", async () => {
     const paths = await tempPaths();
     const installed: JobSpec[] = [];
     const removed: string[] = [];
@@ -589,9 +734,10 @@ describe("install", () => {
     };
     await buildProgram(deps).parseAsync(["node", "klyro", "install"]);
     await buildProgram(deps).parseAsync(["node", "klyro", "uninstall"]);
-    expect(installed.map((j) => j.name)).toEqual(["runner", "clerk"]);
-    expect(removed).toEqual(["runner", "clerk"]);
+    expect(installed.map((j) => j.name)).toEqual(["runner", "clerk", "inbox"]);
+    expect(removed).toEqual(["runner", "clerk", "inbox"]);
     expect(output).toContain("installed runner: every 15 minutes (launchd)");
+    expect(output).toContain("installed inbox: kept running (launchd)");
   });
 });
 

@@ -1,8 +1,8 @@
 import type { Command } from "commander";
-import { type ContextDeps, createClerk, createRunner, eventBus } from "../context.js";
+import { type ContextDeps, createClerk, createRunner, createTrackService, eventBus } from "../context.js";
 import type { KlyroEvent } from "../events/bus.js";
 import { installJobs, uninstallJobs, type InstallDeps } from "../install.js";
-import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
+import { formatIssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import { safeText } from "../text.js";
 import type { CommandIo } from "./tracks.js";
 
@@ -117,9 +117,18 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
   const ticket = program.commands.find((c) => c.name() === "ticket") ?? program.command("ticket");
   ticket
     .command("approve-merge <issue>")
-    .description("Let the clerk merge this ticket's open PR at its current head; a later push needs a new approval")
+    .description("Let the clerk merge this ticket's open PR at its current head, on a track that does not require signatures")
     .action(async (issue: string) => {
       const ref = parseIssueRef(issue);
+      // A track that requires signatures takes merge approvals only as signed answers in the inbox.
+      const tracks = await (await createTrackService(deps)).readAll();
+      const owning = tracks.find((t) => t.view?.track.tickets.some((k) => sameIssue(k.ref, ref)));
+      if (owning === undefined) throw new Error(`${formatIssueRef(ref)} is not a ticket of any track here`);
+      if (owning.entry.switches.requireSignature !== false) {
+        throw new Error(
+          `${formatIssueRef(owning.entry.ref)} requires signed merge approvals: answer the merge question on the inbox page (\`klyro inbox url\`)`,
+        );
+      }
       const pull = await (await createClerk(deps)).approveMerge(ref);
       print(`Approved ${formatIssueRef(pull.ref)} at ${pull.headSha.slice(0, 7)}; the clerk merges it on its next run when it is green.`);
     });

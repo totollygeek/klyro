@@ -90,6 +90,9 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}gh\\s+pr\\s+review\\b.*\\s(?:--approve|-a)(?=\\s|$)`), "A Klyro session never approves a PR; approval comes from a reviewer."],
   [new RegExp(`${START}klyro\\s+ticket\\s+approve-merge\\b`), "Only the owner approves a merge."],
   [new RegExp(`${GIT}push\\b.*(?:\\s--force(?=\\s|$)|\\s-f(?=\\s|$)|\\s\\+\\S)`), "Force-push only with `--force-with-lease`."],
+  [new RegExp(`${START}klyro\\s+decision\\s+answer\\b`), "Only the owner answers decisions."],
+  [new RegExp(`${START}klyro\\s+passkey\\b`), "The passkey is the owner's."],
+  [new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/(?:decisions\\/[^\\s/]+\\/(?:answer|challenge)|passkey)`), "Only the owner answers decisions, on the inbox page."],
   [
     new RegExp(`${GIT}push\\b.*\\s(?:\\S*:)?(?:refs\\/heads\\/)?(?:main|master)(?=\\s|$)`),
     "Never push to the default branch; push your own branch and open a PR.",
@@ -102,6 +105,7 @@ const WORKER_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}gh\\s+issue\\s+edit\\b.*\\s(?:--body|-b|--body-file|-F)(?=[\\s=]|$)`), "A worker never edits an issue body: the brief lives there."],
   [new RegExp(`${START}gh\\s+issue\\s+edit\\b.*\\s--(?:add|remove)-label\\b`), "The runner and the clerk own a ticket's labels."],
   [new RegExp(`${START}gh\\s+api\\b.*\\/issues\\/\\d+\\/labels\\b`), "The runner and the clerk own a ticket's labels."],
+  [new RegExp(`${START}klyro\\s+decision\\s+(?:post|withdraw)\\b`), "A worker asks through its manager: write a `BLOCKED:` line."],
 ];
 
 function guardOne(part: string, role: string | undefined): string | undefined {

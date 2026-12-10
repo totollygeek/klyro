@@ -22,6 +22,7 @@ export const EVENT_TYPES = [
   "pr-closed",
   "worker-gone",
   "ready-low",
+  "decision-answered",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 

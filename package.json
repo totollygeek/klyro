@@ -11,6 +11,7 @@
     "node": ">=26"
   },
   "dependencies": {
+    "@simplewebauthn/server": "14.1.0",
     "commander": "^15.1.0",
     "octokit": "^5.0.7",
     "zod": "^4.6.7"

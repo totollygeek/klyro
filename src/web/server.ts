@@ -1,0 +1,225 @@
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { z } from "zod";
+import type { Clock } from "../clock.js";
+import type { Inbox } from "../decisions/inbox.js";
+import { type PasskeyStore, SignatureError, Signer } from "../decisions/passkey.js";
+import { DecisionError } from "../decisions/store.js";
+import { INBOX_CSS, INBOX_HTML, INBOX_JS } from "./assets.js";
+
+/** Requests larger than this are refused; an answer with its signature is a few KB. */
+const MAX_BODY = 256 * 1024;
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "Content-Security-Policy":
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  "X-Frame-Options": "DENY",
+  "X-Content-Type-Options": "nosniff",
+  "Referrer-Policy": "no-referrer",
+  "Cache-Control": "no-store",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Cross-Origin-Resource-Policy": "same-origin",
+};
+
+const answerBody = z.strictObject({
+  chosen: z.string().min(1).max(40),
+  note: z.string().max(4000).default(""),
+  digest: z.string().max(100),
+  assertion: z.record(z.string(), z.unknown()).optional(),
+});
+const challengeBody = z.strictObject({ chosen: z.string().min(1).max(40), note: z.string().max(4000).default("") });
+const registerBody = z.strictObject({ response: z.record(z.string(), z.unknown()) });
+
+export interface InboxServerDeps {
+  readonly inbox: Inbox;
+  readonly passkeys: PasskeyStore;
+  readonly clock: Clock;
+  /** 0 picks a free port (tests). */
+  readonly port: number;
+}
+
+export interface RunningInboxServer {
+  readonly port: number;
+  readonly url: string;
+  close(): Promise<void>;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Serves the inbox page and its JSON API on the loopback addresses only,
+ * never on a LAN or public address. The page is always used as
+ * http://localhost:<port>, the origin passkeys are bound to.
+ */
+export async function startInboxServer(deps: InboxServerDeps): Promise<RunningInboxServer> {
+  let port = deps.port;
+  let signer: Signer | undefined;
+  const handler = (req: IncomingMessage, res: ServerResponse) => {
+    if (signer === undefined) return send(res, 503, { error: "starting" });
+    handle(req, res, { ...deps, port, signer }).catch((error: unknown) => {
+      if (!res.headersSent) send(res, 500, { error: (error as Error).message });
+    });
+  };
+  const v4 = createServer(handler);
+  await listen(v4, port, "127.0.0.1");
+  port = (v4.address() as { port: number }).port;
+  // Browsers may reach "localhost" over IPv6 first; a machine without it just uses IPv4.
+  const v6 = createServer(handler);
+  const hasV6 = await listen(v6, port, "::1").then(
+    () => true,
+    async (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRNOTAVAIL" || error.code === "EAFNOSUPPORT") return false;
+      // Someone else on [::1]:port would get the browser's "localhost" requests, and the owner's passkey prompts.
+      await close(v4);
+      throw new Error(`cannot serve on [::1]:${port}: ${error.message}`);
+    },
+  );
+  signer = new Signer({ passkeys: deps.passkeys, clock: deps.clock, origin: `http://localhost:${port}` });
+  return {
+    port,
+    url: `http://localhost:${port}/inbox`,
+    close: async () => {
+      await close(v4);
+      if (hasV6) await close(v6);
+    },
+  };
+}
+
+function listen(server: Server, port: number, host: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+}
+
+function close(server: Server): Promise<void> {
+  return new Promise((resolve) => {
+    server.closeAllConnections();
+    server.close(() => resolve());
+  });
+}
+
+interface Handling extends InboxServerDeps {
+  readonly signer: Signer;
+}
+
+async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling): Promise<void> {
+  const { port } = deps;
+  // A page on another site that resolves its own name to 127.0.0.1 (DNS rebinding) sends its own Host: refused.
+  const host = (req.headers.host ?? "").toLowerCase();
+  const localhost = `localhost:${port}`;
+  if (host !== localhost && host !== `127.0.0.1:${port}` && host !== `[::1]:${port}`) {
+    return send(res, 421, { error: "this server answers only as localhost" });
+  }
+  const url = new URL(req.url ?? "/", `http://${localhost}`);
+  const method = req.method ?? "GET";
+
+  if (method === "GET" && !url.pathname.startsWith("/api/")) {
+    // Passkeys are bound to the name "localhost", never to an address.
+    if (host !== localhost) return redirect(res, `http://${localhost}${url.pathname === "/" ? "/inbox" : url.pathname}`);
+    if (url.pathname === "/" ) return redirect(res, "/inbox");
+    if (url.pathname === "/inbox") return asset(res, "text/html; charset=utf-8", INBOX_HTML);
+    if (url.pathname === "/inbox.js") return asset(res, "text/javascript; charset=utf-8", INBOX_JS);
+    if (url.pathname === "/inbox.css") return asset(res, "text/css; charset=utf-8", INBOX_CSS);
+    return send(res, 404, { error: "not found" });
+  }
+
+  // The API is for the page only: same origin, and a header a plain form or link cannot send.
+  if (req.headers["x-klyro"] !== "1") return send(res, 403, { error: "missing X-Klyro header" });
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== `http://${localhost}`) return send(res, 403, { error: "requests from other pages are refused" });
+
+  try {
+    if (method === "GET" && url.pathname === "/api/decisions") {
+      const all = url.searchParams.get("all") === "1";
+      const decisions = await deps.inbox.store.list();
+      const shown = all ? decisions.slice(-100) : decisions.filter((d) => d.status === "open" || (d.status === "answered" && d.acted === undefined));
+      const views = await Promise.all(shown.map((d) => deps.inbox.viewOf(d)));
+      return send(res, 200, { decisions: views.reverse(), passkey: await deps.signer.registered() });
+    }
+    if (method !== "POST") return send(res, 405, { error: "method not allowed" });
+    if (origin === undefined) return send(res, 403, { error: "missing Origin" });
+    if (!(req.headers["content-type"] ?? "").startsWith("application/json")) return send(res, 415, { error: "send JSON" });
+    const body = await readJson(req);
+
+    const match = /^\/api\/decisions\/([a-z0-9][a-z0-9._-]{0,119})\/(challenge|answer)$/.exec(url.pathname);
+    if (match !== null) {
+      const id = match[1] ?? "";
+      if (match[2] === "challenge") {
+        const input = parse(challengeBody, body);
+        const decision = await deps.inbox.store.get(id);
+        return send(res, 200, await deps.signer.answerOptions(decision, input.chosen, input.note.trim()));
+      }
+      const input = parse(answerBody, body);
+      const result = await deps.inbox.answer(
+        id,
+        {
+          chosen: input.chosen,
+          note: input.note,
+          digest: input.digest,
+          by: "page",
+          ...(input.assertion !== undefined ? { assertion: input.assertion as never } : {}),
+        },
+        deps.signer,
+      );
+      return send(res, 200, { ...result.view, told: result.told });
+    }
+    if (url.pathname === "/api/passkey/options") return send(res, 200, await deps.signer.registrationOptions());
+    if (url.pathname === "/api/passkey/register") {
+      const input = parse(registerBody, body);
+      await deps.signer.register(input.response as never);
+      return send(res, 200, { registered: true });
+    }
+    return send(res, 404, { error: "not found" });
+  } catch (error) {
+    if (error instanceof HttpError) return send(res, error.status, { error: error.message });
+    if (error instanceof SignatureError) return send(res, 403, { error: error.message });
+    if (error instanceof DecisionError) return send(res, 409, { error: error.message });
+    throw error;
+  }
+}
+
+function parse<T>(schema: z.ZodType<T>, body: unknown): T {
+  const parsed = schema.safeParse(body);
+  if (!parsed.success) throw new HttpError(400, parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; "));
+  return parsed.data;
+}
+
+async function readJson(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) throw new HttpError(413, "request too large");
+    chunks.push(chunk as Buffer);
+  }
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpError(400, "the body is not JSON");
+  }
+}
+
+function send(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+function asset(res: ServerResponse, type: string, body: string): void {
+  res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": type });
+  res.end(body);
+}
+
+function redirect(res: ServerResponse, location: string): void {
+  res.writeHead(302, { ...SECURITY_HEADERS, Location: location });
+  res.end();
+}

@@ -32,7 +32,8 @@ It blocks, costing nothing, until events arrive, then prints them and exits. Han
 | `pr-opened` | Nothing yet. |
 | `ci-failed` | Read the failing checks yourself (`gh pr checks`). If the worker is running, send it what failed: `klyro session send <ticket> "<message>"`. |
 | `changes-requested`, `conflicts` | Make sure the worker knows; send it the review or the conflict. |
-| `merge-needs-approval` | The owner approves merges on this ticket. Tell them in one line with the PR link and what it changes. Never approve it yourself. |
+| `merge-needs-approval` | The clerk asked the owner in the decision inbox. Nothing to do; never answer it yourself. |
+| `decision-answered` | Read it (`klyro decision show <id>`), check it with `klyro decision verify <id>`, act on it, then `klyro decision acted <id> <option>`. Record the decision and its reason in `current-state.md`. A merge question is the clerk's: it acts on that one itself. |
 | `merge-blocked` | Read the reason. A PR into the wrong branch, closing several tickets, or opened by someone else needs the worker or the owner. A missing check or required review is the owner's: tell them. |
 | `merge-failed` | Read the PR fresh. A new push or a conflict is the worker's to fix. |
 | `merged` | Update `current-state.md`. Check whether this unblocks other tickets. |
@@ -55,7 +56,7 @@ Tickets that touch the same code get a GitHub "blocked by" dependency, so they r
 ## Answering workers
 
 - A worker's `MANAGER:` line asks you for something. Check its claim yourself before acting on it.
-- A worker's `BLOCKED:` line: answer it if the brief, the repo or a recorded decision answers it. Otherwise ask the owner, with what you checked and your recommendation.
+- A worker's `BLOCKED:` line: answer it if the brief, the repo or a recorded decision answers it. Otherwise post a decision (the `klyro:decision-brief` skill), tell the worker what it may do meanwhile, and send it the answer once it comes.
 - Read `klyro session list` when you wake. A session in `needs-trust` or `needs-attention` needs the owner: tell them once which one.
 
 ## Holds
@@ -64,7 +65,7 @@ Tickets that touch the same code get a GitHub "blocked by" dependency, so they r
 
 ## Never
 
-- Merge, approve, enable auto-merge, or run `klyro ticket approve-merge`: approvals are the owner's.
+- Merge, approve, enable auto-merge, answer a decision, or run `klyro ticket approve-merge`: approvals and answers are the owner's.
 - Write or push product code.
 - Start workers unasked; the runner does that.
 - Poll, sleep, or keep more than one event watcher.
