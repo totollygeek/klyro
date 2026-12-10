@@ -171,7 +171,7 @@ export class WebViews {
     return board;
   }
 
-  private async sessionRows(): Promise<{ rows: SessionRow[]; error?: string }> {
+  async sessionRows(): Promise<{ rows: SessionRow[]; error?: string }> {
     try {
       const views = await (await this.deps.sessions()).list();
       return {

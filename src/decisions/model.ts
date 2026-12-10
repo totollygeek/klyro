@@ -102,7 +102,7 @@ export const decisionSchema = z.strictObject({
       chosen: z.string(),
       note: z.string(),
       at: z.iso.datetime(),
-      by: z.enum(["page", "cli"]),
+      by: z.enum(["page", "cli", "remote"]),
       signature: signatureSchema.optional(),
     })
     .optional(),

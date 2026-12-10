@@ -33,7 +33,7 @@ export interface AnswerRequest {
   readonly chosen: string;
   readonly note?: string;
   readonly digest?: string;
-  readonly by: "page" | "cli";
+  readonly by: "page" | "cli" | "remote";
   /** A passkey assertion for the challenge `signer` issued; the page sends it. */
   readonly assertion?: AuthenticationResponseJSON;
 }

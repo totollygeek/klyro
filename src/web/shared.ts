@@ -104,7 +104,7 @@ export interface WebSettings {
 
 export interface SettingsLogEntry {
   readonly at: string;
-  readonly by: "page" | "cli";
+  readonly by: "page" | "cli" | "remote";
   readonly command: string;
 }
 
@@ -188,4 +188,11 @@ export interface DecisionViewJson {
 export interface DecisionsResponse {
   readonly decisions: readonly DecisionViewJson[];
   readonly passkey: boolean;
+  /** Served over Tailscale: answers that need a passkey are given on the Mac. */
+  readonly remote?: boolean;
+}
+
+export interface SessionsResponse {
+  readonly sessions: readonly SessionRow[];
+  readonly error?: string;
 }

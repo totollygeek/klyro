@@ -1,6 +1,10 @@
 import { readFile } from "node:fs/promises";
 import type { Command } from "commander";
+import { RemoteAccess, REBIND_EVERY_MS } from "../remote/access.js";
+import { Tailscale } from "../remote/tailscale.js";
+import { startRemoteServer } from "../web/remote.js";
 import { systemClock } from "../clock.js";
+import { loadConfig } from "../config.js";
 import { type ContextDeps, createInbox, createWebViews, settingsService } from "../context.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
@@ -131,16 +135,47 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       const { inbox: box, passkeys, config } = await createInbox(deps);
       const port = options.port !== undefined ? Number(options.port) : config.inbox.port;
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("--port must be a port number");
+      const views = createWebViews(deps, box.store);
       const running = await startInboxServer({
         inbox: box,
         passkeys,
         clock: deps.clock ?? systemClock,
         port,
-        views: createWebViews(deps, box.store),
+        views,
         settings: settingsService(deps),
       });
       print(`Serving Klyro's web app at ${running.url}`);
+      // The remote settings are read again on every tick, so `klyro remote setup`
+      // and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.
+      const tailscale = new Tailscale(deps.run);
+      const remote = new RemoteAccess({
+        settings: async () => (await loadConfig(deps.paths.configFile)).config.remote,
+        tailscale,
+        log: print,
+        start: (self, settings) =>
+          startRemoteServer({
+            inbox: box,
+            views,
+            clock: deps.clock ?? systemClock,
+            address: self.ipv4,
+            port: settings.port,
+            hosts: [...(self.dnsName !== "" ? [self.dnsName] : []), self.ipv4],
+            login: settings.login,
+            whois: (ip) => tailscale.whois(ip),
+            log: print,
+          }),
+      });
+      let ticking = Promise.resolve();
+      const tick = () => {
+        ticking = ticking.then(() => remote.tick()).catch((error: unknown) => print(`remote access check failed: ${(error as Error).message}`));
+      };
+      tick();
+      const timer = setInterval(tick, REBIND_EVERY_MS);
+      timer.unref();
       await (io.untilStopped ?? untilSignal)();
+      clearInterval(timer);
+      await ticking;
+      await remote.stop();
       await running.close();
     });
 

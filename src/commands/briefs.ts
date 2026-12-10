@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import type { Command } from "commander";
-import { type ContextDeps, createTrackService } from "../context.js";
+import { AWAY_ASK_REASON, wasSentByKlyro } from "../away.js";
+import { awayMode, type ContextDeps, createTrackService } from "../context.js";
 import { type GuardInput, guardBash, type SessionStartInput, sessionStartContext } from "../plugin/hooks.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
 import { renderBrief } from "../tickets/brief.js";
@@ -96,8 +97,42 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
     .description("Print the rules and this session's role as SessionStart context")
     .action(async () => {
       const input = parseJson<SessionStartInput>(await io.stdin());
-      const context = await sessionStartContext(deps.env, input);
+      const away = await awayMode(deps)
+        .state()
+        .catch(() => ({ away: false }));
+      const context = await sessionStartContext(deps.env, input, undefined, away.away);
       print(JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: context } }));
+    });
+
+  hook
+    .command("prompt")
+    .description("UserPromptSubmit: note that the owner is here, and end away mode when they type")
+    .action(async () => {
+      const input = parseJson<{ prompt?: unknown }>(await io.stdin());
+      const prompt = typeof input.prompt === "string" ? input.prompt : "";
+      const session = deps.env.KLYRO_SESSION ?? "";
+      // A message Klyro typed into the session is not the owner.
+      if (prompt.trim() === "" || (await wasSentByKlyro(deps.paths.stateDir, session, prompt))) return;
+      const ended = await awayMode(deps).ownerPrompted();
+      if (!ended) return;
+      print(
+        JSON.stringify({
+          hookSpecificOutput: {
+            hookEventName: "UserPromptSubmit",
+            additionalContext: "Klyro: the owner is back, and away mode is off. Before anything else, tell them in a few lines what was decided and what waits for them in the decision inbox.",
+          },
+        }),
+      );
+    });
+
+  hook
+    .command("ask")
+    .description("PreToolUse for AskUserQuestion: refuse questions in chat while the owner is away")
+    .action(async () => {
+      await io.stdin();
+      const state = await awayMode(deps).state();
+      if (!state.away) return;
+      print(JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: `Klyro: ${AWAY_ASK_REASON}` } }));
     });
 
   hook

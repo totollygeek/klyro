@@ -10,6 +10,7 @@ import { registerPipelineCommands } from "./commands/pipeline.js";
 import { registerSessionCommands } from "./commands/sessions.js";
 import { registerTrackCommands } from "./commands/tracks.js";
 import { type ContextDeps, settingsService } from "./context.js";
+import { registerExtraCommands } from "./commands/extras.js";
 import { runProcess } from "./exec.js";
 import type { InstallDeps } from "./install.js";
 import { resolvePaths } from "./paths.js";
@@ -122,6 +123,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   };
   registerPipelineCommands(program, deps, { out: deps.out, fail: deps.fail, install });
   registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
+  registerExtraCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerDecisionCommands(program, deps, {
     out: deps.out,
     fail: deps.fail,

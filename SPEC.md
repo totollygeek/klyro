@@ -96,7 +96,7 @@ Stored on the track and editable in the Settings view.
 | Sessions | `claude` CLI under tmux | Managers and workers are terminal sessions that Klyro starts, messages, and stops. |
 | Event bus | files under the state directory | The clerk appends events; a manager waits on them with a cheap blocking wait instead of polling with model calls. |
 | Web server | scheduled, kept alive (`klyro inbox serve`) | Serves the web UI and its JSON API on the loopback addresses as `http://localhost:<inbox.port>` (6767). |
-| Claude Code plugin | inside each session | `plugin/` in this repo, loaded with `--plugin-dir` (setting `sessions.plugin`). The rules each session starts with, the `klyro:manager`, `klyro:worker`, `klyro:brief` and `klyro:klyro` skills, a `klyro` command on the session's PATH, and a guard that refuses merges, approvals, force-pushes and pushes to the default branch (and, for a worker, edits to its brief or labels). The `klyro:decision-brief` skill says how to ask the owner. Phase 8 adds hooks for away mode and question discipline. |
+| Claude Code plugin | inside each session | `plugin/` in this repo, loaded with `--plugin-dir` (setting `sessions.plugin`). The rules each session starts with, the `klyro:manager`, `klyro:worker`, `klyro:brief` and `klyro:klyro` skills, a `klyro` command on the session's PATH, and a guard that refuses merges, approvals, force-pushes and pushes to the default branch (and, for a worker, edits to its brief or labels). The `klyro:decision-brief` skill says how to ask the owner. Its hooks also refuse `AskUserQuestion` while the owner is away, mark the owner's own prompts, and tell a session that starts while the owner is away. The `klyro:triage` skill runs the daily friction triage. |
 
 ### Decision inbox
 
@@ -126,21 +126,45 @@ React and Vite, served by the web server. The app lives in `web/`; `./zuke ui` b
 
 ### Remote access
 
-Off by default. When on, a second listener binds only the machine's Tailscale address and admits only the Tailscale login recorded at setup. Phone and other devices get the inbox and the session list. When Klyro runs on a headless box, this is how the owner reaches the full web UI. Nothing ever binds to a public or LAN address.
+Off by default. `klyro remote setup` reads this machine's Tailscale login from `tailscale status`, records it as `remote.login` and turns `remote.enabled` on; `klyro remote off` turns it off. While it is on, `klyro inbox serve` runs a second listener on this machine's Tailscale IPv4 address only (port `remote.port`, default 6780). It reads the `remote` settings and Tailscale every 30 seconds: it binds once remote access is on and Tailscale is up, rebinds when the address, login or port changes, and stops when remote access is turned off or Tailscale goes down, with no restart. Nothing ever binds to a public, LAN or wildcard address.
+
+Each request must:
+- come from a tailnet address (100.64.0.0/10 or fd7a:115c:a1e0::/48);
+- belong, by `tailscale whois`, to the recorded login on a node with no tags. A yes is kept for 30 seconds per address; a refusal is never kept;
+- name this machine (its MagicDNS name or Tailscale address) in its Host header. An API call also needs the `X-Klyro: 1` header, and a POST needs an Origin that matches.
+
+Over Tailscale the web app shows only Decisions (open ones) and Sessions. An answer that needs the passkey is refused there and given on the Mac, because the passkey is bound to the `localhost` page. Now, Shipped, Settings and passkey registration are not served. When Klyro runs on a headless box later, this is how the owner reaches it.
 
 ### Away and night mode
 
-Within the owner's away hours, the runner and the clerk keep starting and merging work, and sessions route every question to the inbox instead of chat.
+The owner is away when they said so (`klyro away on`, a flag file in the state directory), or when it is inside `awayHours` in `timeZone` and they have typed nothing in a Klyro session for 30 minutes. A window may cross midnight. `klyro away status` says which.
+
+- The runner and the clerk run at all hours; away hours change nothing for them.
+- While the owner is away, the plugin's PreToolUse hook refuses `AskUserQuestion`. Sessions decide what the evidence decides and post the rest to the decision inbox. A session that starts while the owner is away is told so in its first context.
+- The UserPromptSubmit hook marks each prompt the owner types. A prompt the owner types ends a flag the owner set, and the session is told to report what was decided and what waits. Klyro records a digest of each message it types into a session (`sent/`), so its own messages never count as the owner.
+- Every session runs under the platform's keep-awake wrapper (`caffeinate -i` on macOS), so the machine does not idle-sleep while a session works.
 
 ### Self-improvement loop
 
-- Every session appends what failed and why to `friction.log`.
-- A daily triage session groups entries by cause and fixes each one. A fix to Klyro itself goes to this repo as a PR; one it cannot make becomes an issue.
-- A weekly scorecard reports throughput, time per stage, and any fix that did not hold.
+- Sessions log what failed or slowed them down with `klyro friction add`. Each entry is a line in `friction.log`: `F-<6 hex> | <UTC time> | <session> | <what failed> | <workaround> | <cause> | <status>: <detail>`. The log is only ever appended to. The triage marks an entry handled by appending a line that names it, with the outcome (fixed, pr, issue, duplicate, declined) and a link or reason.
+- The `daily` job runs every hour and does each step only when due. The triage step starts the `klyro-triage` session at most once a day, and only when entries wait. That session follows the `klyro:triage` skill: it groups entries by root cause, and opens one PR per cause in the Klyro repository (`selfImprovement.repo`). A cause it cannot fix there becomes an issue, or goes to a track's manager, or to the decision inbox.
+- The weekly scorecard is written to `reports/scorecard-<date>.md`. It compares the last 7 days with the 7 days before and reports:
+  - tickets merged;
+  - median time per stage, from the track events: building (claimed to PR opened), review and CI, and waiting on the owner;
+  - decisions posted and answered, with the median time to an answer;
+  - friction entries;
+  - fixes that did not hold. A fix "recurred" when a later entry names it or repeats its text. It "possibly recurred" when they share at least 3 words and 40% of their words. The triage's own `reopens <id>` entries never count, and the triage reopens a fix only once.
+- `selfImprovement.enabled` (default on) turns the triage and the scorecard off.
 
 ### Snapshots
 
-A daily job writes `klyro-snapshot-<YYYY-MM-DD>.tar.gz` of the state directory to a folder outside the install, keeps 14 days, and the Now view warns when the newest is over 2 days old.
+The `daily` job writes `klyro-snapshot-<YYYY-MM-DD>.tar.gz` once a day, dated in the owner's time zone. It goes to `snapshots.dir` (default `~/klyro-snapshots`), which must be outside Klyro's config, state and install folders, links resolved. Klyro creates that folder owner-only and leaves an existing one's permissions alone; each archive is owner-only. Staging folders and half-written archives left by a run that died are removed after an hour.
+
+- The archive holds `config/` (config.json and tracks.json) and `state/` (the state directory). Clones, worktrees, logs, caches and lock files are left out. A link inside the state is stored as a link, never followed.
+- The folder is 0700 and each archive 0600. An archive is written to a temporary name and then renamed.
+- Snapshots older than `snapshots.keepDays` (default 14) are removed on each run.
+- `klyro doctor`, and through it the Now view, warns when the newest snapshot is over 2 days old, or when none exists on an install older than that.
+- To restore: stop the jobs (`klyro uninstall`), extract an archive, copy `config/` and `state/` back to their folders, then run `klyro install`.
 
 ## Platform layer
 
@@ -167,6 +191,7 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 - Settings changes: `settings.log`, one JSON line per change with its time, where it came from (page or CLI) and the command.
 - Decisions: `decisions/<id>.json`, one file per decision, changed under one lock and written atomically. The passkey: `passkey.json` (public key and sign counter only).
 - `clerk.json` holds what the clerk remembers between runs: events already sent, settle and blocked timers, and merge approvals. Losing it repeats some events, and a ticket the clerk held for a merge approval stays held until the owner sets it back to `klyro:review`.
+- Away mode: `away` (the owner's flag), `last-owner-prompt`, and `sent/` (digests of the messages Klyro typed into each session that the prompt hook has not seen yet, the last 32 at most). The friction log is `friction.log`, the triage runs in `triage/` and stamps `triage.last`, and scorecards go to `reports/`.
 - None of it lives in the repo. The repo holds code, playbooks, templates and the plugin.
 
 ## Threat model

@@ -23,6 +23,8 @@ import type { Env, KlyroPaths } from "./paths.js";
 import { TrackRegistry } from "./tracks/registry.js";
 import { TrackService } from "./tracks/service.js";
 import { runDoctor } from "./doctor.js";
+import { AwayMode } from "./away.js";
+import { detectPlatform } from "./platform/index.js";
 import { SettingsService } from "./settings.js";
 import { WebViews } from "./web/views.js";
 
@@ -37,6 +39,15 @@ export interface ContextDeps {
 
 export function trackRegistry(paths: KlyroPaths): TrackRegistry {
   return new TrackRegistry(join(paths.configDir, "tracks.json"));
+}
+
+/** Away mode, read from the state directory and the config. */
+export function awayMode(deps: Pick<ContextDeps, "paths" | "clock">): AwayMode {
+  return new AwayMode({
+    stateDir: deps.paths.stateDir,
+    clock: deps.clock ?? systemClock,
+    config: async () => (await loadConfig(deps.paths.configFile)).config,
+  });
 }
 
 /** Changes settings and switches, with a lock and a line in settings.log. */
@@ -115,7 +126,18 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     clock,
     pluginDir: pluginDir(),
     node: process.execPath,
+    ...withKeepAwake(deps),
   });
+}
+
+/** The platform's keep-awake wrapper; none where the platform is not supported yet. */
+function withKeepAwake(deps: ContextDeps): { keepAwake?: (argv: readonly string[]) => string[] } {
+  try {
+    const platform = detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths });
+    return { keepAwake: (argv) => platform.keepAwake.wrap(argv) };
+  } catch {
+    return {};
+  }
 }
 
 /** The decision inbox, with its store, passkey, events and blind pick. */
@@ -138,6 +160,10 @@ export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; pa
 
 export function inboxUrl(config: KlyroConfig): string {
   return `http://localhost:${config.inbox.port}/decisions`;
+}
+
+export function decisionStore(deps: Pick<ContextDeps, "paths" | "clock">): DecisionStore {
+  return new DecisionStore({ dir: join(deps.paths.stateDir, "decisions"), clock: deps.clock ?? systemClock });
 }
 
 export function eventBus(deps: Pick<ContextDeps, "paths" | "clock">): EventBus {

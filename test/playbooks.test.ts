@@ -341,7 +341,7 @@ describe("plugin files", () => {
     const commands: string[] = Object.values(hooks.hooks as Record<string, Array<{ hooks: Array<{ command: string }> }>>)
       .flat()
       .flatMap((entry) => entry.hooks.map((h) => h.command));
-    expect(commands.length).toBe(2);
+    expect(commands.length).toBe(4);
     const program = buildProgram({ env: {}, paths: await tempPaths(), run: fakeRunner(() => undefined).run, out: () => {}, fail: () => {}, interactive: async () => 0 });
     const hookCommands = program.commands.find((c) => c.name() === "hook")?.commands.map((c) => c.name()) ?? [];
     for (const command of commands) {
@@ -354,7 +354,7 @@ describe("plugin files", () => {
 
   it("gives every skill a description, and ships an executable klyro shim", async () => {
     const skills = await readdir(join(root, "skills"));
-    expect(skills.sort()).toEqual(["brief", "decision-brief", "klyro", "manager", "worker"]);
+    expect(skills.sort()).toEqual(["brief", "decision-brief", "klyro", "manager", "triage", "worker"]);
     for (const skill of skills) {
       const text = await readFile(join(root, "skills", skill, "SKILL.md"), "utf8");
       expect(text).toMatch(new RegExp(`^---\\nname: ${skill}\\ndescription: .+\\n`));

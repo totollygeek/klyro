@@ -34,7 +34,7 @@ export interface DecisionStoreDeps {
 export interface AnswerInput {
   readonly chosen: string;
   readonly note?: string;
-  readonly by: "page" | "cli";
+  readonly by: "page" | "cli" | "remote";
   /** The digest the owner saw; refused if the decision changed since. */
   readonly digest?: string;
   readonly signature?: AnswerSignature;

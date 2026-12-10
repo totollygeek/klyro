@@ -3,6 +3,7 @@ import type { NeedItem, NowView, TrackBoard } from "../../../src/web/shared";
 import { TICKET_STATUSES } from "../../../src/web/shared";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
+import { SessionTable } from "./Sessions";
 
 /** Done tickets are many and old; the board shows the newest few. */
 const DONE_SHOWN = 5;
@@ -56,36 +57,7 @@ export function Now() {
           <section aria-labelledby="sessions">
             <h2 id="sessions">Sessions</h2>
             {data.sessionsError !== undefined && <p className="status error">Could not list sessions: {data.sessionsError}</p>}
-            {data.sessions.length === 0 ? (
-              <p className="empty">No sessions are running.</p>
-            ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Session</th>
-                    <th>Role</th>
-                    <th>Issue</th>
-                    <th>State</th>
-                    <th>Started</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.sessions.map((s) => (
-                    <tr key={s.name}>
-                      <td>
-                        <code title={s.attach}>{s.name}</code>
-                      </td>
-                      <td>{s.role}</td>
-                      <td>{s.ref}</td>
-                      <td>
-                        <span className={`state state-${s.state}`}>{s.state}</span>
-                      </td>
-                      <td>{ago(s.startedAt)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
+            <SessionTable sessions={data.sessions} />
           </section>
 
           <section aria-labelledby="health">

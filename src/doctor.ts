@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
+import { rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { ConfigError, loadConfig } from "./config.js";
 import type { Runner } from "./exec.js";
@@ -9,6 +9,7 @@ import { resolveToken } from "./github/token.js";
 import type { Env, KlyroPaths } from "./paths.js";
 import { JOBS } from "./install.js";
 import { detectPlatform } from "./platform/index.js";
+import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from "./snapshot.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -26,6 +27,8 @@ export interface DoctorDeps {
   readonly nodeVersion: string;
   /** Home directory, where launchd agents live; tests pass a temporary one. */
   readonly home?: string;
+  /** Now, in epoch ms; tests pass a fixed time. */
+  readonly now?: number;
   /** Lets tests reach a fake GitHub. */
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
 }
@@ -89,9 +92,42 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       }
       return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
+    guard("snapshots", () => checkSnapshots(deps)),
     checkGitHub(deps),
   ];
   return Promise.all(checks);
+}
+
+/** Warns when the newest daily snapshot is over 2 days old, or none exists on an install older than that. */
+async function checkSnapshots(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  let config;
+  try {
+    config = (await loadConfig(deps.paths.configFile)).config;
+  } catch (error) {
+    // The config check reports the error itself.
+    if (error instanceof ConfigError) return { status: "warn", detail: "not checked: the config cannot be read" };
+    throw error;
+  }
+  let dir: string;
+  try {
+    dir = await snapshotDir({ paths: deps.paths, config, ...(deps.home !== undefined ? { home: deps.home } : {}) });
+  } catch (error) {
+    if (error instanceof SnapshotError) return { status: "fail", detail: error.message };
+    throw error;
+  }
+  const now = deps.now ?? Date.now();
+  const newest = await newestSnapshot(dir);
+  if (newest === undefined) {
+    const born = await stat(deps.paths.stateDir).then((s) => s.birthtimeMs || s.mtimeMs, () => now);
+    return now - born > SNAPSHOT_STALE_MS
+      ? { status: "warn", detail: `no snapshot in ${dir}; run \`klyro snapshot\` and check the daily job` }
+      : { status: "ok", detail: `none yet in ${dir}; the daily job writes the first` };
+  }
+  const age = now - newest.mtimeMs;
+  if (age > SNAPSHOT_STALE_MS) {
+    return { status: "warn", detail: `the newest, ${newest.name}, is ${Math.floor(age / (24 * 60 * 60_000))} days old; check the daily job's log` };
+  }
+  return { status: "ok", detail: `${newest.name} in ${dir}` };
 }
 
 async function checkGitHub(deps: DoctorDeps): Promise<CheckResult> {

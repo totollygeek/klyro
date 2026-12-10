@@ -66,7 +66,7 @@ export function Decisions() {
       <p className={status?.error ? "status error" : "status"} role="status" aria-live="polite">
         {status?.text ?? ""}
       </p>
-      {data !== undefined && !data.passkey && (
+      {data !== undefined && !data.passkey && data.remote !== true && (
         <div className="notice">
           No passkey yet. Answers to risky decisions need one.{" "}
           <button type="button" onClick={() => void registerPasskey()}>
@@ -78,17 +78,35 @@ export function Decisions() {
       {data === undefined && polled.error === undefined && <p className="muted">Loading…</p>}
       {data !== undefined && data.decisions.length === 0 && <p className="empty">Nothing waits for you.</p>}
       {data?.decisions.map((view) => (
-        <DecisionCard key={view.decision.posted.id} view={view} busy={busy} onAnswer={(chosen, note) => void answer(view, chosen, note)} />
+        <DecisionCard
+          key={view.decision.posted.id}
+          view={view}
+          busy={busy}
+          remote={data.remote === true}
+          onAnswer={(chosen, note) => void answer(view, chosen, note)}
+        />
       ))}
     </section>
   );
 }
 
-function DecisionCard({ view, busy, onAnswer }: { view: DecisionViewJson; busy: boolean; onAnswer: (chosen: string, note: string) => void }) {
+function DecisionCard({
+  view,
+  busy,
+  remote,
+  onAnswer,
+}: {
+  view: DecisionViewJson;
+  busy: boolean;
+  remote: boolean;
+  onAnswer: (chosen: string, note: string) => void;
+}) {
   const d = view.decision;
   const p = d.posted;
   const [note, setNote] = useState(d.answer?.note ?? "");
   const open = d.status !== "withdrawn" && d.acted === undefined;
+  // The passkey is bound to the Mac's localhost page; signed answers are given there.
+  const macOnly = remote && view.needsSignature;
   const chosen = d.answer?.chosen;
   const blind = d.blindPick;
   const ordered = [...p.options].sort((a, b) => (a.id === p.recommended ? -1 : b.id === p.recommended ? 1 : 0));
@@ -151,7 +169,7 @@ function DecisionCard({ view, busy, onAnswer }: { view: DecisionViewJson; busy: 
           </p>
           <p>{o.effect}</p>
           <p className="example">Example: {o.example}</p>
-          {open && (
+          {open && !macOnly && (
             <button type="button" className={o.id === p.recommended ? "" : "secondary"} disabled={busy} onClick={() => onAnswer(o.id, note)}>
               {view.needsSignature ? "Sign: " : "Choose: "}
               {o.label}
@@ -159,7 +177,8 @@ function DecisionCard({ view, busy, onAnswer }: { view: DecisionViewJson; busy: 
           )}
         </div>
       ))}
-      {open ? (
+      {open && macOnly && <p className="notice">This answer needs your passkey. Give it on your Mac.</p>}
+      {open && !macOnly ? (
         <textarea aria-label="Note for the session" placeholder="Note for the session (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       ) : (
         d.answer?.note && <p className="meta">Note: {d.answer.note}</p>
