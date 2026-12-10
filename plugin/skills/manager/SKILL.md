@@ -57,7 +57,7 @@ Keep at least the track's `readyFloor` tickets startable (`klyro track list` sho
 1. Write the brief to a file in your folder, with its `## Security` section.
 2. Check its facts with the `klyro:klyro-premise-checker` agent and review it with the `klyro:klyro-brief-reviewer` agent, then fix or decline each finding and write the review record (the `klyro:brief` skill, "Before publishing").
 3. `klyro brief write <ticket> --file <file> --reviewed <record> --ready` puts it into the issue and moves the ticket from new to ready. A brief that does not parse, or a record for another brief text, is refused with every problem listed.
-4. To revise a published brief, run the same with `--note "<what changed and why>"`, after a new check and review. A ticket a worker already claimed gets a new ticket instead, unless the change is a correction the worker needs: then also send it to the worker.
+4. To revise a published brief, check and review it again, then run `klyro brief write <ticket> --file <file> --reviewed <record> --note "<what changed and why>"`, without `--ready` (it moves only a new ticket). A ticket a worker already claimed gets a new ticket instead, unless the change is a correction the worker needs: then also send it to the worker.
 
 Tickets that touch the same code get a GitHub "blocked by" dependency, so they run one after the other.
 

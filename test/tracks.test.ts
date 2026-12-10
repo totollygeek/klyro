@@ -349,7 +349,10 @@ describe("klyro track and ticket commands", () => {
     await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/brief is not reviewed; check and review it/);
     gh.issue("octo/app#5").body = withBrief("", brief, "0".repeat(64));
     await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/not reviewed \(it changed after its review\)/);
-    gh.issue("octo/app#5").body = withBrief("", brief, briefHash(brief));
+    gh.issue("octo/app#5").body = withBrief("", brief, briefHash(brief, parseIssueRef("octo/app#5")));
+    gh.issue("octo/app#5").lastEditedBy = "mallory";
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/someone other than the owner last edited the issue/);
+    gh.issue("octo/app#5").lastEditedBy = "owner";
     expect(await klyro("ticket", "status", "octo/app#5", "ready")).toBe("octo/app#5 is now ready.\n");
     expect(gh.issue("octo/app#5").labels).toEqual(["klyro:ready"]);
 

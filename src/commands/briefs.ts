@@ -7,7 +7,8 @@ import { type ActivityEvent, recordActivity } from "../sessions/activity.js";
 import { awayMode, type ContextDeps, createTrackService } from "../context.js";
 import { type GuardInput, guardBash, type SessionStartInput, sessionStartContext } from "../plugin/hooks.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
-import { BriefError, briefHash, parseBrief, renderBrief } from "../tickets/brief.js";
+import { BriefError, briefHash, parseBrief, renderBrief, SECURITY_TEMPLATE } from "../tickets/brief.js";
+import type { BriefReview } from "../tracks/service.js";
 import { parseReviewRecord } from "../tickets/review.js";
 import type { CommandIo } from "./tracks.js";
 
@@ -30,12 +31,7 @@ What changes for whom, and why.
 
 ## Security
 
-- Inputs: what the change reads, and who controls it.
-- Trust boundaries: where data crosses from a less trusted side, or none.
-- Secrets: credentials or tokens touched, and where they must never appear.
-- Authorization: who may do what, and what stops anyone else.
-- Data at risk: what could be lost, leaked or corrupted.
-- Threats: what the change must hold against.
+${SECURITY_TEMPLATE}
 
 (Or, for a change with no security surface: "None: <why>".)
 
@@ -66,13 +62,18 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
     .action(async (ticket: string, options: { json?: boolean }) => {
       const ref = parseIssueRef(ticket);
       const result = await (await createTrackService(deps)).readBrief(ref);
+      // A worker builds only the brief its manager reviewed: one changed since, or by someone else, is not handed over.
+      if (deps.env.KLYRO_ROLE === "worker" && (result.review === "stale" || result.review === "untrusted")) {
+        print(`${formatIssueRef(ref)}: brief changed after review; ask your manager with \`klyro worker ask\` before going on.`);
+        return io.fail();
+      }
       if (options.json) return print(JSON.stringify(result, null, 2));
       if (result.text === undefined) {
         print(`${formatIssueRef(ref)} has no brief yet.`);
         return io.fail();
       }
       print(result.brief !== undefined ? renderBrief(result.brief) : result.text);
-      if (result.review === "missing" || result.review === "stale") print(`\n! brief not reviewed${result.review === "stale" ? ": it changed after its review" : ""}`);
+      if (result.review !== undefined && result.review !== "current") print(`\n! brief not reviewed${REVIEW_DETAIL[result.review]}`);
       if (result.problem !== undefined) {
         print(`\n! ${result.problem}`);
         io.fail();
@@ -89,7 +90,7 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
         print(result.text === undefined ? `${formatIssueRef(ref)} has no brief.` : `${formatIssueRef(ref)}: ${result.problem}`);
         return io.fail();
       }
-      const review = result.review === "current" ? "reviewed" : result.review === "stale" ? "not reviewed: it changed after its review" : "not reviewed";
+      const review = result.review === "current" ? "reviewed" : `not reviewed${REVIEW_DETAIL[result.review ?? "missing"]}`;
       try {
         parseBrief(result.text ?? "", "write");
       } catch (error) {
@@ -102,12 +103,12 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
     });
 
   brief
-    .command("hash")
-    .description("Print the sha256 of a brief file as Klyro would write it; the review record names it")
+    .command("hash <ticket>")
+    .description("Print the sha256 of a brief file as Klyro would write it into the ticket; the review record names it")
     .requiredOption("--file <path>", "the brief in markdown; - reads standard input")
-    .action(async (options: { file: string }) => {
+    .action(async (ticket: string, options: { file: string }) => {
       const text = options.file === "-" ? await io.stdin() : await readFile(options.file, "utf8");
-      print(briefHash(parseBrief(text, "write")));
+      print(briefHash(parseBrief(text, "write"), parseIssueRef(ticket)));
     });
 
   brief
@@ -228,6 +229,14 @@ export function registerBriefCommands(program: Command, deps: ContextDeps, io: B
       );
     });
 }
+
+/** How `brief show` and `brief check` say why a brief is not reviewed. */
+const REVIEW_DETAIL: Record<BriefReview, string> = {
+  current: "",
+  missing: "",
+  stale: ": it changed after its review",
+  untrusted: ": the issue was last edited by someone other than the owner",
+};
 
 /** What every Claude Code hook gets on stdin that Klyro reads. */
 interface HookInput {

@@ -18,6 +18,9 @@ export interface FakeIssue {
   blockedBy: string[];
   /** Blockers GitHub counts but does not list, like ones in a repo the token cannot see. */
   hiddenBlockers: number;
+  author: string;
+  /** Who last edited the body; null until someone does. Klyro's own writes edit it as the viewer. */
+  lastEditedBy: string | null;
 }
 
 /** A pull request as the fake keeps it; `closes` lists the tickets it closes on merge. */
@@ -56,6 +59,8 @@ export class FakeGitHub {
   readonly pulls: FakePull[] = [];
   /** Bodies of merge requests, so tests can check the method and head sha. */
   readonly merges: Array<Record<string, unknown>> = [];
+  /** The login of the token the client reads with. */
+  viewer = "owner";
   /** When set, every request answers with this rate-limit error. */
   rateLimitedUntilEpochSeconds: number | undefined;
 
@@ -74,6 +79,8 @@ export class FakeGitHub {
       subIssues: fields.subIssues ?? [],
       blockedBy: fields.blockedBy ?? [],
       hiddenBlockers: fields.hiddenBlockers ?? 0,
+      author: fields.author ?? "owner",
+      lastEditedBy: fields.lastEditedBy ?? null,
     };
     this.issues.set(ref.toLowerCase(), issue);
     return issue;
@@ -149,6 +156,26 @@ export class FakeGitHub {
                 pageInfo: { hasNextPage },
                 nodes: page.map((sub) => this.ticketFields(sub)),
               },
+            },
+          },
+        },
+      });
+    }
+    if (operation === "KlyroIssueBrief") {
+      if (issue === undefined) return json(200, {
+        data: { viewer: { login: this.viewer }, repository: { issue: null } },
+        errors: [{ type: "NOT_FOUND", path: ["repository", "issue"], message: `Could not resolve to an Issue with the number of ${v.number}.` }],
+      });
+      return json(200, {
+        data: {
+          viewer: { login: this.viewer },
+          repository: {
+            issue: {
+              body: issue.body,
+              state: issue.state,
+              labels: { totalCount: issue.labels.length, nodes: issue.labels.map((name) => ({ name })) },
+              author: { login: issue.author },
+              lastEditedBy: issue.lastEditedBy === null ? null : { login: issue.lastEditedBy },
             },
           },
         },
@@ -260,7 +287,10 @@ export class FakeGitHub {
       const issue = this.issues.get(`${m[1]}/${m[2]}#${m[3]}`.toLowerCase());
       if (issue === undefined) return json(404, { message: "Not Found" });
       if (body?.state === "closed") issue.state = "CLOSED";
-      if (typeof body?.body === "string") issue.body = body.body;
+      if (typeof body?.body === "string") {
+        issue.body = body.body;
+        issue.lastEditedBy = this.viewer;
+      }
       return json(200, { number: issue.number, state: issue.state.toLowerCase() });
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);

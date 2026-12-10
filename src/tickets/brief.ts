@@ -6,6 +6,7 @@
  */
 
 import { createHash } from "node:crypto";
+import { formatIssueRef, type IssueRef } from "./ref.js";
 
 export const BRIEF_START = "<!-- klyro:brief -->";
 export const BRIEF_END = "<!-- /klyro:brief -->";
@@ -31,13 +32,16 @@ const OPTIONAL: readonly SectionName[] = ["Scenario", "Security"];
  * stay readable, and their next write adds it.
  */
 export const SECURITY_TOPICS = [
-  { label: "Inputs", aliases: ["inputs", "input"] },
-  { label: "Trust boundaries", aliases: ["trust boundaries", "trust boundary"] },
-  { label: "Secrets", aliases: ["secrets", "secrets and credentials", "credentials"] },
-  { label: "Authorization", aliases: ["authorization", "authz", "who may do what"] },
-  { label: "Data at risk", aliases: ["data at risk"] },
-  { label: "Threats", aliases: ["threats"] },
+  { label: "Inputs", aliases: ["inputs", "input"], placeholder: "what the change reads, and who controls it." },
+  { label: "Trust boundaries", aliases: ["trust boundaries", "trust boundary"], placeholder: "where data crosses from a less trusted side, or none." },
+  { label: "Secrets", aliases: ["secrets", "secrets and credentials", "credentials"], placeholder: "credentials or tokens touched, and where they must never appear." },
+  { label: "Authorization", aliases: ["authorization", "authz", "who may do what"], placeholder: "who may do what, and what stops anyone else." },
+  { label: "Data at risk", aliases: ["data at risk"], placeholder: "what could be lost, leaked or corrupted." },
+  { label: "Threats", aliases: ["threats"], placeholder: "what the change must hold against; each gets an acceptance check." },
 ] as const;
+
+/** The `## Security` list as the template prints it; written back unchanged it is refused. */
+export const SECURITY_TEMPLATE = SECURITY_TOPICS.map((t) => `- ${t.label}: ${t.placeholder}`).join("\n");
 
 /**
  * `read` accepts every brief a worker can deliver, including ones written
@@ -128,9 +132,13 @@ export function extractBrief(body: string): ExtractedBrief {
   return { kind: "found", text: inner.slice(first + 1).join("\n").trim(), reviewed };
 }
 
-/** The sha256 of the brief as Klyro writes it; a review record names it, and the issue body keeps it. */
-export function briefHash(brief: Brief): string {
-  return createHash("sha256").update(renderBrief(brief)).digest("hex");
+/**
+ * The sha256 of the brief as Klyro writes it into `ref`; a review record
+ * names it, and the issue body keeps it. The issue is part of the input, so
+ * a reviewed block copied into another issue does not match there.
+ */
+export function briefHash(brief: Brief, ref: IssueRef): string {
+  return createHash("sha256").update(`${formatIssueRef(ref).toLowerCase()}\n${renderBrief(brief)}`).digest("hex");
 }
 
 /**
@@ -193,9 +201,12 @@ function securityProblems(text: string): string[] {
       `"## Security" is missing or empty; list ${SECURITY_TOPICS.map((t) => t.label).join(", ")} as "- <topic>: …" items, or write "None: <why this change has no security surface>"`,
     ];
   }
-  if (/^(none|n\/?a)\s*([.:]|$)/i.test(text)) {
-    const reason = /^none:\s*([\s\S]+)$/i.exec(text)?.[1]?.trim() ?? "";
-    if (reason === "") return [`"## Security" says none without a reason; write "None: <why this change has no security surface>"`];
+  const none = /^(none|n\/a|na)\b(?!\s+of\b)\s*([\s\S]*)$/i.exec(text);
+  if (none !== null) {
+    const rest = (none[2] ?? "").trim();
+    if (rest === "" || rest === "." || rest === ":") return [`"## Security" says none without a reason; write "None: <why this change has no security surface>"`];
+    if (!rest.startsWith(":")) return [`"## Security": None needs a colon and a reason; write "None: <why this change has no security surface>"`];
+    const reason = rest.slice(1).trim();
     if (words(reason) < 4 || TRIVIAL_REASON.test(reason)) {
       return [`"## Security" gives no real reason for none ("${reason}"); say why nothing here crosses a trust boundary, touches a secret or changes who may do what`];
     }
@@ -213,9 +224,15 @@ function securityProblems(text: string): string[] {
   const missing = SECURITY_TOPICS.filter((t) => !found.has(t.label)).map((t) => t.label);
   if (missing.length > 0) problems.push(`"## Security" does not cover ${missing.join(", ")}; add a "- <topic>: …" item for each`);
   for (const [label, value] of found) {
+    const placeholder = SECURITY_TOPICS.find((t) => t.label === label)?.placeholder ?? "";
     if (PLACEHOLDER.test(value)) problems.push(`"## Security" leaves "${label}" without an answer ("${value}"); say what applies, or "none" and why`);
+    else if (normal(value) === normal(placeholder)) problems.push(`"## Security" still has the template's text for "${label}"; say what applies to this change`);
   }
   return problems;
+}
+
+function normal(text: string): string {
+  return text.trim().toLowerCase().replace(/[.\s]+$/, "");
 }
 
 /** A reason for "None" that says nothing. */
@@ -226,18 +243,21 @@ const PLACEHOLDER = /^(|n\/?a|tbd|todo|\?+|-+|\.{3}|…)\.?$/i;
 /**
  * Acceptance wording no test could check: vague praise of the result. An
  * item that names something observable (code, a number, a quoted string, a
- * printed or refused result) is never flagged; the review helper judges the rest.
+ * printed or refused result, a condition such as "when …" or "twice") is
+ * never flagged; the review helper judges the rest. Words that are checkable
+ * under a condition ("stable", "safe", "correct", "handles errors") are left
+ * to the review helper.
  */
 const VAGUE =
-  /\b(?:works?|working|runs?)\s+(?:well|correctly|properly|fine|as expected|smoothly|great|nicely|ok(?:ay)?)\b|\b(?:is|are|be|stays?|feels?)\s+(?:fast|faster|quick|secure|safe|robust|clean|good|better|reliable|performant|scalable|intuitive|user[- ]friendly|correct|stable|nice|maintainable|readable)\b|\bhandles?\s+(?:all\s+)?(?:errors|edge cases|everything)\b|\bno\s+regressions?\b|\bas expected\b|\blooks?\s+(?:good|fine|right|nice)\b/i;
+  /\b(?:works?|working|runs?)\s+(?:well|correctly|properly|fine|as expected|smoothly|great|nicely|ok(?:ay)?)\b|\b(?:is|are|be|stays?|feels?)\s+(?:fast|faster|quick|secure|robust|clean|good|better|performant|scalable|intuitive|user[- ]friendly|nice|maintainable|readable)\b|\bhandles?\s+(?:all\s+)?(?:edge cases|everything)\b|\bno\s+regressions?\b|\bas expected\b|\blooks?\s+(?:good|fine|right|nice)\b/i;
 const OBSERVABLE =
-  /[`"\d<>]|\b(?:prints?|returns?|exits?|shows?|displays?|refuses?|rejects?|throws?|contains?|equals?|matches|logs?|writes?|creates?|deletes?|removes?|lists?|responds?|status code|error message|within|less than|more than|at most|at least)\b/i;
+  /[`"\d<>]|\b(?:prints?|returns?|exits?|shows?|displays?|refuses?|rejects?|throws?|contains?|equals?|matches|logs?|writes?|creates?|deletes?|removes?|lists?|responds?|status code|error message|within|less than|more than|at most|at least|when|whenever|after|before|across|if|unless|while|once|twice|times|one|two|three|four|five|six|seven|eight|nine|ten|hundred|thousand)\b/i;
 
 /** Acceptance items that are obviously not checkable by code, each with why. */
 function acceptanceProblems(items: readonly string[]): string[] {
   const problems: string[] = [];
   for (const item of items) {
-    if (words(item) < 4 && !item.includes("`")) {
+    if (words(item) < 2 && !item.includes("`")) {
       problems.push(`acceptance item "${item}" is too short to check; say what is run and what it must see`);
     } else if (VAGUE.test(item) && !OBSERVABLE.test(item)) {
       problems.push(`acceptance item "${item}" is not checkable by a test; name the command, input or measure and the result it must show`);

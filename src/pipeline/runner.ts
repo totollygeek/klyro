@@ -119,7 +119,7 @@ export class PipelineRunner {
   private async runLocked(): Promise<RunnerOutcome> {
     const limit = this.deps.config.maxWorkingSessions;
     const { candidates, notes, working, unreviewed } = await this.peek();
-    for (const skipped of unreviewed) await this.tellUnreviewed(skipped);
+    await this.tellUnreviewed(unreviewed);
     if (working >= limit) return { kind: "full", working, limit };
     if (candidates.length === 0) return { kind: "nothing", notes };
     const claimed: IssueRef[] = [];
@@ -135,8 +135,10 @@ export class PipelineRunner {
   /**
    * Why a ticket's brief keeps it from being claimed, or undefined when it may
    * be. With `requireReview` (the track's `requireBriefReview` switch) the
-   * brief must also pass the write checks and carry a review marker that
-   * matches it as it stands; such a skip has `textHash`, so its manager hears.
+   * brief must be reviewed as it stands: its marker matches it, and the owner
+   * last edited the issue. A reviewed brief is not judged again here, so a
+   * later tightening of the write checks never stalls reviewed tickets. Such a
+   * skip has `textHash`, so its manager hears.
    */
   private async briefProblem(ref: IssueRef, requireReview: boolean): Promise<{ why: string; textHash?: string } | undefined> {
     let brief;
@@ -146,38 +148,49 @@ export class PipelineRunner {
       return { why: `its brief could not be read (${(error as Error).message})` };
     }
     if (brief.brief === undefined) return { why: brief.problem ?? "it has no brief" };
-    if (!requireReview) return undefined;
+    if (!requireReview || brief.review === "current") return undefined;
     const textHash = createHash("sha256").update(brief.text ?? "").digest("hex");
+    if (brief.review === "stale") return { why: "brief not reviewed: it changed after its review", textHash };
+    if (brief.review === "untrusted") return { why: "brief not reviewed: someone other than the owner last edited the issue", textHash };
     try {
       parseBrief(brief.text ?? "", "write");
     } catch (error) {
       if (!(error instanceof BriefError)) throw error;
       const more = error.problems.length > 1 ? ` (and ${error.problems.length - 1} more)` : "";
-      return { why: `brief not reviewed: it does not pass the write checks: ${error.problems[0] ?? ""}${more}`, textHash };
+      return { why: `brief not reviewed, and it does not pass the write checks: ${error.problems[0] ?? ""}${more}`, textHash };
     }
-    if (brief.review === "current") return undefined;
-    return { why: brief.review === "stale" ? "brief not reviewed: it changed after its review" : "brief not reviewed", textHash };
+    return { why: "brief not reviewed", textHash };
   }
 
   /**
-   * Tells the manager about a skipped unreviewed brief once per ticket and
-   * brief text: the event log is the memory, so a run that finds one already
-   * there writes nothing, and an edit to the brief gives a new key.
+   * Tells each manager about its skipped unreviewed briefs once per ticket
+   * and brief text. The event log is the memory, read once per track: a run
+   * that finds an event already there writes nothing, and an edit to the
+   * brief gives a new key.
    */
-  private async tellUnreviewed({ track, ticket, why, textHash }: Unreviewed): Promise<void> {
-    const ref = formatIssueRef(ticket);
-    const mark = `[brief ${textHash.slice(0, 16)}]`;
-    try {
-      const past = await this.deps.events.read(track);
-      if (past.some((e) => e.type === "brief-not-reviewed" && e.ticket === ref && e.detail.endsWith(mark))) return;
-    } catch {
-      // An unreadable log: tell() reports the write failure, if any.
+  private async tellUnreviewed(skipped: readonly Unreviewed[]): Promise<void> {
+    const byTrack = new Map<string, Unreviewed[]>();
+    for (const s of skipped) byTrack.set(formatIssueRef(s.track), [...(byTrack.get(formatIssueRef(s.track)) ?? []), s]);
+    for (const group of byTrack.values()) {
+      const track = group[0]?.track;
+      if (track === undefined) continue;
+      let past: Awaited<ReturnType<RunnerDeps["events"]["read"]>> = [];
+      try {
+        past = await this.deps.events.read(track);
+      } catch {
+        // An unreadable log: tell() reports the write failure, if any.
+      }
+      for (const { ticket, why, textHash } of group) {
+        const ref = formatIssueRef(ticket);
+        const mark = `[brief ${textHash.slice(0, 16)}]`;
+        if (past.some((e) => e.type === "brief-not-reviewed" && e.ticket === ref && e.detail.endsWith(mark))) continue;
+        await this.tell(track, {
+          type: "brief-not-reviewed",
+          ticket: ref,
+          detail: `${ref} is ready but not claimed: ${why}. Check and review the brief (the klyro:brief skill), then \`klyro brief write ${ref} --file <file> --reviewed <record> --note "<why>"\`. ${mark}`,
+        });
+      }
     }
-    await this.tell(track, {
-      type: "brief-not-reviewed",
-      ticket: ref,
-      detail: `${ref} is ready but not claimed: ${why}. Check and review the brief (the klyro:brief skill), then \`klyro brief write ${ref} --file <file> --reviewed <record> --note "<why>"\`. ${mark}`,
-    });
   }
 
   /** Claims one ticket and starts its worker; returns why it failed, if it did. */

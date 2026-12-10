@@ -2,6 +2,7 @@ import type { Clock } from "../clock.js";
 import type { GitHubClient } from "../github/client.js";
 import {
   commentOnIssue,
+  fetchIssueBrief,
   fetchIssueText,
   fetchTicket,
   fetchTrack,
@@ -98,17 +99,27 @@ export class TrackService {
   /**
    * Reads a ticket's brief. `brief` is undefined when the body has none;
    * `problem` says why one that exists does not parse. `review` says whether
-   * the brief as it stands now was reviewed: `stale` when it changed after.
+   * the brief as it stands now was reviewed: `stale` when it changed after,
+   * `untrusted` when someone other than the owner last edited the issue body
+   * (anyone can recompute the marker, so only the owner's own write counts).
+   * One GraphQL request reads the body, its last editor and the owner's login.
    */
   async readBrief(ref: IssueRef): Promise<{ text?: string; brief?: Brief; problem?: string; review?: BriefReview; status: TicketStatus }> {
-    const issue = await fetchIssueText(this.deps.client, ref);
+    const issue = await fetchIssueBrief(this.deps.client, ref);
     const status = readStatus(issue.labels, issue.closed).status;
     const found = extractBrief(issue.body);
     if (found.kind === "none") return { status };
     if (found.kind === "unterminated") return { text: "", problem: new BriefMarkerError().message, status };
     try {
       const brief = parseBrief(found.text);
-      const review: BriefReview = found.reviewed === undefined ? "missing" : found.reviewed === briefHash(brief) ? "current" : "stale";
+      const byOwner = issue.editor !== undefined && issue.editor.toLowerCase() === issue.viewer.toLowerCase();
+      const review: BriefReview = !byOwner
+        ? "untrusted"
+        : found.reviewed === undefined
+          ? "missing"
+          : found.reviewed === briefHash(brief, ref)
+            ? "current"
+            : "stale";
       return { text: found.text, brief, review, status };
     } catch (error) {
       return { text: found.text, problem: (error as Error).message, status };
@@ -137,7 +148,7 @@ export class TrackService {
     options: { note?: string; ready?: boolean; review?: ReviewRecord } = {},
   ): Promise<{ revised: boolean; readied: boolean }> {
     const brief = parseBrief(text, "write");
-    const hash = briefHash(brief);
+    const hash = briefHash(brief, ref);
     const name = formatIssueRef(ref);
     if (options.review !== undefined && options.review.briefSha256 !== hash) {
       throw new Error(
@@ -191,7 +202,7 @@ export class TrackService {
 }
 
 /** Whether the brief as it stands was reviewed: `stale` when it changed after its review. */
-export type BriefReview = "current" | "stale" | "missing";
+export type BriefReview = "current" | "stale" | "missing" | "untrusted";
 
 function trackKey(ref: IssueRef): string {
   return `track:${formatIssueRef(ref).toLowerCase()}`;

@@ -318,6 +318,56 @@ export async function fetchIssueText(client: GitHubClient, ref: IssueRef): Promi
   }
 }
 
+export interface IssueBrief extends Omit<IssueText, "title"> {
+  /**
+   * Who last edited the issue body, or its author when nobody did; undefined
+   * for a deleted account. A brief counts as reviewed only when this is the
+   * owner, whose token Klyro writes with.
+   */
+  readonly editor?: string;
+  /** The login of the token Klyro reads with: the owner. */
+  readonly viewer: string;
+}
+
+const ISSUE_BRIEF_QUERY = `
+query KlyroIssueBrief($owner: String!, $repo: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      body state
+      ${LABEL_FIELDS}
+      author { login }
+      lastEditedBy { login }
+    }
+  }
+}`;
+
+/** Reads an issue's body, labels and last editor, and the owner's login, in one GraphQL request. */
+export async function fetchIssueBrief(client: GitHubClient, ref: IssueRef): Promise<IssueBrief> {
+  const data = await query<{
+    viewer: { login: string };
+    repository: {
+      issue: {
+        body: string;
+        state: string;
+        labels: GqlLabels | null;
+        author: { login: string } | null;
+        lastEditedBy: { login: string } | null;
+      } | null;
+    } | null;
+  }>(client, ref, ISSUE_BRIEF_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
+  const issue = data.repository?.issue;
+  if (issue === null || issue === undefined) throw new IssueNotFoundError(ref);
+  const editor = (issue.lastEditedBy ?? issue.author)?.login;
+  return {
+    body: issue.body,
+    closed: issue.state === "CLOSED",
+    labels: labelNames(issue.labels),
+    ...(editor !== undefined ? { editor } : {}),
+    viewer: data.viewer.login,
+  };
+}
+
 export async function updateIssueBody(client: GitHubClient, ref: IssueRef, body: string): Promise<void> {
   await client.rest.issues.update({ owner: ref.owner, repo: ref.repo, issue_number: ref.number, body });
 }

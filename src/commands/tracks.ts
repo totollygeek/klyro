@@ -124,7 +124,9 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
           parseBrief(brief.text ?? "", "write");
           if (brief.review !== "current") {
             throw new Error(
-              `${formatIssueRef(ref)}'s brief is not reviewed${brief.review === "stale" ? " (it changed after its review)" : ""}; ` +
+              `${formatIssueRef(ref)}'s brief is not reviewed${
+                brief.review === "stale" ? " (it changed after its review)" : brief.review === "untrusted" ? " (someone other than the owner last edited the issue)" : ""
+              }; ` +
                 `check and review it (the klyro:brief skill), then \`klyro brief write ${formatIssueRef(ref)} --file <file> --reviewed <record> --ready\``,
             );
           }

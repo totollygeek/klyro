@@ -28,7 +28,7 @@ the setup, each step, and what it must see.
 ## Security
 
 - Inputs: what the change reads, and who controls it.
-- Trust boundaries: where data crosses from a less trusted side.
+- Trust boundaries: where data crosses from a less trusted side, or none.
 - Secrets: credentials or tokens touched, and where they must never appear.
 - Authorization: who may do what, and what stops anyone else.
 - Data at risk: what could be lost, leaked or corrupted.
@@ -45,8 +45,8 @@ Cases the PR may leave unhandled, each with one line of why. `None.` if nothing.
 
 `klyro brief template` prints this. Every section but `## Scenario` is required, and `## Acceptance` must be a list.
 
-- `## Security` names all six topics as `- <topic>: …` items. A change with no security surface (docs, a comment) writes `None: <why>` instead; a bare `None` or `N/A` is refused.
-- `klyro brief write` refuses acceptance items no test could decide: under four words without code, or only vague praise ("works well", "is fast", "is secure") with nothing observable. Name the command or input and what it must show.
+- `## Security` names all six topics as `- <topic>: …` items. Replace each line's text with what applies to this change; the template's own words are refused. A change with no security surface (docs, a comment) writes `None: <why>` (or `N/A: <why>`) instead; a bare `None` or `N/A`, or one without the colon, is refused.
+- `klyro brief write` refuses acceptance items no test could decide: a single word without code, or only vague praise ("works well", "is fast", "is secure") with nothing observable. Name the command or input and what it must show.
 - Briefs written before `## Security` existed stay readable for workers; `klyro brief check` flags them, and their next write adds the section.
 
 ## Before publishing
@@ -57,7 +57,7 @@ Run these on every new brief and every revision; a revision needs a new review.
 2. **Check the size.** One brief, one PR, reviewable in one sitting. Split anything larger into several tickets, with "blocked by" dependencies where order matters.
 3. **Check it answers the worker's questions.** If a worker would have to ask which approach, which name, or whether X is in scope, the brief decides it.
 4. **Review it.** Start the `klyro:klyro-brief-reviewer` agent with the brief, the ticket's own text, and the file and line ranges the brief names, never whole files. Fix each finding in the brief, or decline it with a reason (an owner decision, or why it does not apply). Every finding is fixed or declined before `--ready`.
-5. **Record it.** `klyro brief hash --file <file>` prints the hash of the brief as resolved. Write the record next to the brief:
+5. **Record it.** `klyro brief hash <ticket> --file <file>` prints the hash of the brief as resolved, for that ticket (a record does not carry over to another issue). Write the record next to the brief:
 
    ```json
    {
