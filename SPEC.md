@@ -1,0 +1,181 @@
+# Klyro specification
+
+Klyro runs Claude Code sessions on your own machine and takes GitHub issues from a brief to a merged pull request. Scripts handle the routine steps. Only the decisions that need you reach you, and they wait in one local decision inbox.
+
+This document records what v1 is and why. It is the source of truth for scope. A change that goes beyond it updates this file first.
+
+## Goals
+
+- One person and their repos on GitHub. No other tracker.
+- Written in TypeScript only. No Python, anywhere.
+- Mac first. Built so that a Linux box can run it later with one platform adapter (see "Platform layer").
+- Cheap to leave running: shell-level waiting and checking, not model calls.
+
+## Non-goals for v1
+
+- Deploys, release sessions, QA sessions, staging review, production checks. A ticket is done when its PR merges.
+- Any tracker other than GitHub Issues.
+- GitHub Projects v2. Status lives in labels.
+- Several Claude organizations, session sync between organizations.
+- A user-programmable flow engine. Klyro has one fixed pipeline with per-track switches.
+- A browser extension for PR pages.
+- Running sessions inside the Claude desktop app.
+
+## Vocabulary
+
+| Term | Meaning |
+| --- | --- |
+| Track | A parent GitHub issue. Its sub-issues are the track's tickets. |
+| Ticket | A sub-issue of a track, keyed `owner/repo#number`. One ticket becomes one PR. |
+| Brief | What a ticket must do and how it is checked, kept in the ticket's issue body. |
+| Manager | One Claude Code session per track. It writes briefs, answers what it can, and starts workers. |
+| Worker | One Claude Code session per ticket. It delivers one PR and works through review findings. |
+| Runner | A scheduled job that claims the top ready ticket and starts a worker for it. |
+| Clerk | A scheduled job that follows PRs and CI, merges what is green and approved, and wakes managers. |
+| Decision inbox | A local page where questions for the owner wait, so no session blocks on chat. |
+
+## GitHub model
+
+- **Track:** a parent issue in any repo the owner can write to. Klyro marks it with the `klyro:track` label.
+- **Ticket:** each sub-issue of the track. A ticket may live in a different repo than its parent.
+- **Dependencies:** GitHub's native issue dependencies ("blocked by"). A ticket is startable only when every issue that blocks it is closed.
+- **Status:** exactly one label from this set on each ticket:
+
+  | Label | Meaning |
+  | --- | --- |
+  | `klyro:new` | Not yet briefed. |
+  | `klyro:ready` | Briefed and startable once unblocked. |
+  | `klyro:working` | A worker has claimed it. |
+  | `klyro:review` | PR open, waiting on CI or review. |
+  | `klyro:held` | Waiting on the owner (decision or hold). |
+  | `klyro:done` | PR merged; the issue is closed. |
+
+- **Brief:** a `<!-- klyro:brief -->` section in the ticket body with `## Goal`, `## Acceptance`, `## Scenario` (optional), `## Out of scope` and `## Accepted edge cases`. A later revision is edited in place; the manager adds a comment saying what changed.
+- **PR link:** the worker's PR body has `Closes owner/repo#number`, so GitHub closes the ticket on merge.
+
+GitHub is the source of truth. Klyro keeps a local cache of each track for speed and for the web UI, and it rebuilds the cache from GitHub when the two disagree.
+
+Rate limits: every GitHub call goes through one client that serialises searches, keeps the last good answer per query, and backs off on rate-limit responses.
+
+## Pipeline
+
+```
+new ──brief──▶ ready ──claim──▶ working ──PR──▶ review ──merge──▶ done
+                 ▲                                   │
+                 └──────────── held ◀────────────────┘
+```
+
+1. **Brief.** The manager writes the brief and moves the ticket to `klyro:ready`.
+2. **Claim.** The runner picks the top startable `ready` ticket of an active track, while the number of working sessions stays under `max_working_sessions`. It labels the ticket `klyro:working` and starts a worker.
+3. **Work.** The worker works in its own git worktree, opens one PR, and works through the AI reviewer's findings. If the brief has a `## Scenario` and the track's `scenario_before_merge` switch is on, a fresh helper runs it before the PR counts as ready.
+4. **Review.** The ticket waits on CI and approvals.
+5. **Merge.** The clerk squash-merges a PR that is green and approved. On a track with `auto_merge` off, or a ticket labelled `klyro:ask-before-merge`, it asks the owner in the decision inbox first.
+6. **Done.** GitHub closes the ticket on merge. The clerk labels it `klyro:done` and tells the manager.
+
+### Per-track switches
+
+Stored on the track and editable in the Settings view.
+
+| Switch | Default | Effect |
+| --- | --- | --- |
+| `auto_merge` | `false` | Merge green and approved PRs without asking. |
+| `require_signature` | `true` | An "ask me first" answer needs a passkey signature. |
+| `scenario_before_merge` | `false` | Run the brief's scenario before the PR counts as ready. |
+| `paused` | `false` | The runner claims nothing on this track. |
+| `ready_floor` | `2` | The clerk wakes the manager when fewer startable tickets remain. |
+
+## Components
+
+| Component | Runs as | Job |
+| --- | --- | --- |
+| `klyro` CLI | on demand | One binary with subcommands for every job: `track`, `ticket`, `runner`, `clerk`, `inbox`, `settings`, `status`, `install`, `doctor`. |
+| Runner | scheduled, every 15 minutes | A gate step first checks for a startable ticket without a model call. With none, it exits. |
+| Clerk | scheduled, every 10 minutes | Follows PRs and CI, merges, keeps the ready floor, writes events for managers. |
+| Sessions | `claude` CLI under tmux | Managers and workers are terminal sessions that Klyro starts, messages, and stops. |
+| Event bus | files under the state directory | The clerk appends events; a manager waits on them with a cheap blocking wait instead of polling with model calls. |
+| Web server | scheduled, kept alive | Serves the web UI and its JSON API on `127.0.0.1`. |
+| Claude Code plugin | inside each session | The `/klyro` and `decision-brief` skills, the rules each Klyro session starts with, and hooks for away mode and question discipline. |
+
+### Decision inbox
+
+A session that needs the owner posts a decision instead of asking in chat:
+
+- what it checked, each fact with its source;
+- two or three concrete options, each with what happens and an example;
+- its recommendation first, with the evidence that decides it;
+- for decisions marked important, a fresh agent that never saw the recommendation picks too, and both picks are shown.
+
+The session keeps working on other things and picks up the answer when it arrives. Answers that approve a risky action are signed with a passkey (WebAuthn). On a Mac the passkey prompt is Touch ID; on another machine the owner signs from a laptop or phone browser.
+
+### Web UI
+
+React and Vite, served by the web server.
+
+- **Now:** what needs the owner, each track's tickets in columns by status, working sessions, and the health checks (setup, scheduled jobs, listening managers).
+- **Decisions:** the inbox.
+- **Shipped:** tickets merged in the last 7 days, by day.
+- **Settings:** track switches, hours, session limits, models and effort per role. Each change shows the CLI command it runs and is logged.
+
+### Remote access
+
+Off by default. When on, a second listener binds only the machine's Tailscale address and admits only the Tailscale login recorded at setup. Phone and other devices get the inbox and the session list. When Klyro runs on a headless box, this is how the owner reaches the full web UI. Nothing ever binds to a public or LAN address.
+
+### Away and night mode
+
+Within the owner's away hours, the runner and the clerk keep starting and merging work, and sessions route every question to the inbox instead of chat.
+
+### Self-improvement loop
+
+- Every session appends what failed and why to `friction.log`.
+- A daily triage session groups entries by cause and fixes each one. A fix to Klyro itself goes to this repo as a PR; one it cannot make becomes an issue.
+- A weekly scorecard reports throughput, time per stage, and any fix that did not hold.
+
+### Snapshots
+
+A daily job writes `klyro-snapshot-<YYYY-MM-DD>.tar.gz` of the state directory to a folder outside the install, keeps 14 days, and the Now view warns when the newest is over 2 days old.
+
+## Platform layer
+
+Everything that differs between macOS and Linux sits behind `src/platform/`. The rest of the code never calls an OS-specific tool directly.
+
+| Concern | macOS | Linux (later) |
+| --- | --- | --- |
+| Scheduled jobs | launchd agents | systemd user timers and services |
+| Keeping awake while working | `caffeinate -i` | `systemd-inhibit` |
+| Paths | XDG layout on both: `~/.config/klyro`, `~/.local/state/klyro` | same |
+| Signing | WebAuthn passkeys on both | same |
+| Sessions | `claude` CLI under tmux on both | same |
+
+`klyro install` writes the units for the platform it runs on. `klyro doctor` checks them.
+
+## Data and state
+
+- Config: `~/.config/klyro/config.json`, validated against a schema on every read.
+- State, events, logs and the local cache: `~/.local/state/klyro/`.
+- None of it lives in the repo. The repo holds code, playbooks, templates and the plugin.
+
+## Threat model
+
+Klyro runs on the owner's own machine, and every session on it is trusted. Findings that need a hostile local process or a hand-forged state file are out of scope. In scope: secrets in the repo or logs, file and network permissions, and anything reachable from outside the machine, including input from GitHub.
+
+## Engineering rules
+
+- TypeScript strict mode, Node 22 or newer, ES modules.
+- Octokit for GitHub (GraphQL for sub-issues and dependencies, REST where simpler).
+- Vitest for tests. No test calls the real GitHub API or the owner's account; a fake client covers it.
+- No real sleeps in tests; use a fake clock.
+- One package, one `klyro` binary.
+
+## Build plan
+
+Each phase ends with something that works end to end on a real repo.
+
+1. **Skeleton.** Repo setup, config and paths, the GitHub client with rate-limit handling, the platform layer with launchd, `klyro doctor`.
+2. **Tracks and tickets.** Read a track and its sub-issues, labels as status, dependencies, the local cache. `klyro track` and `klyro ticket` commands.
+3. **Sessions.** Start, message, list and stop `claude` sessions under tmux. Worktree per worker.
+4. **Runner and clerk.** Gate, claim, start a worker; follow PRs and CI, merge, events, ready floor.
+5. **Manager and worker playbooks.** The plugin, rules, skills and hooks; briefs in issue bodies.
+6. **Decision inbox.** Posting, answering, passkey signing, the second blind pick.
+7. **Web UI.** Now, Decisions, Shipped, Settings.
+8. **Extras.** Away and night mode, remote access over Tailscale, self-improvement loop, snapshots.
+9. **Linux.** systemd adapter and install path.
