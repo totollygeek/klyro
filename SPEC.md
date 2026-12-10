@@ -69,8 +69,10 @@ new ──brief──▶ ready ──claim──▶ working ──PR──▶ re
 2. **Claim.** The runner picks the top startable `ready` ticket of an active track, while the number of working sessions stays under `max_working_sessions`. It labels the ticket `klyro:working` and starts a worker.
 3. **Work.** The worker works in its own git worktree, opens one PR, and works through the AI reviewer's findings. If the brief has a `## Scenario` and the track's `scenario_before_merge` switch is on, a fresh helper runs it before the PR counts as ready.
 4. **Review.** The ticket waits on CI and approvals.
-5. **Merge.** The clerk squash-merges a PR that is green and approved. On a track with `auto_merge` off, or a ticket labelled `klyro:ask-before-merge`, it asks the owner in the decision inbox first.
+5. **Merge.** The clerk squash-merges a PR that is green and approved: not a draft, its checks passed on the head commit, an approval given on the head commit with no request for changes standing, and GitHub's merge state clean. It counts only PRs the owner's GitHub login opened, and only approvals from reviewers with write access other than the author. It merges only a PR that closes one ticket, only into the repo's default branch, and only after the PR has stayed ready on one head for two minutes. The merge names the head commit, so a later push makes GitHub refuse it. The clerk never updates a branch that is behind; the worker does. On a track with `auto_merge` off, or a ticket labelled `klyro:ask-before-merge`, it asks the owner in the decision inbox first.
 6. **Done.** GitHub closes the ticket on merge. The clerk labels it `klyro:done` and tells the manager.
+
+Events go to the track's manager (see "Components"): `claimed`, `claim-failed`, `pr-opened`, `ci-failed`, `changes-requested`, `conflicts`, `merge-needs-approval`, `merge-blocked`, `merge-failed`, `merged`, `pr-closed`, `worker-gone` and `ready-low`. Each is sent once per cause; one about a PR's head is sent again after a new push. Until the decision inbox exists (phase 6), the owner approves a held merge with `klyro ticket approve-merge owner/repo#n`, which is good for the PR's current head only.
 
 ### Per-track switches
 
@@ -154,6 +156,8 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 - State, events, logs and the local cache: `~/.local/state/klyro/`.
 - Sessions: `sessions.json` in the state directory lists the sessions Klyro started. They run on Klyro's own tmux server (`tmux -L klyro`). Each repo is cloned once under `repos/<owner>/<repo>`, apart from any checkout the owner works in. Each worker gets a worktree under `worktrees/<owner>/<repo>/<n>` on branch `klyro/<n>`. Stopping a worker removes its worktree, unless it has uncommitted changes, and keeps the branch.
 - Claude Code asks once per repo whether to trust a new folder. Klyro never answers that prompt: it shows the session as `needs-trust` and sends nothing until the owner has answered.
+- Events: `events/<owner>__<repo>__<n>.jsonl`, one JSON object per line with an id that counts up. A manager runs `klyro events wait <track>`, which blocks without model calls until an event past its acknowledged cursor arrives, and `klyro events ack <track> <id>` once it has handled them. The log keeps at least the newest 1000 events; `wait` says how many a slow reader missed.
+- `clerk.json` holds what the clerk remembers between runs: events already sent, settle and blocked timers, and merge approvals. Losing it repeats some events, and a ticket the clerk held for a merge approval stays held until the owner sets it back to `klyro:review`.
 - None of it lives in the repo. The repo holds code, playbooks, templates and the plugin.
 
 ## Threat model

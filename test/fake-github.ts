@@ -18,6 +18,28 @@ export interface FakeIssue {
   hiddenBlockers: number;
 }
 
+/** A pull request as the fake keeps it; `closes` lists the tickets it closes on merge. */
+export interface FakePull {
+  owner: string;
+  repo: string;
+  number: number;
+  state: "OPEN" | "CLOSED" | "MERGED";
+  isDraft: boolean;
+  author: string;
+  headRefName: string;
+  headRefOid: string;
+  baseRefName: string;
+  defaultBranch: string;
+  mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
+  mergeStateStatus: string;
+  reviewDecision: string | null;
+  /** Rollup state of the head commit; null when no checks reported. */
+  checks: string | null;
+  /** Each reviewer's newest verdict, with the commit it was given on. */
+  reviews: Array<{ state: string; oid: string; by?: string; writer?: boolean }>;
+  closes: string[];
+}
+
 export interface FakeRequest {
   readonly method: string;
   readonly path: string;
@@ -29,6 +51,9 @@ export class FakeGitHub {
   /** Labels defined per repo, keyed `owner/repo`. */
   readonly repoLabels = new Map<string, Set<string>>();
   readonly requests: FakeRequest[] = [];
+  readonly pulls: FakePull[] = [];
+  /** Bodies of merge requests, so tests can check the method and head sha. */
+  readonly merges: Array<Record<string, unknown>> = [];
   /** When set, every request answers with this rate-limit error. */
   rateLimitedUntilEpochSeconds: number | undefined;
 
@@ -48,6 +73,32 @@ export class FakeGitHub {
     };
     this.issues.set(ref.toLowerCase(), issue);
     return issue;
+  }
+
+  addPull(ref: string, fields: Partial<Omit<FakePull, "owner" | "repo" | "number">> = {}): FakePull {
+    const [owner = "", rest = ""] = ref.split("/");
+    const [repo = "", num = ""] = rest.split("#");
+    const pull: FakePull = {
+      owner,
+      repo,
+      number: Number(num),
+      state: "OPEN",
+      isDraft: false,
+      author: "owner",
+      headRefName: `klyro/${num}`,
+      headRefOid: "a".repeat(40),
+      baseRefName: "main",
+      defaultBranch: "main",
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      reviewDecision: "APPROVED",
+      checks: "SUCCESS",
+      reviews: [{ state: "APPROVED", oid: fields.headRefOid ?? "a".repeat(40) }],
+      closes: [],
+      ...fields,
+    };
+    this.pulls.push(pull);
+    return pull;
   }
 
   issue(ref: string): FakeIssue {
@@ -118,6 +169,36 @@ export class FakeGitHub {
         },
       });
     }
+    if (operation === "KlyroLinkedPulls") {
+      if (issue === undefined) return json(200, { data: { repository: { issue: null } } });
+      const key = `${issue.owner}/${issue.repo}#${issue.number}`.toLowerCase();
+      const nodes = this.pulls
+        .filter((p) => p.closes.some((ref) => ref.toLowerCase() === key))
+        .map((p) => ({
+          number: p.number,
+          url: `https://github.com/${p.owner}/${p.repo}/pull/${p.number}`,
+          state: p.state,
+          isDraft: p.isDraft,
+          mergedAt: p.state === "MERGED" ? "2026-12-10T11:00:00Z" : null,
+          headRefName: p.headRefName,
+          headRefOid: p.headRefOid,
+          baseRefName: p.baseRefName,
+          mergeable: p.mergeable,
+          mergeStateStatus: p.mergeStateStatus,
+          reviewDecision: p.reviewDecision,
+          author: { login: p.author },
+          repository: { nameWithOwner: `${p.owner}/${p.repo}`, defaultBranchRef: { name: p.defaultBranch } },
+          commits: { nodes: [{ commit: { oid: p.headRefOid, statusCheckRollup: p.checks === null ? null : { state: p.checks } } }] },
+          closingIssuesReferences: { totalCount: p.closes.length },
+          latestOpinionatedReviews: {
+            nodes: p.reviews
+              // GitHub drops reviewers without write access when writersOnly is set.
+              .filter((r) => r.writer !== false || !body.query.includes("writersOnly: true"))
+              .map((r) => ({ state: r.state, author: { login: r.by ?? "reviewer" }, commit: { oid: r.oid } })),
+          },
+        }));
+      return json(200, { data: { repository: { issue: { closedByPullRequestsReferences: { nodes } } } } });
+    }
     return json(200, { errors: [{ message: `fake: unknown operation ${operation}` }] });
   }
 
@@ -159,6 +240,23 @@ export class FakeGitHub {
         labels.add(name);
         return json(201, { name });
       }
+    }
+    m = /^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/merge$/.exec(path);
+    if (m && method === "PUT") {
+      const pull = this.pulls.find((p) => `${p.owner}/${p.repo}#${p.number}`.toLowerCase() === `${m?.[1]}/${m?.[2]}#${m?.[3]}`.toLowerCase());
+      if (pull === undefined) return json(404, { message: "Not Found" });
+      this.merges.push({ pull: `${pull.owner}/${pull.repo}#${pull.number}`, ...body });
+      if (body?.sha !== undefined && body.sha !== pull.headRefOid) return json(409, { message: "Head branch was modified. Review and try the merge again." });
+      if (pull.state !== "OPEN") return json(405, { message: "Pull Request is not mergeable" });
+      pull.state = "MERGED";
+      return json(200, { merged: true, sha: "m".repeat(40) });
+    }
+    m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);
+    if (m && method === "PATCH") {
+      const issue = this.issues.get(`${m[1]}/${m[2]}#${m[3]}`.toLowerCase());
+      if (issue === undefined) return json(404, { message: "Not Found" });
+      if (body?.state === "closed") issue.state = "CLOSED";
+      return json(200, { number: issue.number, state: issue.state.toLowerCase() });
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);
     if (m && method === "GET") {
