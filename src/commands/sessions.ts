@@ -129,6 +129,99 @@ export function registerWorkerCommands(program: Command, deps: ContextDeps, io: 
         `Asked the manager of ${formatIssueRef(track)} (event ${event?.id ?? "?"}). Keep working on what does not depend on the answer, or end your turn; the answer arrives as a message in this session.`,
       );
     });
+
+  worker
+    .command("push")
+    .description("Push this worker's branch to its GitHub repo over HTTPS with gh's sign-in, without repo hooks (run the checks first)")
+    .option("--force-with-lease", "after a rebase: replace the remote branch only if it is where you last saw it")
+    .action(async (options: { forceWithLease?: boolean }) => {
+      print(await workerPush(deps, { ...(options.forceWithLease === true ? { forceWithLease: true } : {}) }));
+    });
+
+  worker
+    .command("fetch")
+    .description("Fetch origin's branches over HTTPS with gh's sign-in; then rebase as its own command")
+    .action(async () => {
+      print(await workerFetch(deps, {}));
+    });
+}
+
+/**
+ * Git options for the one unsandboxed git call: no repo hooks (a worker can
+ * write `.husky/`), no fsmonitor program, HTTPS only, and gh's credentials.
+ */
+const SAFE_GIT = [
+  "-c", "core.hooksPath=/dev/null",
+  "-c", "core.fsmonitor=",
+  "-c", "protocol.allow=never",
+  "-c", "protocol.https.allow=always",
+  "-c", "credential.helper=",
+  "-c", "credential.helper=!gh auth git-credential",
+];
+
+type WorkerGitDeps = Pick<ContextDeps, "env" | "run">;
+
+/**
+ * Checks this is a worker on a ticket branch whose origin is a github.com
+ * repo, and returns what an unsandboxed git call needs: the branch, the
+ * repo's HTTPS URL (from origin, never from the model), and an environment
+ * without GIT_* variables (GIT_SSH_COMMAND and friends run programs).
+ */
+async function workerGit(deps: WorkerGitDeps, cwd: string) {
+  if (deps.env.KLYRO_ROLE !== "worker") throw new Error("`klyro worker push` and `fetch` run only inside a Klyro worker session");
+  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0" };
+  for (const [key, value] of Object.entries({ ...process.env, ...deps.env })) if (!key.startsWith("GIT_") && value !== undefined) env[key] = value;
+  env.GIT_TERMINAL_PROMPT = "0";
+  const git = async (args: readonly string[]) => {
+    const result = await deps.run("git", [...SAFE_GIT, ...args], { cwd, env, timeoutMs: 30_000 });
+    if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`);
+    return result.stdout.trim();
+  };
+  const origin = await git(["remote", "get-url", "origin"]);
+  const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(origin);
+  if (repo === null) throw new Error(`origin is ${origin}, not a github.com repo; Klyro pushes only to GitHub`);
+  const url = `https://github.com/${repo[1]}/${repo[2]}.git`;
+  return { env, git, url };
+}
+
+/**
+ * `klyro worker push`: the worker's current branch to its GitHub repo over
+ * HTTPS with gh's credentials. It is the only way a worker pushes: it runs
+ * outside the sandbox (an excluded `klyro worker` command) with no repo
+ * hooks, so run the repo's pre-push checks first as their own (sandboxed)
+ * command. It never force-pushes (only `--force-with-lease`), never pushes
+ * the default branch or a detached head, and pushes only to origin's repo.
+ */
+export async function workerPush(deps: WorkerGitDeps, options: { forceWithLease?: boolean; cwd?: string }): Promise<string> {
+  const cwd = options.cwd ?? process.cwd();
+  const { env, git, url } = await workerGit(deps, cwd);
+  const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (branch === "HEAD" || branch === "") throw new Error("HEAD is detached; check out your ticket's branch first");
+  const head = await deps.run("git", [...SAFE_GIT, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd, env });
+  const defaultBranch = head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
+  if (["main", "master", defaultBranch].includes(branch)) throw new Error(`${branch} is the default branch; push your ticket's own branch and open a PR`);
+  const lease = options.forceWithLease === true ? [`--force-with-lease=refs/heads/${branch}:refs/remotes/origin/${branch}`] : [];
+  const args = [...SAFE_GIT, "push", "--no-verify", ...lease, url, `refs/heads/${branch}:refs/heads/${branch}`];
+  const result = await deps.run("git", args, { cwd, env, timeoutMs: 10 * 60_000 });
+  if (result.code !== 0) throw new Error(`the push of ${branch} failed: ${result.stderr.trim() || result.stdout.trim()}`);
+  // The push named a URL, not origin, so move origin/<branch> by hand; a later lease compares with it.
+  await deps.run("git", [...SAFE_GIT, "update-ref", `refs/remotes/origin/${branch}`, `refs/heads/${branch}`], { cwd, env });
+  return `Pushed ${branch} to ${url}.${result.stderr.trim() !== "" ? `\n${result.stderr.trim()}` : ""}`;
+}
+
+/**
+ * `klyro worker fetch`: origin's branches into `origin/*` over HTTPS with
+ * gh's credentials, which a sandboxed `git fetch` cannot read for a private
+ * repo. No hooks, no submodules, no tags. Rebase afterwards as its own
+ * sandboxed command.
+ */
+export async function workerFetch(deps: WorkerGitDeps, options: { cwd?: string }): Promise<string> {
+  const cwd = options.cwd ?? process.cwd();
+  const { env, url } = await workerGit(deps, cwd);
+  const args = [...SAFE_GIT, "fetch", "--no-tags", "--no-recurse-submodules", "--prune", url, "+refs/heads/*:refs/remotes/origin/*"];
+  const result = await deps.run("git", args, { cwd, env, timeoutMs: 10 * 60_000 });
+  if (result.code !== 0) throw new Error(`the fetch from ${url} failed: ${result.stderr.trim() || result.stdout.trim()}`);
+  return `Fetched ${url} into origin/*.`;
 }
 
 /**

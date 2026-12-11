@@ -14,11 +14,14 @@ import type { TrackService } from "../tracks/service.js";
 import type { Inbox } from "../decisions/inbox.js";
 import type { Decision } from "../decisions/model.js";
 import { approvalKey, type ClerkState, type ClerkStateStore } from "./state.js";
+import { dependencyChanges, type PullFile } from "./dependencies.js";
 
 /** A PR must stay ready on the same head this long before it merges, so a quick follow-up push is not raced. */
 export const SETTLE_MS = 120_000;
 /** An approved, green PR that GitHub still blocks this long is reported: a required check that never ran, say. */
 export const BLOCKED_REPORT_MS = 30 * 60_000;
+/** A green PR whose head lacks the quality gate this long, with its worker still busy, is reported. */
+export const GATE_REPORT_MS = 20 * 60_000;
 /**
  * A working ticket must lack a live worker this long before it is reported,
  * so a worker the runner starts during a clerk run is not reported as gone.
@@ -49,6 +52,8 @@ export interface PullHost {
   closeIssue(ref: IssueRef): Promise<void>;
   /** The signed-in GitHub login. Klyro merges only PRs this login opened. */
   viewer(): Promise<string>;
+  /** The PR's changed files with their patches; with it, a PR that adds or changes a dependency waits for the owner. */
+  files?(pull: IssueRef): Promise<PullFile[]>;
 }
 
 export interface ClerkDeps {
@@ -166,7 +171,8 @@ export class Clerk {
       for (const ticket of view.track.tickets) {
         if (!needsClerk(ticket)) continue;
         try {
-          await run.ticket(ticket, workers.some((w) => sameIssue(parseIssueRef(w.record.ref), ticket.ref)));
+          const worker = workers.find((w) => sameIssue(parseIssueRef(w.record.ref), ticket.ref));
+          await run.ticket(ticket, worker !== undefined, worker?.activity?.state);
         } catch (error) {
           report.notes.push(`${formatIssueRef(ticket.ref)}: ${(error as Error).message}`);
         }
@@ -311,7 +317,8 @@ class TrackRun {
     }
   }
 
-  async ticket(ticket: Ticket, workerLive: boolean): Promise<void> {
+  /** `workerActivity` is the live worker's activity state, when its hooks recorded one. */
+  async ticket(ticket: Ticket, workerLive: boolean, workerActivity?: string): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     // A clerk hold ends when the ticket leaves held; a later hold is the owner's.
     if (ticket.status !== "held") delete this.state.heldForMerge[t.toLowerCase()];
@@ -378,10 +385,11 @@ class TrackRun {
     }
     // Keyed by PR, so a run that failed to write it tries again.
     this.emit(`pr-opened:${pr.toLowerCase()}`, { type: "pr-opened", ticket: t, pr, detail: `${pr} is open for ${t}` });
-    await this.assess(ticket, open);
+    await this.assess(ticket, open, workerLive && workerActivity !== "idle");
   }
 
-  private async assess(ticket: Ticket, pull: LinkedPull): Promise<void> {
+  /** `workerBusy`: a live worker that has not ended its turn, so it may still be running the quality gate. */
+  private async assess(ticket: Ticket, pull: LinkedPull, workerBusy: boolean): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
     const key = pr.toLowerCase();
@@ -429,6 +437,8 @@ class TrackRun {
       pull.approvedAtHead && (pull.reviewDecision === "approved" || pull.reviewDecision === "none");
     const green = pull.checks === "success";
     const mergeable = pull.mergeState === "clean" || pull.mergeState === "has_hooks";
+    const gateGaps = this.switches.qualityGate ? qualityGateGaps(pull, this.viewer) : [];
+    this.watchGate(t, pr, pull, gateGaps, green, workerBusy);
 
     if (!(approved && green && mergeable)) {
       // Blocked while green, or blocked with checks pending: a required check
@@ -439,6 +449,7 @@ class TrackRun {
       return this.notReady(key, stuck);
     }
     delete this.state.blockedSince[key];
+    if (gateGaps.length > 0) return this.notReady(key);
 
     // Settle: ready on this head for SETTLE_MS before anything merges.
     const since = this.state.readySince[key];
@@ -452,13 +463,15 @@ class TrackRun {
       return;
     }
 
-    if (!this.switches.autoMerge || ticket.askBeforeMerge) {
+    const dependencies = await this.newDependencies(pull);
+    if (dependencies === undefined) return;
+    if (!this.switches.autoMerge || ticket.askBeforeMerge || dependencies.length > 0) {
       // `klyro ticket approve-merge` is an unsigned go-ahead: it counts only where the track does not require signatures.
       const cliApproved =
         this.state.approvals[approvalKey(pr, pull.headSha)] !== undefined && (this.deps.inbox === undefined || !this.switches.requireSignature);
       if (!cliApproved) {
-        if (this.deps.inbox === undefined) return this.askOwner(ticket, pull);
-        if (!(await this.askInbox(ticket, pull))) return;
+        if (this.deps.inbox === undefined) return this.askOwner(ticket, pull, undefined, dependencies);
+        if (!(await this.askInbox(ticket, pull, dependencies))) return;
       }
     }
     await this.merge(ticket, pull);
@@ -469,7 +482,29 @@ class TrackRun {
    * reads the answer. Returns true when a settled answer says merge (signed,
    * where the track requires it); otherwise the ticket is held and waits.
    */
-  private async askInbox(ticket: Ticket, pull: LinkedPull): Promise<boolean> {
+  /**
+   * The dependencies this PR adds or changes, read once per head from its
+   * files and kept in the clerk's state. Undefined when they could not be
+   * read: the PR then waits for the next run instead of merging unread.
+   */
+  private async newDependencies(pull: LinkedPull): Promise<string[] | undefined> {
+    const files = this.deps.pulls.files;
+    if (!this.switches.holdNewDependencies || files === undefined) return [];
+    const key = formatIssueRef(pull.ref).toLowerCase();
+    const kept = this.state.dependencies[key];
+    if (kept !== undefined && kept.head === pull.headSha) return kept.changes;
+    let changes: string[];
+    try {
+      changes = dependencyChanges(await files.call(this.deps.pulls, pull.ref));
+    } catch (error) {
+      this.report.notes.push(`${formatIssueRef(pull.ref)}: could not read its files to check dependencies (${(error as Error).message}); not merged this run`);
+      return undefined;
+    }
+    this.state.dependencies[key] = { head: pull.headSha, at: this.now, changes };
+    return changes;
+  }
+
+  private async askInbox(ticket: Ticket, pull: LinkedPull, dependencies: readonly string[] = []): Promise<boolean> {
     const inbox = this.deps.inbox;
     if (inbox === undefined) return false;
     const t = formatIssueRef(ticket.ref);
@@ -503,16 +538,23 @@ class TrackRun {
 
     if (decision === undefined || askAgain) {
       this.act(`ask in the inbox whether to merge ${pr}`);
-      if (!this.dry) decision = (await inbox.post(this.mergeQuestion(ticket, pull, base), { fresh: askAgain })).decision;
+      if (!this.dry) decision = (await inbox.post(this.mergeQuestion(ticket, pull, base, dependencies), { fresh: askAgain })).decision;
     }
-    await this.askOwner(ticket, pull, decision?.posted.id);
+    await this.askOwner(ticket, pull, decision?.posted.id, dependencies);
     return false;
   }
 
-  private mergeQuestion(ticket: Ticket, pull: LinkedPull, id: string): Record<string, unknown> {
+  /** Why a merge waits for the owner, as a clause. */
+  private holdReason(ticket: Ticket, dependencies: readonly string[]): string {
+    if (ticket.askBeforeMerge) return `${formatIssueRef(ticket.ref)} is labelled klyro:ask-before-merge`;
+    if (!this.switches.autoMerge) return `auto_merge is off on the track ${formatIssueRef(this.track)}`;
+    return `it adds or changes ${dependencies.length === 1 ? "a dependency" : `${dependencies.length} dependencies`} (hold_new_dependencies is on)`;
+  }
+
+  private mergeQuestion(ticket: Ticket, pull: LinkedPull, id: string, dependencies: readonly string[] = []): Record<string, unknown> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
-    const why = ticket.askBeforeMerge ? `${t} is labelled klyro:ask-before-merge` : `auto_merge is off on the track ${formatIssueRef(this.track)}`;
+    const why = this.holdReason(ticket, dependencies);
     return {
       id,
       track: formatIssueRef(this.track),
@@ -526,6 +568,10 @@ class TrackRun {
         { fact: `Checks passed on the head commit ${pull.headSha.slice(0, 7)}`, source: pull.url },
         { fact: "A reviewer with write access approved this head, and no change request stands", source: `${pull.url}/files` },
         { fact: `GitHub reports the merge as ${pull.mergeState}, into the default branch ${pull.baseRef}`, source: pull.url },
+        ...(this.switches.qualityGate
+          ? [{ fact: "Klyro's security gate and code review passed on this head (klyro/security, klyro/review)", source: `${pull.url}#security-and-review` }]
+          : []),
+        ...dependencies.map((change) => ({ fact: `Dependency: ${change}`, source: `${pull.url}/files` })),
       ],
       options: [
         {
@@ -561,6 +607,30 @@ class TrackRun {
     }
   }
 
+  /**
+   * Tells the manager once per head that the quality gate has not passed, but
+   * only when the worker cannot be on it: once CI is green, and either no live
+   * worker is busy or the head has waited GATE_REPORT_MS. A push the worker is
+   * still scanning and reviewing wakes no one.
+   */
+  private watchGate(t: string, pr: string, pull: LinkedPull, gaps: readonly string[], green: boolean, workerBusy: boolean): void {
+    const key = pr.toLowerCase();
+    if (gaps.length === 0 || !green) {
+      delete this.state.gateMissingSince[key];
+      return;
+    }
+    const since = this.state.gateMissingSince[key];
+    if (since === undefined || since.head !== pull.headSha) this.state.gateMissingSince[key] = { head: pull.headSha, since: this.now };
+    const waited = this.now - (this.state.gateMissingSince[key]?.since ?? this.now);
+    if (workerBusy && waited < GATE_REPORT_MS) return;
+    this.emit(`quality-gate-missing:${key}:${pull.headSha}`, {
+      type: "quality-gate-missing",
+      ticket: t,
+      pr,
+      detail: `${pr}: the quality gate has not passed on ${pull.headSha.slice(0, 7)} (${gaps.join("; ")}); the worker runs \`klyro check scan\`, the security and code reviews, and \`klyro check report\` for this head`,
+    });
+  }
+
   private notReady(key: string, keepBlocked = false): void {
     delete this.state.readySince[key];
     if (!keepBlocked) delete this.state.blockedSince[key];
@@ -592,7 +662,7 @@ class TrackRun {
     }
   }
 
-  private async askOwner(ticket: Ticket, pull: LinkedPull, decisionId?: string): Promise<void> {
+  private async askOwner(ticket: Ticket, pull: LinkedPull, decisionId?: string, dependencies: readonly string[] = []): Promise<void> {
     const t = formatIssueRef(ticket.ref);
     const pr = formatIssueRef(pull.ref);
     if (ticket.status !== "held") {
@@ -607,7 +677,7 @@ class TrackRun {
         await this.deps.tracks.setStatus(ticket.ref, "held", { from: ["review"] });
       }
     }
-    const why = ticket.askBeforeMerge ? "it is labelled klyro:ask-before-merge" : "autoMerge is off on this track";
+    const why = this.holdReason(ticket, dependencies);
     this.emit(`merge-needs-approval:${pr.toLowerCase()}:${pull.headSha}`, {
       type: "merge-needs-approval",
       ticket: t,
@@ -655,6 +725,8 @@ class TrackRun {
       delete this.state.workerMissing[t.toLowerCase()];
       delete this.state.readySince[pr.toLowerCase()];
       delete this.state.blockedSince[pr.toLowerCase()];
+      delete this.state.gateMissingSince[pr.toLowerCase()];
+      delete this.state.dependencies[pr.toLowerCase()];
     }
     this.emit(`merged:${pr.toLowerCase()}`, { type: "merged", ticket: t, pr, detail: `${pr} merged; ${t} is done` });
   }
@@ -727,6 +799,27 @@ function managerHint(cause: Exclude<WorkerCause, "worker-question">, name: strin
     case "worker-quiet":
       return `${name} (${ticket}) is ${text} without ending its turn, so it may hang on a command; ${peek}`;
   }
+}
+
+/** The commit statuses the quality gate needs on a PR's head (SPEC "Quality gate"). */
+export const QUALITY_CONTEXTS = ["klyro/security", "klyro/review"] as const;
+
+/**
+ * What keeps a PR from passing the quality gate, one line per status. Only a
+ * status the owner's login set counts: anyone with write access, or an app,
+ * could set one with the same name.
+ */
+export function qualityGateGaps(pull: Pick<LinkedPull, "statuses">, viewer: string): string[] {
+  // Without the owner's login no creator can be checked, so nothing passes.
+  if (viewer.trim() === "") return QUALITY_CONTEXTS.map((context) => `${context} cannot be checked: the GitHub login is unknown`);
+  const gaps: string[] = [];
+  for (const context of QUALITY_CONTEXTS) {
+    const status = pull.statuses.find((s) => s.context === context);
+    if (status === undefined) gaps.push(`${context} not reported`);
+    else if (status.creator.toLowerCase() !== viewer.toLowerCase()) gaps.push(`${context} was set by ${status.creator || "an unknown account"}, not ${viewer}`);
+    else if (status.state !== "success") gaps.push(`${context} is ${status.state}`);
+  }
+  return gaps;
 }
 
 

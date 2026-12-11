@@ -4,7 +4,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
-import { ensurePrivateDir } from "../fsutil.js";
+import { ensurePrivateDir, writeFileAtomic } from "../fsutil.js";
 import { withLock } from "../lock.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import {
@@ -18,6 +18,7 @@ import {
 } from "./activity.js";
 import type { Workspaces } from "./git.js";
 import type { Role, SessionRecord, SessionRegistry } from "./registry.js";
+import { buildSessionSettings, type SandboxSupport, settingsFile } from "./sandbox.js";
 import type { Tmux, TmuxSession } from "./tmux.js";
 
 /** The one triage session's tmux name. */
@@ -84,6 +85,18 @@ export interface SessionServiceDeps {
   readonly node?: string;
   /** Wraps the session's command so the machine does not idle-sleep while it works (caffeinate on macOS, systemd-inhibit on Linux). */
   readonly keepAwake?: (argv: readonly string[]) => string[] | Promise<string[]>;
+  /**
+   * With it, and `sessions.sandbox.enabled` on, each session starts with
+   * Klyro's own settings file (`--settings`): deny rules for credentials, and
+   * for a worker the Bash sandbox (src/sessions/sandbox.ts).
+   */
+  readonly sandbox?: SandboxHost;
+}
+
+export interface SandboxHost {
+  readonly configDir: string;
+  /** Whether Claude Code's Bash sandbox can run on this machine; probed when a worker starts. */
+  readonly support: () => Promise<SandboxSupport>;
 }
 
 export interface StartOptions {
@@ -136,6 +149,8 @@ export class SessionService {
         `${working} workers are running, the most maxWorkingSessions allows (${limit}); stop one or raise the limit`,
       );
     }
+    // Before the worktree: a worker refused for a missing sandbox leaves nothing behind.
+    const settings = await this.writeSettings(name, "worker");
     const worktree = await this.deps.workspaces.ensureWorktree(ref);
     const prompt =
       options.prompt ??
@@ -147,6 +162,7 @@ export class SessionService {
       cwd: worktree.path,
       worktree,
       prompt,
+      settings,
       ...(options.track !== undefined ? { track: formatIssueRef(options.track) } : {}),
     });
   }
@@ -315,6 +331,10 @@ export class SessionService {
     return this.deps.tmux.attachCommand(name);
   }
 
+  private writeSettings(name: string, role: Role): Promise<string | undefined> {
+    return sessionSettings(this.deps, name, role);
+  }
+
   private async refuseIfRunning(name: string): Promise<void> {
     const live = (await this.deps.tmux.list()).find((s) => s.name === name);
     if (live?.alive === true) throw new SessionError(`${name} is already running`);
@@ -330,10 +350,13 @@ export class SessionService {
     worktree?: SessionRecord["worktree"];
     prompt: string;
     track?: string;
+    /** Set when the caller wrote the settings already (a worker, before its worktree); undefined there means none. */
+    settings?: string | undefined;
   }): Promise<SessionView> {
     const { sessions } = this.deps.config;
     // The triage session runs with the manager's model and effort.
     const role = sessions[input.role === "triage" ? "manager" : input.role];
+    const settings = "settings" in input ? input.settings : await this.writeSettings(input.name, input.role);
     const claude = [
       sessions.claude,
       "--name",
@@ -342,6 +365,7 @@ export class SessionService {
       ...(role.effort !== null ? ["--effort", role.effort] : []),
       ...(sessions.permissionMode !== null ? ["--permission-mode", sessions.permissionMode] : []),
       ...(sessions.plugin && this.deps.pluginDir !== undefined ? ["--plugin-dir", this.deps.pluginDir] : []),
+      ...(settings !== undefined ? ["--settings", settings] : []),
       // `--` ends the options, so a prompt that starts with `-` stays a prompt.
       "--",
       input.prompt,
@@ -370,6 +394,8 @@ export class SessionService {
           KLYRO_SESSION: input.name,
           KLYRO_ROLE: input.role,
           KLYRO_REF: ref,
+          // The folder the session started in; the guard keeps .env files outside it from the session.
+          KLYRO_ROOT: input.cwd,
           ...(input.track !== undefined ? { KLYRO_TRACK: input.track } : {}),
           ...(this.deps.node !== undefined ? { KLYRO_NODE: this.deps.node } : {}),
         },
@@ -390,6 +416,43 @@ function screenState(screen: string): SessionState {
   if (TRUST_PROMPT.test(bottom)) return "needs-trust";
   if (MENU_PROMPT.test(bottom)) return "needs-attention";
   return "running";
+}
+
+/**
+ * Writes the session's settings file and returns its path, or undefined when
+ * Klyro adds no settings. A worker where the sandbox cannot run is refused,
+ * unless `sessions.sandbox.whenUnavailable` is "guard-only".
+ */
+async function sessionSettings(deps: SessionServiceDeps, name: string, role: Role): Promise<string | undefined> {
+  const { sandbox: host, config, stateDir } = deps;
+  const options = config.sessions.sandbox;
+  if (host === undefined || !options.enabled) return undefined;
+  let sandbox = false;
+  let failIfUnavailable = false;
+  if (role === "worker") {
+    const support = await host.support();
+    if (support.ok) {
+      sandbox = true;
+      failIfUnavailable = true;
+    } else if (options.whenUnavailable === "refuse") {
+      throw new SessionError(
+        `no worker starts without the Bash sandbox: ${support.detail}; or set sessions.sandbox.whenUnavailable to "guard-only" to run workers with the guard alone`,
+      );
+    }
+  }
+  const settings = buildSessionSettings({
+    role,
+    stateDir,
+    configDir: host.configDir,
+    sandbox,
+    failIfUnavailable,
+    allowDomains: config.sessions.network.allow,
+    writable: options.writable,
+  });
+  const file = settingsFile(stateDir, name);
+  await ensurePrivateDir(dirname(file));
+  await writeFileAtomic(file, `${JSON.stringify(settings, null, 2)}\n`);
+  return file;
 }
 
 function view(record: SessionRecord, live: TmuxSession | undefined): SessionView {

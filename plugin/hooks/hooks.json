@@ -68,6 +68,16 @@
         ]
       },
       {
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -n \"$KLYRO_SESSION\" ] || exit 0; \"${KLYRO_NODE:-node}\" \"${CLAUDE_PLUGIN_ROOT}/../dist/bin.js\" hook guard-file",
+            "timeout": 30
+          }
+        ]
+      },
+      {
         "matcher": "AskUserQuestion",
         "hooks": [
           {

@@ -204,6 +204,7 @@ export class TrackService {
 /** Whether the brief as it stands was reviewed: `stale` when it changed after its review. */
 export type BriefReview = "current" | "stale" | "missing" | "untrusted";
 
-function trackKey(ref: IssueRef): string {
+/** The cache key a track is kept under. */
+export function trackKey(ref: IssueRef): string {
   return `track:${formatIssueRef(ref).toLowerCase()}`;
 }

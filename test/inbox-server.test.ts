@@ -328,6 +328,8 @@ describe("guard for decisions", () => {
     ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/decisions/cache/answer -d '{}'", "manager"],
     ["curl http://localhost:6767/api/passkey/options", "worker"],
     ["klyro decision post --file d.json", "worker"],
+    // A worker asks its manager; decisions are the manager's.
+    ["klyro decision wait cache", "worker"],
     ["curl -X POST -H 'X-Klyro: 1' -H 'Origin: http://localhost:6767' http://localhost:6767/api/settings -d '{}'", "manager"],
   ])("refuses %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeDefined();
@@ -335,7 +337,7 @@ describe("guard for decisions", () => {
 
   it.each([
     ["klyro decision post --file d.json", "manager"],
-    ["klyro decision wait cache", "worker"],
+    ["klyro decision wait cache", "manager"],
     ["klyro decision acted cache disk", "manager"],
     ["curl -s http://localhost:6767/api/decisions -H 'X-Klyro: 1'", "manager"],
   ])("allows %s (%s)", (command, role) => {

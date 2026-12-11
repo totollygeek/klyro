@@ -211,6 +211,8 @@ describe("TrackRegistry", () => {
       requireBriefReview: true,
       paused: false,
       readyFloor: 2,
+      qualityGate: true,
+      holdNewDependencies: true,
     });
     await registry.setSwitch(ref, "autoMerge", "true");
     expect(JSON.parse(await readFile(file, "utf8")).tracks[0].switches).toEqual({ autoMerge: true });
@@ -295,7 +297,7 @@ describe("formatTrack", () => {
     const entry = {
       ref: track.ref,
       addedAt: "2026-12-10T00:00:00.000Z",
-      switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, requireBriefReview: true, paused: false, readyFloor: 2 },
+      switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, requireBriefReview: true, paused: false, readyFloor: 2, qualityGate: true, holdNewDependencies: true },
     };
     expect(formatTrack({ track, fresh: true, entry })).toContain("next: octo/lib#4\n");
     expect(formatTrack({ track, fresh: false, entry })).toContain("next: octo/lib#4 (from the cached copy; may be out of date)");

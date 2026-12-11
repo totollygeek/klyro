@@ -38,12 +38,21 @@ The owner is away when they said so (`klyro away on`), or inside their away hour
 
 ## Standing approvals
 
-Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch with `git push --force-with-lease` when there is a real conflict.
+Without asking, you may: create worktrees and branches, commit, push your own branch, open and update PRs, reply to and resolve review threads on your PR, re-run a CI failure unrelated to your change up to 3 times, and rebase onto the base branch and force-push with a lease when there is a real conflict.
+
+## Credentials and the sandbox
+
+A prompt injection in an issue, a review comment or a dependency must not reach the owner's secrets, so Klyro starts every session with deny rules and every worker inside Claude Code's Bash sandbox:
+- No session reads or copies `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, cloud or registry credentials, Klyro's decisions or passkey, or a `.env` file outside its own folder, and none prints a token (`gh auth token`). `gh` and `git` read their own sign-in.
+- A worker writes only inside its worktree, the temp folder and the package caches. Its sandboxed commands reach only GitHub and the package registries (plus `sessions.network.allow`); anything else fails. Ask the manager when a ticket needs another host.
+- A worker pushes and fetches only with `klyro worker push` and `klyro worker fetch` (HTTPS with gh's sign-in, no repo hooks). Those, the `gh` PR, issue, run and API reads it needs, `klyro brief show`, `klyro events`, `klyro friction` and `klyro check` run outside the sandbox, but only as their own command with no `VAR=value` in front: chained with `cd`, `&&`, a pipe or a redirect they stay inside, without credentials. A worker never runs `gh alias`, `gh extension`, `gh config`, `gh gist`, `gh auth`, `--hostname`, or `klyro track set`, `away`, `remote`, `install` or `decision`.
+- Never pipe a download into a shell (`curl … | sh`, `bash <(curl …)`), change global git or registry config, push to another host, or start `claude` with other permissions or settings. The guard refuses these.
+- A PR that adds or changes a dependency (a manifest, a lockfile entry, a workflow `uses:`) waits for the owner's approval before it merges. Name each one and why in the PR body.
 
 ## Installed skills and plugins
 
 - Before a step, check your session's skills, plugins and connectors. When one covers the step (a commit, opening or describing a PR, CI checks, review replies), load it and follow it for that step. Without one, follow this file as written.
-- Klyro's contract wins on what Klyro reads or gates: opening the PR as a draft, the PR body's `Closes <owner/repo>#<n>` line and its `## Reviewed decisions and accepted edge cases` and `## What existing users lose` sections, the `READY FOR MERGE:` and `FOLLOW-UP:` lines, the `klyro` commands (`klyro worker ask` among them), "Ask the owner first" and the decision inbox. The skill wins on everything else: wording, layout, extra checks.
+- Klyro's contract wins on what Klyro reads or gates: opening the PR as a draft, the PR body's `Closes <owner/repo>#<n>` line and its `## Reviewed decisions and accepted edge cases`, `## What existing users lose` and `## Security and review` sections, the quality gate (`klyro check scan`, the reviewer helpers, `klyro check report` and the `klyro/security` and `klyro/review` statuses only it sets), the `READY FOR MERGE:` and `FOLLOW-UP:` lines, the `klyro` commands (`klyro worker ask` among them), "Ask the owner first" and the decision inbox. The skill wins on everything else: wording, layout, extra checks.
 - Where a skill step would skip, move or change one of those, or would message a person, write to production or loosen a permission outside "Ask the owner first", do not follow that part of the skill, and say so in one line in your message or the PR body.
 
 ## Helpers
@@ -67,6 +76,6 @@ Without asking, you may: create worktrees and branches, commit, push your own br
 
 ## Done
 
-- A worker is done when its PR is ready for review, green, and every review finding is settled. It then says `READY FOR MERGE: <PR link>` as the first line of its message. The clerk does the rest.
+- A worker is done when its PR is ready for review, green, past the quality gate on its head (where the track has it on), and every review finding is settled. It then says `READY FOR MERGE: <PR link>` as the first line of its message. The clerk does the rest.
 - If a worker is stuck on something it cannot decide, it runs `klyro worker ask "<question>"` with what it checked and its recommendation. A line in its own chat reaches nobody. Klyro watches every session: a worker that waits on a prompt, stops without a ready PR, or goes quiet is reported to its manager, and then to the owner.
 - Never offer to stop, pause or wrap up. Finish the work or say what blocks it.

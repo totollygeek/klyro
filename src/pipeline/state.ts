@@ -27,6 +27,8 @@ const stateSchema = z.strictObject({
   readySince: z.record(z.string(), headSince).default({}),
   /** Per PR: since when GitHub has blocked an approved, green PR on this head. */
   blockedSince: z.record(z.string(), headSince).default({}),
+  /** Per PR: since when its head has been green without passing the quality gate. */
+  gateMissingSince: z.record(z.string(), headSince).default({}),
   /** Tickets the clerk moved to held to ask the owner about a merge. */
   heldForMerge: z.record(z.string(), z.number()).default({}),
   /** Per working ticket: when the clerk first saw it without a live worker or a PR. */
@@ -55,6 +57,8 @@ const stateSchema = z.strictObject({
       }),
     )
     .default({}),
+  /** Per PR: the dependencies its head adds or changes, read once per push. */
+  dependencies: z.record(z.string(), z.strictObject({ head: z.string(), at: z.number(), changes: z.array(z.string()) })).default({}),
 });
 
 export type ClerkState = z.infer<typeof stateSchema>;
@@ -63,7 +67,7 @@ export type ClerkState = z.infer<typeof stateSchema>;
 const SENT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 export function emptyState(): ClerkState {
-  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {} };
+  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, gateMissingSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {}, dependencies: {} };
 }
 
 /**
@@ -100,9 +104,10 @@ export class ClerkStateStore {
       for (const [key, at] of Object.entries(map)) if (now - at > SENT_RETENTION_MS) delete map[key];
     }
     // Timers of PRs that closed or merged elsewhere.
-    for (const map of [state.readySince, state.blockedSince]) {
+    for (const map of [state.readySince, state.blockedSince, state.gateMissingSince]) {
       for (const [key, entry] of Object.entries(map)) if (now - entry.since > SENT_RETENTION_MS) delete map[key];
     }
+    for (const [key, entry] of Object.entries(state.dependencies)) if (now - entry.at > SENT_RETENTION_MS) delete state.dependencies[key];
     await writeFileAtomic(this.file, `${JSON.stringify(state, null, 2)}\n`);
   }
 }

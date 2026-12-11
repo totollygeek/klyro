@@ -102,6 +102,12 @@ export class SearchCache {
     return { value, fresh: true, fetchedAt: entry.fetchedAt };
   }
 
+  /** The last answer kept for `key`, without calling GitHub; undefined when none is kept. */
+  async peek<T>(key: string): Promise<T | undefined> {
+    const entry = await readJson<CacheEntry<T>>(this.entryFile(key));
+    return entry?.key === key ? entry.value : undefined;
+  }
+
   private async fromCache<T>(key: string, pausedUntil: number): Promise<SearchResult<T>> {
     const entry = await readJson<CacheEntry<T>>(this.entryFile(key));
     if (entry === undefined || entry.key !== key) throw new GitHubUnavailableError(key, pausedUntil);
