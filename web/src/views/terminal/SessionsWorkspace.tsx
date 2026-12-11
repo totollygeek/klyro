@@ -71,7 +71,7 @@ export function SessionsWorkspace({ remote }: { remote: boolean }) {
         ) : (
           <>
             <PaneBar name={selected} row={row} />
-            {remote ? <ScreenView key={selected} name={selected} /> : <LiveTerminal key={selected} name={selected} remote={false} />}
+            {remote ? <ScreenView key={selected} name={selected} /> : <LiveTerminal key={selected} name={selected} />}
           </>
         )}
       </div>

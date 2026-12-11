@@ -12,8 +12,7 @@ type Link =
   | { readonly kind: "live" }
   | { readonly kind: "connecting" }
   | { readonly kind: "retrying"; readonly inSeconds: number; readonly why?: string }
-  | { readonly kind: "stopped"; readonly why: string }
-  | { readonly kind: "read-only"; readonly why?: string };
+  | { readonly kind: "stopped"; readonly why: string };
 
 /** A screen as the terminal draws it: from the top left, lines ended with CR LF. */
 function drawn(screen: string): string {
@@ -23,16 +22,16 @@ function drawn(screen: string): string {
 /**
  * One session's terminal. On the localhost page it streams the session over
  * a WebSocket and types into it while it has focus; until the stream comes,
- * and while it is away, it shows the screen read every second. Over
- * Tailscale it only shows the screen, read every second.
+ * and while it is away, it shows the screen read every second. The
+ * Tailscale page never loads it: it shows ScreenView instead.
  */
-export function LiveTerminal({ name, remote }: { name: string; remote: boolean }) {
+export function LiveTerminal({ name }: { name: string }) {
   const box = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | undefined>(undefined);
   const search = useRef<SearchAddon | undefined>(undefined);
   const findInput = useRef<HTMLInputElement>(null);
   const [focused, setFocused] = useState(false);
-  const [link, setLink] = useState<Link>(remote ? { kind: "read-only" } : { kind: "connecting" });
+  const [link, setLink] = useState<Link>({ kind: "connecting" });
   const [finding, setFinding] = useState(false);
   const [query, setQuery] = useState("");
 
@@ -41,8 +40,7 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
     if (element === null) return;
     const term = new Terminal({
       scrollback: 5000,
-      cursorBlink: !remote,
-      disableStdin: remote,
+      cursorBlink: true,
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       fontSize: 13,
       theme: themeColours(element),
@@ -174,12 +172,8 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       };
     };
 
-    if (remote) {
-      pollScreen();
-    } else {
-      void readScreen();
-      connect();
-    }
+    void readScreen();
+    connect();
 
     return () => {
       stopped = true;
@@ -196,7 +190,7 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       terminal.current = undefined;
       search.current = undefined;
     };
-  }, [name, remote]);
+  }, [name]);
 
   useEffect(() => {
     if (finding) findInput.current?.focus();
@@ -234,21 +228,20 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
         </form>
       )}
       <div className="terminal-screen" ref={box} />
-      <p className={`terminal-status${focused && !remote ? " typing" : ""}`} role="status">
-        {statusText(name, remote, focused, link)}
+      <p className={`terminal-status${focused ? " typing" : ""}`} role="status">
+        {statusText(name, focused, link)}
       </p>
     </div>
   );
 }
 
-/** The terminal's colours from the page's --term-bg and --term-fg, which follow light and dark mode. */
+/** The terminal's colours from the page's --term-bg and --term-fg, which follow light and dark mode; styles.css always defines both. */
 function themeColours(element: HTMLElement): { background: string; foreground: string } {
   const style = getComputedStyle(element);
-  return { background: style.getPropertyValue("--term-bg").trim() || "#12151b", foreground: style.getPropertyValue("--term-fg").trim() || "#e6e9ef" };
+  return { background: style.getPropertyValue("--term-bg").trim(), foreground: style.getPropertyValue("--term-fg").trim() };
 }
 
-export function statusText(name: string, remote: boolean, focused: boolean, link: Link): string {
-  if (remote) return "Read-only over Tailscale: typing into a session works only on the localhost page of Klyro's machine.";
+export function statusText(name: string, focused: boolean, link: Link): string {
   if (link.kind === "retrying") return `Not connected${link.why !== undefined ? ` (${link.why})` : ""}; showing the screen every second and trying again in ${link.inSeconds} s.`;
   if (link.kind === "stopped") return `Not connected: ${link.why}. Reload the page to try again.`;
   if (link.kind === "connecting") return `Connecting to ${name}…`;

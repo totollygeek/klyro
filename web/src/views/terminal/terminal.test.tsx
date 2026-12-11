@@ -10,7 +10,7 @@ import { SessionsWorkspace } from "./SessionsWorkspace";
 // xterm.js needs a real browser's layout; the page around it is what is tested here.
 vi.mock("./LiveTerminal", async (original) => ({
   ...(await original<typeof import("./LiveTerminal")>()),
-  LiveTerminal: ({ name, remote }: { name: string; remote: boolean }) => <div data-testid="terminal">{`${name} ${remote ? "read-only" : "live"}`}</div>,
+  LiveTerminal: ({ name }: { name: string }) => <div data-testid="terminal">{`${name} live`}</div>,
 }));
 
 configure({ asyncUtilTimeout: 3_000 });
@@ -86,7 +86,7 @@ describe("terminal helpers", () => {
     expect(FINAL_TERMINAL_CLOSE.has(1008)).toBe(true);
     expect(FINAL_TERMINAL_CLOSE.has(1011)).toBe(false);
     expect(FINAL_TERMINAL_CLOSE.has(1006)).toBe(false);
-    expect(statusText("s", false, false, { kind: "stopped", why: "no Klyro session named s" })).toBe("Not connected: no Klyro session named s. Reload the page to try again.");
+    expect(statusText("s", false, { kind: "stopped", why: "no Klyro session named s" })).toBe("Not connected: no Klyro session named s. Reload the page to try again.");
   });
 
   it("sends only the owner's typing while the terminal has focus, never xterm's own replies", () => {
@@ -109,10 +109,9 @@ describe("terminal helpers", () => {
   });
 
   it("says when every key goes to the session", () => {
-    expect(statusText("s", false, true, { kind: "live" })).toBe("Typing into s: every key goes to it. Cmd/Ctrl+Escape or a click outside stops.");
-    expect(statusText("s", false, false, { kind: "live" })).toMatch(/^Click the terminal to type into s/);
-    expect(statusText("s", false, false, { kind: "retrying", inSeconds: 4, why: "gone" })).toBe("Not connected (gone); showing the screen every second and trying again in 4 s.");
-    expect(statusText("s", true, true, { kind: "read-only" })).toMatch(/^Read-only over Tailscale/);
+    expect(statusText("s", true, { kind: "live" })).toBe("Typing into s: every key goes to it. Cmd/Ctrl+Escape or a click outside stops.");
+    expect(statusText("s", false, { kind: "live" })).toMatch(/^Click the terminal to type into s/);
+    expect(statusText("s", false, { kind: "retrying", inSeconds: 4, why: "gone" })).toBe("Not connected (gone); showing the screen every second and trying again in 4 s.");
   });
 });
 
