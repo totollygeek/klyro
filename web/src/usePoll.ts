@@ -110,12 +110,15 @@ export function usePoll<T>(load: () => Promise<T>, everyMs: number, options: Pol
     const blurred = () => queueMicrotask(resume);
     document.addEventListener("visibilitychange", shown);
     document.addEventListener("focusout", blurred);
+    // Any dialog that closes ends its hold; `close` does not bubble, so it is caught on the way down.
+    document.addEventListener("close", blurred, true);
     releases.add(resume);
     return () => {
       clearInterval(timer);
       unsubscribe();
       document.removeEventListener("visibilitychange", shown);
       document.removeEventListener("focusout", blurred);
+      document.removeEventListener("close", blurred, true);
       releases.delete(resume);
     };
   }, [reload, everyMs, always, key, topics]);

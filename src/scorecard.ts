@@ -118,11 +118,16 @@ export function stageTimes(events: readonly KlyroEvent[], from: number, to: numb
   return { merged, ...(b !== undefined ? { building: b } : {}), ...(r !== undefined ? { review: r } : {}), ...(o !== undefined ? { owner: o } : {}) };
 }
 
+/** `<state>/reports`: the weekly scorecards. */
+export function reportsDir(stateDir: string): string {
+  return join(stateDir, "reports");
+}
+
 /** Writes reports/scorecard-<date>.md for the last `days` days against the `days` before. */
 export async function writeScorecard(deps: ScorecardDeps, options: { days?: number; ifDue?: boolean } = {}): Promise<{ file?: string; skipped?: string; text?: string }> {
   const days = options.days ?? 7;
   const now = deps.clock.now();
-  const dir = join(deps.stateDir, "reports");
+  const dir = reportsDir(deps.stateDir);
   if (options.ifDue === true) {
     const recent = (await readdir(dir).catch(() => [] as string[])).some((name) => {
       const date = /^scorecard-(\d{4}-\d{2}-\d{2})\.md$/.exec(name)?.[1];

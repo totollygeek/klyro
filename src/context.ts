@@ -27,17 +27,29 @@ import type { Env, KlyroPaths } from "./paths.js";
 import { TrackRegistry } from "./tracks/registry.js";
 import { TrackService } from "./tracks/service.js";
 import { runDoctor } from "./doctor.js";
-import { AwayMode } from "./away.js";
+import { AwayMode, awayFile } from "./away.js";
 import { detectPlatform, type Platform } from "./platform/index.js";
 import { SettingsService } from "./settings.js";
-import { rolesView } from "./roles.js";
+import { promptsDir, rolesView } from "./roles.js";
 import type { FeedChange, RolesView } from "./web/shared.js";
 import { WebViews } from "./web/views.js";
 import { SessionTerminals } from "./web/terminal.js";
-import { UpdatesService, updateDir } from "./updates.js";
+import { UPDATE_FILES, UpdatesService, updateDir } from "./updates.js";
+import { reportsDir } from "./scorecard.js";
+import { triageResumedFile, triageRunsFile } from "./triage-cost.js";
 import { frictionFile } from "./friction.js";
 import { CLONE_ROOT } from "./root.js";
 import { cleanEndedSession, Janitor } from "./janitor/janitor.js";
+
+/** The state and config files this module opens its stores on, so the live feed watches the same paths. */
+export const stateFile = {
+  sessions: (stateDir: string) => join(stateDir, "sessions.json"),
+  clerk: (stateDir: string) => join(stateDir, "clerk.json"),
+  passkey: (stateDir: string) => join(stateDir, "passkey.json"),
+  remoteKeys: (stateDir: string) => join(stateDir, "remote-keys.json"),
+  remoteServe: (stateDir: string) => join(stateDir, "remote-serve.json"),
+  tracks: (configDir: string) => join(configDir, "tracks.json"),
+} as const;
 
 export interface ContextDeps {
   readonly env: Env;
@@ -56,7 +68,7 @@ export interface ContextDeps {
 
 /** The sessions Klyro started, `<state>/sessions.json`. */
 export function sessionRegistry(paths: KlyroPaths): SessionRegistry {
-  return new SessionRegistry(join(paths.stateDir, "sessions.json"));
+  return new SessionRegistry(stateFile.sessions(paths.stateDir));
 }
 
 /** The web terminal: sessions' screens and their WebSocket, for the registry's sessions only. */
@@ -65,7 +77,7 @@ export function sessionTerminals(deps: ContextDeps, log?: (line: string) => void
 }
 
 export function trackRegistry(paths: KlyroPaths): TrackRegistry {
-  return new TrackRegistry(join(paths.configDir, "tracks.json"));
+  return new TrackRegistry(stateFile.tracks(paths.configDir));
 }
 
 /** Away mode, read from the state directory and the config. */
@@ -125,13 +137,14 @@ export function feedWatch(deps: ContextDeps): Array<{ readonly what: FeedChange;
   const update = updateDir(stateDir);
   return [
     // The track list and its switches apart from the clerk's state, which each clerk run rewrites: Settings shows only the former.
-    { what: "switches", paths: [join(configDir, "tracks.json")] },
-    { what: "tracks", paths: [join(stateDir, "clerk.json")] },
-    { what: "sessions", paths: [join(stateDir, "sessions.json")] },
-    { what: "config", paths: [configFile, join(configDir, "prompts"), join(stateDir, "passkey.json"), join(stateDir, "remote-keys.json"), join(stateDir, "remote-serve.json")] },
-    { what: "away", paths: [join(stateDir, "away")] },
-    { what: "updates", paths: [join(update, "status.json"), join(update, "requested.json"), join(update, "update.log"), join(deps.root ?? CLONE_ROOT, ".git", "FETCH_HEAD")] },
-    { what: "improve", paths: [frictionFile(stateDir), join(stateDir, "triage-runs.jsonl"), join(stateDir, "triage.resumed"), join(stateDir, "reports")] },
+    // Each path comes from the helper its writer uses, so a renamed file is watched under its new name.
+    { what: "switches", paths: [stateFile.tracks(configDir)] },
+    { what: "tracks", paths: [stateFile.clerk(stateDir)] },
+    { what: "sessions", paths: [stateFile.sessions(stateDir)] },
+    { what: "config", paths: [configFile, promptsDir(configDir), stateFile.passkey(stateDir), stateFile.remoteKeys(stateDir), stateFile.remoteServe(stateDir)] },
+    { what: "away", paths: [awayFile(stateDir)] },
+    { what: "updates", paths: [join(update, UPDATE_FILES.status), join(update, UPDATE_FILES.requested), join(update, UPDATE_FILES.log), join(deps.root ?? CLONE_ROOT, ".git", "FETCH_HEAD")] },
+    { what: "improve", paths: [frictionFile(stateDir), triageRunsFile(stateDir), triageResumedFile(stateDir), reportsDir(stateDir)] },
   ];
 }
 
@@ -162,7 +175,7 @@ export function createWebViews(deps: ContextDeps, store: DecisionStore): WebView
     config: async () => (await loadConfig(deps.paths.configFile)).config,
     settings: settingsService(deps),
     clock: deps.clock ?? systemClock,
-    escalations: async () => Object.values((await new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")).read()).escalated),
+    escalations: async () => Object.values((await new ClerkStateStore(stateFile.clerk(deps.paths.stateDir)).read()).escalated),
   });
 }
 
@@ -240,7 +253,7 @@ function withKeepAwake(deps: ContextDeps): { keepAwake?: (argv: readonly string[
 export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; passkeys: PasskeyStore; remoteKeys: RemoteKeyStore; config: KlyroConfig }> {
   const clock = deps.clock ?? systemClock;
   const { config } = await loadConfig(deps.paths.configFile);
-  const passkeys = new PasskeyStore(join(deps.paths.stateDir, "passkey.json"));
+  const passkeys = new PasskeyStore(stateFile.passkey(deps.paths.stateDir));
   const remoteKeys = remoteKeyStore(deps);
   const inbox = new Inbox({
     store: new DecisionStore({ dir: join(deps.paths.stateDir, "decisions"), clock }),
@@ -258,7 +271,7 @@ export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; pa
 
 /** Passkeys registered from the owner's other devices over Tailscale. */
 export function remoteKeyStore(deps: Pick<ContextDeps, "paths" | "clock">): RemoteKeyStore {
-  return new RemoteKeyStore(join(deps.paths.stateDir, "remote-keys.json"), deps.clock ?? systemClock);
+  return new RemoteKeyStore(stateFile.remoteKeys(deps.paths.stateDir), deps.clock ?? systemClock);
 }
 
 /** One-time codes from `klyro remote enroll`. */
@@ -268,7 +281,7 @@ export function enrollmentStore(deps: Pick<ContextDeps, "paths" | "clock">): Enr
 
 /** What `klyro remote setup` added to `tailscale serve`. */
 export function serveRecordStore(deps: Pick<ContextDeps, "paths">): ServeRecordStore {
-  return new ServeRecordStore(join(deps.paths.stateDir, "remote-serve.json"));
+  return new ServeRecordStore(stateFile.remoteServe(deps.paths.stateDir));
 }
 
 export function inboxUrl(config: KlyroConfig): string {
@@ -315,7 +328,7 @@ export async function createClerk(deps: ContextDeps, options: { dryRun?: boolean
       files: (pull) => fetchPullFiles(client, pull),
       viewer: async () => (login ??= (await fetchViewer(client)).login),
     },
-    state: new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")),
+    state: new ClerkStateStore(stateFile.clerk(deps.paths.stateDir)),
     inbox: (await createInbox(deps)).inbox,
     stateDir: deps.paths.stateDir,
     clock,
@@ -334,7 +347,7 @@ export async function createJanitor(deps: ContextDeps): Promise<{ janitor: Janit
     config: config.janitor,
     sessions: await createSessionService(deps),
     registry: sessionRegistry(deps.paths),
-    clerkState: () => new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")).read(),
+    clerkState: () => new ClerkStateStore(stateFile.clerk(deps.paths.stateDir)).read(),
     events: eventBus(deps),
   });
   return { janitor, config };

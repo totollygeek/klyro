@@ -39,13 +39,18 @@ export interface AwayState {
  * Files under the state directory hold both, so every session and job reads
  * the same answer.
  */
+/** `<state>/away`: present while away mode is on. */
+export function awayFile(stateDir: string): string {
+  return join(stateDir, "away");
+}
+
 export class AwayMode {
   constructor(
     private readonly deps: { readonly stateDir: string; readonly clock: Clock; readonly config: () => Promise<KlyroConfig> },
   ) {}
 
   private get flagFile(): string {
-    return join(this.deps.stateDir, "away");
+    return awayFile(this.deps.stateDir);
   }
 
   private get promptFile(): string {

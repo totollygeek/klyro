@@ -10,6 +10,9 @@ import type { UpdateStatus, UpdatesView } from "./web/shared.js";
 export type { UpdateStatus, UpdatesView };
 
 /** Where every `klyro update` run, from the CLI or the page, leaves its status and its output. */
+/** The files an update run and the page's request write in the update folder. */
+export const UPDATE_FILES = { status: "status.json", requested: "requested.json", log: "update.log" } as const;
+
 export function updateDir(stateDir: string): string {
   return join(stateDir, "update");
 }
@@ -57,7 +60,7 @@ export class UpdateRecorder {
   static async start(stateDir: string, by: UpdateStatus["by"], clock: Clock, pid = process.pid): Promise<UpdateRecorder> {
     const dir = updateDir(stateDir);
     await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(join(dir, "update.log"), "", { mode: 0o600 });
+    await writeFile(join(dir, UPDATE_FILES.log), "", { mode: 0o600 });
     const recorder = new UpdateRecorder(dir, { state: "running", startedAt: new Date(clock.now()).toISOString(), by, pid }, clock);
     await recorder.save();
     return recorder;
@@ -65,7 +68,7 @@ export class UpdateRecorder {
 
   /** Appends a line of the update's output; a log that cannot be written never stops the update. */
   line(text: string): Promise<void> {
-    this.writing = this.writing.then(() => appendFile(join(this.dir, "update.log"), `${text}\n`)).catch(() => {});
+    this.writing = this.writing.then(() => appendFile(join(this.dir, UPDATE_FILES.log), `${text}\n`)).catch(() => {});
     return this.writing;
   }
 
@@ -76,7 +79,7 @@ export class UpdateRecorder {
   }
 
   private save(): Promise<void> {
-    return writeFileAtomic(join(this.dir, "status.json"), `${JSON.stringify(this.status)}\n`);
+    return writeFileAtomic(join(this.dir, UPDATE_FILES.status), `${JSON.stringify(this.status)}\n`);
   }
 }
 
@@ -95,8 +98,8 @@ export interface StatusReadOptions {
 export async function readUpdateStatus(stateDir: string, options: StatusReadOptions = {}): Promise<UpdateStatus | undefined> {
   const alive = options.alive ?? isAlive;
   const dir = updateDir(stateDir);
-  const status = await readJson<UpdateStatus>(join(dir, "status.json"));
-  const requested = await readJson<{ at: string }>(join(dir, "requested.json"));
+  const status = await readJson<UpdateStatus>(join(dir, UPDATE_FILES.status));
+  const requested = await readJson<{ at: string }>(join(dir, UPDATE_FILES.requested));
   if (requested !== undefined && (status === undefined || Date.parse(requested.at) > Date.parse(status.startedAt))) {
     const waited = (options.now ?? Date.now()) - Date.parse(requested.at);
     return waited < STARTING_MS
@@ -123,7 +126,7 @@ export async function updateRunning(stateDir: string, alive: IsAlive = isAlive):
 
 /** Notes that the page asked for an update, so it shows as starting until the run records itself. */
 export async function recordRequested(stateDir: string, at: number): Promise<void> {
-  await writeFileAtomic(join(updateDir(stateDir), "requested.json"), `${JSON.stringify({ at: new Date(at).toISOString() })}\n`);
+  await writeFileAtomic(join(updateDir(stateDir), UPDATE_FILES.requested), `${JSON.stringify({ at: new Date(at).toISOString() })}\n`);
 }
 
 async function readJson<T>(file: string): Promise<T | undefined> {
@@ -135,7 +138,7 @@ async function readJson<T>(file: string): Promise<T | undefined> {
 }
 
 /** The last lines of the last update's output. */
-export async function readUpdateLog(stateDir: string, lines = 200, name = "update.log"): Promise<string[]> {
+export async function readUpdateLog(stateDir: string, lines = 200, name: string = UPDATE_FILES.log): Promise<string[]> {
   const text = await readFile(join(updateDir(stateDir), name), "utf8").catch(() => "");
   return text.split("\n").filter((line) => line !== "").slice(-lines);
 }
@@ -175,7 +178,7 @@ export class UpdatesService {
     const git = (...args: string[]) => this.git(args);
     const update = await this.status();
     // A run the page asked for that never recorded itself left only what its process printed.
-    const log = await readUpdateLog(this.deps.stateDir, 200, update?.state === "interrupted" && update.pid === 0 ? LAUNCH_LOG : "update.log");
+    const log = await readUpdateLog(this.deps.stateDir, 200, update?.state === "interrupted" && update.pid === 0 ? LAUNCH_LOG : UPDATE_FILES.log);
     const base = { available: [], installed: [], behind: 0, unlisted: 0, log, ...(update !== undefined ? { update } : {}) };
     const top = await git("rev-parse", "--show-toplevel");
     if (top.code !== 0) return { ...base, blocked: `${this.deps.root} is not a git checkout; update it by hand` };

@@ -1,3 +1,4 @@
+import { reportsDir } from "../scorecard.js";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -177,7 +178,7 @@ export class AdminService {
   }
 
   private async newestScorecard(): Promise<{ file: string; text: string } | undefined> {
-    const dir = join(this.deps.stateDir, "reports");
+    const dir = reportsDir(this.deps.stateDir);
     const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /^scorecard-\d{4}-\d{2}-\d{2}\.md$/.test(n)).sort();
     const newest = names.at(-1);
     if (newest === undefined) return undefined;

@@ -201,6 +201,22 @@ describe("what the owner is doing is never clobbered", () => {
     await flush();
     expect(loads("/api/decisions")).toBe(2);
   });
+
+  it("reloads once any dialog closes, not only the action dialog", async () => {
+    await show("/decisions");
+    const dialog = document.createElement("dialog");
+    dialog.setAttribute("open", "");
+    document.body.append(dialog);
+    await send({ type: "decision" });
+    expect(loads("/api/decisions")).toBe(1);
+    dialog.removeAttribute("open");
+    await act(async () => {
+      dialog.dispatchEvent(new Event("close"));
+    });
+    await flush();
+    expect(loads("/api/decisions")).toBe(2);
+    dialog.remove();
+  });
 });
 
 describe("the live indicator", () => {
