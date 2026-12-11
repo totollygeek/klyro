@@ -22,7 +22,8 @@ export interface Polled<T> {
  * skipped while the owner has text in the field they are typing in, so a
  * note is never lost; one after the owner's own action always runs.
  */
-export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): Polled<T> {
+/** `always` keeps the timer running while the stream is open, for data no stream event reports. */
+export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = "", always = false): Polled<T> {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -51,7 +52,7 @@ export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): P
     void reload();
     const visible = () => document.visibilityState === "visible";
     const timer = setInterval(() => {
-      if (visible() && !streaming() && !typingText()) void reload();
+      if (visible() && (always || !streaming()) && !typingText()) void reload();
     }, everyMs);
     const unsubscribe = onChange((local) => {
       if (local || (visible() && !typingText())) void reload();
@@ -60,7 +61,7 @@ export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): P
       clearInterval(timer);
       unsubscribe();
     };
-  }, [reload, everyMs, key]);
+  }, [reload, everyMs, key, always]);
 
   return { data, error, loading, reload };
 }

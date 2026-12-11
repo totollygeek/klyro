@@ -8,8 +8,8 @@ let loads = 0;
 /** What GET /api/events answers: an open stream, or none. */
 let open = false;
 
-function Probe() {
-  usePoll(async () => ++loads, 1_000);
+function Probe({ always = false }: { always?: boolean }) {
+  usePoll(async () => ++loads, 1_000, "", always);
   return <input aria-label="note" type="text" />;
 }
 
@@ -41,6 +41,14 @@ describe("usePoll", () => {
     expect(loads).toBe(1);
     await act(async () => vi.advanceTimersByTime(3_000));
     expect(loads).toBe(1);
+  });
+
+  it("keeps polling while the stream is open when asked to, for data no event reports", async () => {
+    open = true;
+    render(<Probe always />);
+    await settle();
+    await act(async () => vi.advanceTimersByTime(3_000));
+    expect(loads).toBe(4);
   });
 
   it("polls while the stream is down", async () => {

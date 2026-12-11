@@ -92,7 +92,8 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
 /** Away mode in the header: on or off, why, the away hours, and a button to switch the owner's flag. */
 function AwayChip() {
   const { ask } = useActions();
-  const polled = usePoll(() => api<AwayView>("/api/away"), 60_000);
+  // Away mode also turns on by the clock, which no stream event reports: keep polling.
+  const polled = usePoll(() => api<AwayView>("/api/away"), 60_000, "", true);
   const view = polled.data;
   // A server without the away routes shows no chip.
   if (view === undefined) return null;
