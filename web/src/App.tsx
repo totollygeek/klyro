@@ -1,4 +1,8 @@
 import { type MouseEvent, useEffect, useState } from "react";
+import type { AwayView } from "../../src/web/shared-actions";
+import { ActionHost, useActions } from "./actions";
+import { api } from "./api";
+import { usePoll } from "./usePoll";
 import { Decisions } from "./views/Decisions";
 import { Now } from "./views/Now";
 import { Settings } from "./views/Settings";
@@ -59,6 +63,7 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
   };
 
   return (
+    <ActionHost remote={remote}>
     <div className="shell">
       <header className="top">
         <span className="brand">Klyro</span>
@@ -69,6 +74,7 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
             </a>
           ))}
         </nav>
+        <AwayChip />
       </header>
       <main>
         {path === "/now" && <Now />}
@@ -79,5 +85,40 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
         {path === "/sessions" && <SessionsWorkspace remote={remote} />}
       </main>
     </div>
+    </ActionHost>
+  );
+}
+
+/** Away mode in the header: on or off, why, the away hours, and a button to switch the owner's flag. */
+function AwayChip() {
+  const { ask } = useActions();
+  const polled = usePoll(() => api<AwayView>("/api/away"), 60_000);
+  const view = polled.data;
+  // A server without the away routes shows no chip.
+  if (view === undefined) return null;
+  const hours = view.hours !== null ? `away hours ${view.hours.start}–${view.hours.end} ${view.timeZone}` : "no away hours";
+  const state = !view.away ? "Away off" : view.why === "hours" ? "Away (away hours)" : "Away on";
+  const on = !(view.away && view.why === "flag");
+  return (
+    <span className={`away-chip${view.away ? " away-on" : ""}`}>
+      <span title={hours}>{state}</span>
+      <span className="muted small">{hours}</span>
+      <button
+        type="button"
+        className="secondary small-button"
+        onClick={() =>
+          ask({
+            title: on ? "Turn away mode on?" : "Turn away mode off?",
+            text: on
+              ? "Sessions stop asking in chat and post to the decision inbox instead, until you type in a session or turn it off."
+              : "Inside your away hours it still turns on after 30 minutes without a prompt from you.",
+            build: () => ({ kind: "away", on }),
+            runLabel: on ? "Turn on" : "Turn off",
+          })
+        }
+      >
+        {on ? "Turn on" : "Turn off"}
+      </button>
+    </span>
   );
 }

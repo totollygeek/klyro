@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
-import type { NeedItem, NowView, TicketCard, TrackBoard } from "../../../src/web/shared";
+import type { HealthItem, NeedItem, NowView, SessionRow, TicketCard, TicketStatusName, TrackBoard } from "../../../src/web/shared";
 import { activityText, TICKET_STATUSES } from "../../../src/web/shared";
+import { actionCommand, terminalLink } from "../../../src/web/shared-actions";
+import { ActionButton, specs, useActions } from "../actions";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
 import { SessionTable } from "./Sessions";
@@ -55,6 +57,7 @@ export function Now() {
         <h1>Now</h1>
         <div className="head-tools">
           {data !== undefined && <span className="muted">Updated {ago(data.at)}</span>}
+          <Jobs />
           <button type="button" className="secondary" disabled={polled.loading} onClick={() => void refresh()}>
             Refresh
           </button>
@@ -72,14 +75,11 @@ export function Now() {
 
           <section aria-labelledby="tracks">
             <h2 id="tracks">Tracks</h2>
-            {data.tracks.length === 0 && (
-              <p className="empty">
-                No tracks yet. Add one with <code>klyro track add owner/repo#n</code>.
-              </p>
-            )}
+            {data.tracks.length === 0 && <p className="empty">No tracks yet. Add a parent issue below to run it as a track.</p>}
             {data.tracks.map((t) => (
-              <Board key={t.ref} board={t} now={Date.parse(data.at)} />
+              <Board key={t.ref} board={t} sessions={data.sessions} now={Date.parse(data.at)} />
             ))}
+            <AddTrack />
           </section>
 
           <section aria-labelledby="sessions">
@@ -92,12 +92,7 @@ export function Now() {
             <h2 id="health">Health</h2>
             <ul className="health">
               {data.health.map((h) => (
-                <li key={h.name} className={`check check-${h.status}`}>
-                  <span className="dot" aria-hidden="true" />
-                  <span className="check-name">{h.name}</span>
-                  <span className="check-detail">{h.detail}</span>
-                  <span className="sr-only">{h.status}</span>
-                </li>
+                <Health key={h.name} item={h} />
               ))}
             </ul>
           </section>
@@ -118,12 +113,217 @@ function Need({ item }: { item: NeedItem }) {
       ) : (
         <span>{item.text}</span>
       )}
-      {item.command !== undefined && <code className="command">{item.command}</code>}
+      {item.actions !== undefined && item.actions.length > 0 ? (
+        <span className="need-actions">
+          {item.actions.map((a, i) => (
+            <ActionButton key={i} action={a} />
+          ))}
+        </span>
+      ) : (
+        item.command !== undefined && <code className="command">{item.command}</code>
+      )}
     </li>
   );
 }
 
-function Board({ board, now }: { board: TrackBoard; now: number }) {
+function Health({ item }: { item: HealthItem }) {
+  return (
+    <li className={`check check-${item.status}`}>
+      <span className="dot" aria-hidden="true" />
+      <span className="check-name">{item.name}</span>
+      <span className="check-detail">
+        {item.detail}
+        {item.actions?.map((a, i) => (
+          <ActionButton key={i} action={a} />
+        ))}
+      </span>
+      <span className="sr-only">{item.status}</span>
+    </li>
+  );
+}
+
+/** "Run runner now" and "Run clerk now": each shows what it would do first, then runs on the owner's word. */
+function Jobs() {
+  const { ask, remote } = useActions();
+  if (remote) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() =>
+          ask({
+            title: "Run the runner now",
+            text: "First, what it would claim now. Running it claims those tickets and starts their workers.",
+            preview: { kind: "runner", peek: true },
+            build: () => ({ kind: "runner", peek: false }),
+            runLabel: "Run runner now",
+          })
+        }
+      >
+        Run runner
+      </button>
+      <button
+        type="button"
+        className="secondary"
+        onClick={() =>
+          ask({
+            title: "Run the clerk now",
+            text: "First, what it would do now (a dry run). Running it moves tickets, merges what is ready and writes events.",
+            preview: { kind: "clerk", dryRun: true },
+            build: () => ({ kind: "clerk", dryRun: false }),
+            runLabel: "Run clerk now",
+          })
+        }
+      >
+        Run clerk
+      </button>
+    </>
+  );
+}
+
+/** Runs a parent issue as a track, as `klyro track add` does. */
+function AddTrack() {
+  const { ask } = useActions();
+  const [issue, setIssue] = useState("");
+  const trimmed = issue.trim();
+  return (
+    <form
+      className="add-track"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (trimmed === "") return;
+        ask({
+          title: `Add ${trimmed} as a track`,
+          text: "Labels the issue klyro:track and runs its sub-issues as tickets here.",
+          build: () => ({ kind: "track-add", issue: trimmed }),
+          runLabel: "Add track",
+        });
+        setIssue("");
+      }}
+    >
+      <label htmlFor="add-track">Add a track</label>
+      <input id="add-track" type="text" value={issue} placeholder="owner/repo#123 or the issue's URL" onChange={(e) => setIssue(e.target.value)} />
+      <button type="submit" disabled={trimmed === ""}>
+        Add track
+      </button>
+      {trimmed !== "" && <code className="command">{actionCommand({ kind: "track-add", issue: trimmed })}</code>}
+    </form>
+  );
+}
+
+const LIVE_STATES: ReadonlySet<string> = new Set(["running", "needs-trust", "needs-attention"]);
+
+/** A track's manager, its state, and the buttons that start or stop it. */
+function Manager({ board, sessions, now }: { board: TrackBoard; sessions: readonly SessionRow[]; now: number }) {
+  const { ask, remote } = useActions();
+  const row = sessions.find((s) => s.role === "manager" && s.ref.toLowerCase() === board.ref.toLowerCase() && LIVE_STATES.has(s.state));
+  const state = row === undefined ? "no manager running" : row.state === "needs-trust" ? "manager waits for you to trust its folder" : row.activity !== undefined ? `manager ${activityText(row.activity, now)}` : `manager ${row.state}`;
+  return (
+    <span className="lane-tools">
+      <span className={`badge${row === undefined || row.state !== "running" ? " disagree" : ""}`}>{state}</span>
+      {row !== undefined && (
+        <a className="button-link" href={terminalLink(row.name)}>
+          Open terminal
+        </a>
+      )}
+      {!remote && row === undefined && (
+        <button type="button" className="secondary small-button" onClick={() => ask(specs.start("manager", board.ref))}>
+          Start manager
+        </button>
+      )}
+      {!remote && row !== undefined && (
+        <button type="button" className="secondary small-button" onClick={() => ask(specs.stop(row.name, false))}>
+          Stop manager
+        </button>
+      )}
+      {!remote && (
+        <button
+          type="button"
+          className="secondary small-button"
+          onClick={() =>
+            ask({
+              title: `${board.paused ? "Resume" : "Pause"} ${board.ref}?`,
+              text: board.paused ? "The runner claims its ready tickets again." : "The runner claims none of its tickets until you resume it; running workers go on.",
+              build: () => ({ kind: "track-pause", issue: board.ref, paused: !board.paused }),
+              runLabel: board.paused ? "Resume" : "Pause",
+            })
+          }
+        >
+          {board.paused ? "Resume" : "Pause"}
+        </button>
+      )}
+      {!remote && (
+        <button
+          type="button"
+          className="secondary small-button"
+          onClick={() =>
+            ask({
+              title: `Remove ${board.ref}?`,
+              text: "Stops running this track here and removes its klyro:track label. Its tickets keep their labels; running sessions are not stopped.",
+              build: () => ({ kind: "track-remove", issue: board.ref }),
+              runLabel: "Remove track",
+            })
+          }
+        >
+          Remove track
+        </button>
+      )}
+    </span>
+  );
+}
+
+/** A ticket's PR, found by the branch its worker pushes (`klyro/<n>`). */
+function pullsLink(card: TicketCard): string {
+  const match = /^([^/]+)\/([^#]+)#(\d+)$/.exec(card.ref);
+  if (match === null) return card.url;
+  return `https://github.com/${match[1]}/${match[2]}/pulls?q=${encodeURIComponent(`is:pr head:klyro/${match[3]}`)}`;
+}
+
+/** The small menu on each card: status, start a worker, approve the merge, open the issue or its PR. */
+function TicketMenu({ card, status, board }: { card: TicketCard; status: TicketStatusName; board: TrackBoard }) {
+  const { ask, remote } = useActions();
+  const [open, setOpen] = useState(false);
+  const noWorker = status === "ready" || (status === "working" && card.activity?.state === "no-worker");
+  const merging = status === "review" || status === "held";
+  return (
+    <div className="ticket-menu">
+      <button type="button" className="secondary small-button" aria-expanded={open} aria-label={`Actions for ${card.ref}`} onClick={() => setOpen(!open)}>
+        …
+      </button>
+      {open && (
+        <div className="menu" role="group" aria-label={`${card.ref} actions`}>
+          {!remote && (
+            <button type="button" className="secondary small-button" onClick={() => ask(specs.setStatus(card.ref, status))}>
+              Set status
+            </button>
+          )}
+          {!remote && noWorker && (
+            <button type="button" className="secondary small-button" onClick={() => ask(specs.start("worker", card.ref))}>
+              Start worker
+            </button>
+          )}
+          {!remote && merging && !board.requireSignature && (
+            <button type="button" className="secondary small-button" onClick={() => ask(specs.approveMerge(card.ref))}>
+              Approve merge
+            </button>
+          )}
+          {merging && board.requireSignature && <a href="/decisions">Approve on Decisions (signed)</a>}
+          <a href={card.url} target="_blank" rel="noreferrer">
+            Open issue
+          </a>
+          {status !== "new" && status !== "ready" && (
+            <a href={pullsLink(card)} target="_blank" rel="noreferrer">
+              Open PR
+            </a>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Board({ board, sessions, now }: { board: TrackBoard; sessions: readonly SessionRow[]; now: number }) {
   return (
     <article className="board" aria-label={`Track ${board.ref}`}>
       <header className="board-head">
@@ -133,6 +333,7 @@ function Board({ board, now }: { board: TrackBoard; now: number }) {
         {board.paused && <span className="badge">paused</span>}
         {!board.fresh && board.error === undefined && <span className="badge disagree">rate limited; last good copy</span>}
         {board.error !== undefined && <span className="badge disagree">{board.error}</span>}
+        <Manager board={board} sessions={sessions} now={now} />
       </header>
       <div className="columns">
         {TICKET_STATUSES.map((status) => {
@@ -144,7 +345,8 @@ function Board({ board, now }: { board: TrackBoard; now: number }) {
                 {status} <span className="count">{cards.length}</span>
               </h3>
               {shown.map((c) => (
-                <a key={c.ref} className="ticket" href={c.url} target="_blank" rel="noreferrer">
+                <div key={c.ref} className="ticket-wrap">
+                <a className="ticket" href={c.url} target="_blank" rel="noreferrer">
                   <span className="ticket-ref">{c.ref.replace(/^.*#/, "#")}</span> {c.title}
                   {(c.blocked || c.askBeforeMerge || c.problem !== undefined || c.activity !== undefined) && (
                     <span className="ticket-flags">
@@ -157,6 +359,8 @@ function Board({ board, now }: { board: TrackBoard; now: number }) {
                     </span>
                   )}
                 </a>
+                <TicketMenu card={c} status={status} board={board} />
+                </div>
               ))}
               {cards.length > shown.length && (
                 <p className="muted small">

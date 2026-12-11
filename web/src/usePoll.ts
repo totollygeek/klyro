@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { onChange } from "./live";
 
 export interface Polled<T> {
   readonly data: T | undefined;
@@ -8,8 +9,10 @@ export interface Polled<T> {
 }
 
 /**
- * Loads `load` now and every `everyMs` while the page is visible. A refresh is
- * skipped while the owner types in a text box, so a note is never lost.
+ * Loads `load` now, again whenever the server's event stream or an action on
+ * the page reports a change, and every `everyMs` while the page is visible
+ * (the fallback when the stream is down). A refresh is skipped while the
+ * owner types in a text box, so a note is never lost.
  */
 export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): Polled<T> {
   const [data, setData] = useState<T>();
@@ -38,12 +41,17 @@ export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): P
 
   useEffect(() => {
     void reload();
-    const timer = setInterval(() => {
+    const quietly = () => {
       const active = document.activeElement;
       const typing = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === "text");
       if (document.visibilityState === "visible" && !typing) void reload();
-    }, everyMs);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(quietly, everyMs);
+    const unsubscribe = onChange(quietly);
+    return () => {
+      clearInterval(timer);
+      unsubscribe();
+    };
   }, [reload, everyMs, key]);
 
   return { data, error, loading, reload };

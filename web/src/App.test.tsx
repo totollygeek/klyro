@@ -108,8 +108,9 @@ describe("over Tailscale", () => {
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Decisions", "Sessions"]);
     const deploy = await screen.findByRole("article", { name: "Question deploy?" });
     expect(within(deploy).getByText("This answer needs your passkey. Register one for this page (above), or give it on the localhost page of the machine Klyro runs on.")).toBeTruthy();
-    expect(within(deploy).queryAllByRole("button")).toEqual([]);
-    expect(within(screen.getByRole("article", { name: "Question plain?" })).getAllByRole("button").length).toBe(2);
+    // Withdrawing is allowed over Tailscale; the signed answer is not.
+    expect(within(deploy).queryAllByRole("button").map((b) => b.textContent)).toEqual(["Withdraw"]);
+    expect(within(screen.getByRole("article", { name: "Question plain?" })).getAllByRole("button").length).toBe(3);
     expect(screen.queryByText(/No passkey yet/)).toBeNull();
     fireEvent.click(within(nav).getByRole("link", { name: "Sessions" }));
     expect(await screen.findByText("klyro-worker-x")).toBeTruthy();
@@ -142,7 +143,7 @@ describe("Decisions", () => {
     render(<App />);
     const card = await screen.findByRole("article", { name: "Question cache?" });
     const buttons = within(card).getAllByRole("button").map((b) => b.textContent);
-    expect(buttons).toEqual(["Choose: Cache on disk", "Choose: No cache"]);
+    expect(buttons).toEqual(["Choose: Cache on disk", "Choose: No cache", "Withdraw"]);
 
     fireEvent.change(within(card).getByRole("textbox", { name: "Note for the session" }), { target: { value: "offline matters" } });
     await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Choose: Cache on disk" })));
@@ -314,6 +315,7 @@ describe("Now", () => {
           title: "Cache work",
           url: "https://github.com/o/r/issues/1",
           paused: false,
+          requireSignature: true,
           fresh: true,
           columns: { ...empty, working: [{ ref: "o/r#2", title: "Parser", url: "https://github.com/o/r/issues/2", askBeforeMerge: false, blocked: false }] },
         },
@@ -344,7 +346,7 @@ describe("Now", () => {
     routes["GET /api/now"] = {
       at: new Date().toISOString(),
       needsYou: [],
-      tracks: [{ ref: "o/r#1", title: "Cache work", url: "https://github.com/o/r/issues/1", paused: false, fresh: true, columns: { ...empty, review } }],
+      tracks: [{ ref: "o/r#1", title: "Cache work", url: "https://github.com/o/r/issues/1", paused: false, requireSignature: true, fresh: true, columns: { ...empty, review } }],
       sessions: [],
       health: [],
     } satisfies NowView;
@@ -374,7 +376,7 @@ describe("Now", () => {
     routes["GET /api/now"] = {
       at: new Date(at0).toISOString(),
       needsYou: [{ kind: "session", text: "o/r#3: worker waiting for permission 32 min; the manager has not cleared it in 20 min. Attach and pick an option.", command: "klyro session attach w-3" }],
-      tracks: [{ ref: "o/r#1", title: "Cache work", url: "https://github.com/o/r/issues/1", paused: false, fresh: true, columns: { ...empty, working } }],
+      tracks: [{ ref: "o/r#1", title: "Cache work", url: "https://github.com/o/r/issues/1", paused: false, requireSignature: true, fresh: true, columns: { ...empty, working } }],
       sessions: [{ name: "w-3", role: "worker", ref: "o/r#3", state: "needs-attention", startedAt: ago(60), attach: "klyro session attach w-3", activity: { state: "waiting-permission", since: ago(12) } }],
       health: [],
     } satisfies NowView;

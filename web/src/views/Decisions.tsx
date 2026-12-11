@@ -1,5 +1,6 @@
 import { useState } from "react";
 import type { DecisionsResponse, DecisionViewJson } from "../../../src/web/shared";
+import { useActions } from "../actions";
 import { api } from "../api";
 import { createPasskey, signWithPasskey } from "../passkey";
 import { usePoll } from "../usePoll";
@@ -195,7 +196,30 @@ function DecisionCard({
         d.answer?.note && <p className="meta">Note: {d.answer.note}</p>
       )}
       <p className="meta">Meanwhile: {p.meanwhile}</p>
+      {d.status === "open" && <Withdraw id={p.id} />}
       {d.withdrawn !== undefined && <p className="meta">Withdrawn: {d.withdrawn.reason}</p>}
     </article>
+  );
+}
+
+/** Takes an open decision back, as `klyro decision withdraw` does; a late answer is then refused. */
+function Withdraw({ id }: { id: string }) {
+  const { ask } = useActions();
+  return (
+    <button
+      type="button"
+      className="secondary small-button"
+      onClick={() =>
+        ask({
+          title: `Withdraw ${id}?`,
+          text: "The session that asked finds it withdrawn, and an answer given later is refused.",
+          fields: [{ name: "reason", label: "Why it is no longer needed", type: "text" }],
+          build: (v) => (typeof v.reason === "string" && v.reason.trim() !== "" ? { kind: "decision-withdraw", id, reason: v.reason.trim() } : undefined),
+          runLabel: "Withdraw",
+        })
+      }
+    >
+      Withdraw
+    </button>
   );
 }

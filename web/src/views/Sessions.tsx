@@ -1,5 +1,7 @@
 import type { SessionRow } from "../../../src/web/shared";
 import { activityText } from "../../../src/web/shared";
+import { terminalLink } from "../../../src/web/shared-actions";
+import { specs, useActions } from "../actions";
 import { ago } from "../api";
 
 /** What the State column says: what the session does, when known, else what tmux says. */
@@ -20,6 +22,7 @@ export function SessionTable({
   selected?: string | undefined;
   onSelect?: (name: string) => void;
 }) {
+  const { remote } = useActions();
   if (sessions.length === 0) return <p className="empty">No sessions are running.</p>;
   return (
     <table className="table">
@@ -30,6 +33,7 @@ export function SessionTable({
           <th>Issue</th>
           <th>State</th>
           <th>Started</th>
+          {!remote && <th>Actions</th>}
         </tr>
       </thead>
       <tbody>
@@ -52,6 +56,11 @@ export function SessionTable({
                 <span className={`state state-${state.className}`}>{state.label}</span>
               </td>
               <td>{ago(s.startedAt)}</td>
+              {!remote && (
+                <td>
+                  <SessionActions session={s} />
+                </td>
+              )}
             </tr>
           );
         })}
@@ -59,3 +68,38 @@ export function SessionTable({
     </table>
   );
 }
+
+/** What the owner can do with one session: the same as `klyro session …` in a terminal. */
+function SessionActions({ session }: { session: SessionRow }) {
+  const { ask } = useActions();
+  const live = session.state !== "exited" && session.state !== "gone";
+  const label = (what: string) => `${what} ${session.name}`;
+  return (
+    <span className="row-actions">
+      {live && (
+        <a className="button-link" href={terminalLink(session.name)} aria-label={label("Open terminal for")}>
+          Open terminal
+        </a>
+      )}
+      {session.state !== "gone" && (
+        <button type="button" className="secondary small-button" aria-label={label("Peek at")} onClick={() => ask(specs.peek(session.name))}>
+          Peek
+        </button>
+      )}
+      {live && (
+        <button type="button" className="secondary small-button" aria-label={label("Send a message to")} onClick={() => ask(specs.send(session.name))}>
+          Send
+        </button>
+      )}
+      {live && (
+        <button type="button" className="secondary small-button" aria-label={label("Choose an option in")} onClick={() => ask(specs.choose(session.name))}>
+          Choose
+        </button>
+      )}
+      <button type="button" className="secondary small-button" aria-label={label("Stop")} onClick={() => ask(specs.stop(session.name, session.role === "worker"))}>
+        Stop
+      </button>
+    </span>
+  );
+}
+
