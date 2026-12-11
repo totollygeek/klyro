@@ -222,7 +222,8 @@ export type AdminAction =
 export function adminCommand(action: AdminAction): string {
   switch (action.id) {
     case "passkey-replace":
-      return "klyro passkey remove, then register a new one";
+      // No command does this: the terminal only removes the passkey (`klyro passkey remove`).
+      return "no klyro command: the passkey is replaced only on this page";
     case "remote-setup":
       return action.httpsPort !== undefined ? `klyro remote setup --https-port ${action.httpsPort}` : "klyro remote setup";
     case "remote-off":

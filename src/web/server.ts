@@ -23,6 +23,9 @@ import type { WebViews } from "./views.js";
 import type { SessionTerminals } from "./terminal.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
 import { InvalidRequest, Refusal } from "../refusal.js";
+import { TailscaleError } from "../remote/tailscale.js";
+import { EnrollmentError } from "../decisions/remote-keys.js";
+import { ServeConfigError } from "../remote/serve.js";
 import type { AwayControl, PortalActions } from "./actions.js";
 import type {
   awayBody,
@@ -446,14 +449,19 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     );
   }
   const localUrl = `http://localhost:${deps.port}/now`;
-  // A tailscale or remote-key refusal is the owner's to read, not a server error.
+  // Tailscale, its serve config or an enrollment code refusing is the owner's to read (409); any other error stays a server error.
   const refused = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
       return await fn();
     } catch (error) {
-      if (error instanceof SignatureError || error instanceof HttpError || error instanceof Refusal || error instanceof ConfigError) throw error;
-      throw new Refusal((error as Error).message);
+      if (error instanceof TailscaleError || error instanceof ServeConfigError || error instanceof EnrollmentError) throw new Refusal(error.message);
+      throw error;
     }
+  };
+  // A key or action that weakens a safety check needs a passkey to exist first: until then a local process could change it with nothing asked.
+  const signedAdmin: SignedCheck = async (action, assertion, what) => {
+    if (!(await deps.signer.registered())) throw new Refusal(`${what} needs your passkey; register one on the Decisions page first`);
+    await signed(action, assertion, what);
   };
   return {
     getHealth: async ({ query }) => admin.health(query.get("refresh") === "1"),
@@ -470,7 +478,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
       const field = (await admin.config(false)).fields.find((f) => f.key === key);
       if (field === undefined) throw new HttpError(400, `${key} is not a setting this page changes; pick one from the list`);
       if (field.readOnly !== undefined) throw new HttpError(400, `${key}: ${field.readOnly}`);
-      if (configChangeSigned(key)) await signed({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
+      if (configChangeSigned(key)) await signedAdmin({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
       const result = await deps.settings.setConfig(key, value, "page");
       return { command: result.command, config: await admin.config(await deps.signer.registered()) };
     },
@@ -485,7 +493,8 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
       const { action, assertion } = body as z.infer<typeof adminActionBody>;
       if (action.id === "passkey-replace" || action.id === "remote-enroll") throw new HttpError(400, `${action.id} has its own route`);
       const command = adminCommand(action);
-      await signed({ kind: "admin", action }, assertion, command);
+      // Turning remote access on opens a way in; turning it off or removing a key only closes one.
+      await (action.id === "remote-setup" ? signedAdmin : signed)({ kind: "admin", action }, assertion, command);
       let lines: string[];
       if (action.id === "remote-setup") lines = await refused(() => admin.remoteSetup(action.httpsPort));
       else if (action.id === "remote-off") lines = await refused(() => admin.remoteOff());

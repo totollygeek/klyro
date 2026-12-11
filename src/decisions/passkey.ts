@@ -236,16 +236,7 @@ export class Signer {
     if (!this.local && (await this.deps.remoteKeys?.list() ?? []).length >= MAX_REMOTE_KEYS) {
       throw new SignatureError(`at most ${MAX_REMOTE_KEYS} remote passkeys; remove one on Klyro's local Settings page first`);
     }
-    const options = await generateRegistrationOptions({
-      rpName: "Klyro",
-      rpID: this.rpId,
-      userName: "owner",
-      attestationType: "none",
-      authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
-      excludeCredentials: existing.map((k) => ({ id: k.id })),
-    });
-    this.remember(options.challenge, { kind: "register", expires: this.deps.clock.now() + CHALLENGE_TTL_MS });
-    return options;
+    return this.newRegistration(existing.map((k) => ({ id: k.id })), false);
   }
 
   /**
@@ -256,14 +247,20 @@ export class Signer {
   async replaceOptions(): Promise<PublicKeyCredentialCreationOptionsJSON> {
     if (!this.local) throw new SignatureError("the passkey is replaced only on the localhost page");
     if (!(await this.registered())) throw new SignatureError("no passkey is registered; register one instead");
+    return this.newRegistration([], true);
+  }
+
+  /** One set of registration rules for a first passkey and a replacement alike. */
+  private async newRegistration(exclude: Array<{ id: string }>, replace: boolean): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const options = await generateRegistrationOptions({
       rpName: "Klyro",
       rpID: this.rpId,
       userName: "owner",
       attestationType: "none",
       authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+      ...(exclude.length > 0 ? { excludeCredentials: exclude } : {}),
     });
-    this.remember(options.challenge, { kind: "register", expires: this.deps.clock.now() + CHALLENGE_TTL_MS, replace: true });
+    this.remember(options.challenge, { kind: "register", expires: this.deps.clock.now() + CHALLENGE_TTL_MS, ...(replace ? { replace: true } : {}) });
     return options;
   }
 

@@ -319,8 +319,14 @@ describe("All settings", () => {
 
   it("refuses a key that weakens a safety check unsigned once a passkey exists, and takes it signed for that exact value", async () => {
     const s = await serve();
-    // Before a passkey exists the page only asks once more.
-    expect((await s.api("/api/admin/config", { key: "sessions.network.allow", value: '["a.example"]' })).status).toBe(200);
+    // Before a passkey exists a signed key is refused: nothing on this machine changes it with nothing asked.
+    const early = await s.api("/api/admin/config", { key: "sessions.network.allow", value: '["a.example"]' });
+    expect(early.status).toBe(409);
+    expect(JSON.stringify(early.body)).toContain("register one on the Decisions page first");
+    expect((await s.api("/api/admin/action", { action: { id: "remote-setup", httpsPort: 8443 } })).status).toBe(409);
+    expect(s.serveCalls).toEqual([]);
+    // A key that weakens nothing needs no passkey.
+    expect((await s.api("/api/admin/config", { key: "maxWorkingSessions", value: "5" })).status).toBe(200);
     const key = await s.register();
     const unsigned = await s.api("/api/admin/config", { key: "sessions.sandbox.enabled", value: "false" });
     expect(unsigned.status).toBe(403);

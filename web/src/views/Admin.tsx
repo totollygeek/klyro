@@ -67,7 +67,11 @@ function AllSettings({ passkey }: { passkey: boolean }) {
 
   const save = async (field: ConfigField, value: string) => {
     const command = configCommand(field.key, value);
-    if (field.signed && !(view?.passkey ?? passkey) && !confirm(`${field.key} guards how far sessions reach. Run ${command}?`)) return;
+    // The server refuses a signed key until a passkey exists, so nothing on this machine changes it unasked.
+    if (field.signed && !(view?.passkey ?? passkey)) {
+      setResult({ text: `Not changed: ${field.key} needs your passkey; register one on the Decisions page first, or run ${command} in a terminal.`, error: true });
+      return;
+    }
     try {
       const assertion = field.signed && (view?.passkey ?? passkey) ? await signChange({ kind: "config", key: field.key, value }) : undefined;
       const answer = await api<{ command: string; config: ConfigView }>("/api/admin/config", { key: field.key, value, ...(assertion !== undefined ? { assertion } : {}) });
@@ -372,7 +376,12 @@ function RemoteSection({ remote, setRemote }: { remote: RemoteView | undefined; 
             <p className="inline">
               <label htmlFor="remote-port">HTTPS port</label>
               <input id="remote-port" type="number" className="narrow" min={1} max={65535} placeholder={`443 or ${remote.httpsPort}`} value={port} onChange={(e) => setPort(e.target.value)} />
-              <button type="button" onClick={() => void act(setup, remote.enabled ? undefined : "Turn remote access on? Devices signed in to your Tailscale login can then read Klyro and answer decisions.")}>
+              <button
+                type="button"
+                disabled={!passkey}
+                title={passkey ? undefined : "Register your passkey on the Decisions page first"}
+                onClick={() => void act(setup, remote.enabled ? undefined : "Turn remote access on? Devices signed in to your Tailscale login can then read Klyro and answer decisions.")}
+              >
                 {remote.enabled ? "Set up again" : "Set up"}
               </button>
               <code className="command">{adminCommand(setup)}</code>
