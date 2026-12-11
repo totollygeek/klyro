@@ -7,3 +7,5 @@ coverage/
 # klyro update builds here and keeps the replaced version here until the new one starts.
 .klyro-update/
 .klyro-previous/
+# Tool-call logs some Claude Code plugins write in the working folder.
+observability/
