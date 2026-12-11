@@ -4,7 +4,9 @@ import type { Clock } from "../clock.js";
 import type { EventBus, NewEvent } from "../events/bus.js";
 import type { LinkedPull } from "../github/pulls.js";
 import { LockTimeoutError, withLock } from "../lock.js";
-import type { SessionService, SessionState } from "../sessions/service.js";
+import { activityJson } from "../sessions/activity.js";
+import type { SessionService, SessionState, SessionView } from "../sessions/service.js";
+import { activityText, duration } from "../web/shared.js";
 import { isStartable, type Ticket } from "../tickets/model.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import type { TrackRegistry, TrackSwitches } from "../tracks/registry.js";
@@ -24,6 +26,21 @@ export const BLOCKED_REPORT_MS = 30 * 60_000;
 export const WORKER_GRACE_MS = 10 * 60_000;
 
 const LIVE: ReadonlySet<SessionState> = new Set(["running", "needs-trust", "needs-attention"]);
+
+/** A worker's wait, turn end or silence is reported to its manager once it has lasted this long, so a passing prompt wakes no one. */
+export const REPORT_AFTER_MS = 2 * 60_000;
+/**
+ * A stuck worker the manager was told about and that is still stuck this long
+ * after is raised to the owner on the Now page; so is a worker question left
+ * unanswered this long.
+ */
+export const ESCALATE_MS = 20 * 60_000;
+
+/**
+ * Activity states in which a manager will act on events. A quiet one may be in
+ * a long step and reads its events after; its own health check tells the owner.
+ */
+const MANAGER_LISTENING: ReadonlySet<string> = new Set(["working", "idle", "quiet"]);
 
 /** The GitHub calls the clerk makes for PRs; tests pass a fake. */
 export interface PullHost {
@@ -115,9 +132,18 @@ export class Clerk {
     const state = await this.deps.state.read();
     const report: ClerkReport = { busy: false, actions: [], notes: [], events: 0 };
     if (this.deps.dryRun !== true) await this.sendOutbox(state, report);
-    const viewer = await this.deps.pulls.viewer();
-    const workers = (await this.deps.sessions.list()).filter((v) => v.record.role === "worker" && LIVE.has(v.state));
-    for (const entry of await this.deps.registry.list()) {
+    const sessions = await this.deps.sessions.list();
+    const workers = sessions.filter((v) => v.record.role === "worker" && LIVE.has(v.state));
+    const entries = await this.deps.registry.list();
+    let viewer: string | undefined;
+    try {
+      viewer = await this.deps.pulls.viewer();
+    } catch (error) {
+      // PRs wait for the next run; the session watch below needs no GitHub.
+      report.notes.push(`GitHub could not be reached (${(error as Error).message}); PRs are followed next run`);
+    }
+    for (const entry of entries) {
+      if (viewer === undefined) break;
       const name = formatIssueRef(entry.ref);
       let view;
       try {
@@ -129,6 +155,11 @@ export class Clerk {
       if (!view.fresh) {
         report.notes.push(`${name}: GitHub is rate limited; skipped until it answers`);
         continue;
+      }
+      // What the session watch reads: each ticket as GitHub shows it now.
+      for (const [key, info] of Object.entries(state.tickets)) if (info.track.toLowerCase() === name.toLowerCase()) delete state.tickets[key];
+      for (const ticket of view.track.tickets) {
+        state.tickets[formatIssueRef(ticket.ref).toLowerCase()] = { track: name, status: ticket.status, closed: ticket.closed, ciPending: false };
       }
       const save = () => (this.deps.dryRun === true ? Promise.resolve() : this.deps.state.write(state, this.deps.clock.now()));
       const run = new TrackRun(this.deps, state, report, entry.ref, entry.switches, viewer, save);
@@ -150,8 +181,66 @@ export class Clerk {
         report.notes.push(`${name}: events could not be written (${(error as Error).message}); retried next run`);
       }
     }
+    await this.watchSessions(state, report, sessions, entries.map((e) => formatIssueRef(e.ref)));
     if (this.deps.dryRun !== true) await this.deps.state.write(state, this.deps.clock.now());
     return report;
+  }
+
+  /**
+   * Watches each worker by what its session does (its hooks, transcript and
+   * screen; no model call), with each ticket's last-known status, so it runs
+   * even when GitHub cannot be read. A worker that waits on a prompt, ended
+   * its turn while its ticket is still being built, or went quiet is reported
+   * to its track's manager once per cause. When it is still stuck ESCALATE_MS
+   * later, or no manager is listening, it is raised to the owner. A worker
+   * question is already an event (`klyro worker ask`); it is raised when left
+   * unanswered.
+   */
+  private async watchSessions(state: ClerkState, report: ClerkReport, sessions: readonly SessionView[], tracks: readonly string[]): Promise<void> {
+    const now = this.deps.clock.now();
+    const pending = new Map<string, Array<{ key: string; event: NewEvent }>>();
+    state.escalated = {};
+    for (const worker of sessions) {
+      const activity = worker.activity;
+      if (worker.record.role !== "worker" || !LIVE.has(worker.state) || activity === undefined) continue;
+      const t = worker.record.ref;
+      const info = state.tickets[t.toLowerCase()];
+      const track = tracks.find((name) => name.toLowerCase() === (info?.track ?? worker.record.track ?? "").toLowerCase());
+      if (track === undefined || info?.closed === true) continue;
+      // Waiting in the background for its PR's checks is how a worker should wait: not idle.
+      const building = info?.status === "working" && !info.ciPending;
+      const cause = causeOf(activity.state, building);
+      if (cause === undefined || now - activity.since < REPORT_AFTER_MS) continue;
+      const name = worker.record.name;
+      const key = `${cause}:${name.toLowerCase()}:${activity.since}`;
+      const text = activityText(activityJson(activity), now);
+      if (cause !== "worker-question" && state.sent[key] === undefined) {
+        const list = pending.get(track) ?? [];
+        list.push({ key, event: { type: cause, ticket: t, session: name, detail: managerHint(cause, name, t, text) } });
+        pending.set(track, list);
+      }
+      // A question was sent when it was asked; another cause when this clerk first reported it.
+      const told = cause === "worker-question" ? activity.since : (state.sent[key] ?? now);
+      const manager = sessions.find((s) => s.record.role === "manager" && s.record.ref.toLowerCase() === track.toLowerCase());
+      // A quiet manager may be in a long step; its events wait for it, and its own health check warns the owner.
+      const listening =
+        manager !== undefined && manager.state === "running" && (manager.activity === undefined || MANAGER_LISTENING.has(manager.activity.state));
+      if (listening && now - told < ESCALATE_MS) continue;
+      const why = listening
+        ? `the manager has not cleared it in ${duration(now - told)}`
+        : `no manager is listening on ${track}${manager === undefined ? "" : ` (${manager.record.name} is ${manager.activity !== undefined ? activityText(activityJson(manager.activity), now) : manager.state})`}`;
+      state.escalated[key] = { track, ticket: t, session: name, state: activity.state, since: activity.since, at: now, text: `${t}: worker ${text}; ${why}` };
+    }
+    for (const [track, items] of pending) {
+      for (const { key } of items) state.sent[key] = now;
+      try {
+        if (this.deps.dryRun !== true) await this.deps.events.append(parseIssueRef(track), items.map((i) => i.event));
+        (report as { events: number }).events += items.length;
+      } catch (error) {
+        for (const { event } of items) state.outbox.push({ track, event: { ...event } });
+        report.notes.push(`${track}: session events could not be written (${(error as Error).message}); retried next run`);
+      }
+    }
   }
 }
 
@@ -277,11 +366,14 @@ class TrackRun {
     // A reopened or new PR: forget that an earlier one was closed.
     for (const p of pulls) if (p.state === "closed") delete this.state.sent[`pr-closed:${formatIssueRef(p.ref).toLowerCase()}`];
     this.workerSeen(t);
+    const known = this.state.tickets[t.toLowerCase()];
+    if (known !== undefined) known.ciPending = open.checks === "pending";
     if (open.draft) return;
 
     const pr = formatIssueRef(open.ref);
     if (ticket.status === "working") {
       this.act(`move ${t} to review (${pr} is open)`);
+      if (known !== undefined) known.status = "review";
       if (!this.dry) await this.deps.tracks.setStatus(ticket.ref, "review", { from: ["working"] });
     }
     // Keyed by PR, so a run that failed to write it tries again.
@@ -604,6 +696,39 @@ class TrackRun {
     });
   }
 }
+
+type WorkerCause = "worker-question" | "worker-waiting" | "worker-idle" | "worker-quiet";
+
+/** Which event a worker's activity calls for; a turn end matters only while the ticket is still being built. */
+function causeOf(state: string, building: boolean): WorkerCause | undefined {
+  switch (state) {
+    case "waiting-manager":
+      return "worker-question";
+    case "waiting-permission":
+    case "waiting-input":
+      return "worker-waiting";
+    case "idle":
+      return building ? "worker-idle" : undefined;
+    case "quiet":
+      return "worker-quiet";
+    default:
+      return undefined;
+  }
+}
+
+/** What the manager reads in the event: what is wrong and the commands that look and act. */
+function managerHint(cause: Exclude<WorkerCause, "worker-question">, name: string, ticket: string, text: string): string {
+  const peek = `read it with \`klyro session peek ${name}\``;
+  switch (cause) {
+    case "worker-waiting":
+      return `${name} (${ticket}) is ${text}; ${peek}, then pick an option with \`klyro session choose ${name} <n>\` or answer with \`klyro session send ${name} "<text>"\`, or post a decision if only the owner can say`;
+    case "worker-idle":
+      return `${name} (${ticket}) ${text} and ${ticket} has no ready PR; ${peek} and tell it what to do next with \`klyro session send ${name} "<text>"\``;
+    case "worker-quiet":
+      return `${name} (${ticket}) is ${text} without ending its turn, so it may hang on a command; ${peek}`;
+  }
+}
+
 
 function isClerkMergeQuestion(decision: Decision): boolean {
   return decision.posted.session === "clerk" && decision.posted.kind === "approval" && decision.posted.id.startsWith("merge-");

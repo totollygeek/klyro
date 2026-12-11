@@ -102,6 +102,7 @@ export function createWebViews(deps: ContextDeps, store: DecisionStore): WebView
     config: async () => (await loadConfig(deps.paths.configFile)).config,
     settings: settingsService(deps),
     clock: deps.clock ?? systemClock,
+    escalations: async () => Object.values((await new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")).read()).escalated),
   });
 }
 

@@ -23,6 +23,14 @@ export const EVENT_TYPES = [
   "worker-gone",
   "ready-low",
   "decision-answered",
+  /** A worker asked its manager with `klyro worker ask`. */
+  "worker-question",
+  /** A worker waits on a permission prompt or a question in its own screen. */
+  "worker-waiting",
+  /** A worker ended its turn while its ticket is still working with no ready PR. */
+  "worker-idle",
+  /** A worker wrote nothing to its transcript for a while, with no turn end recorded: maybe hung. */
+  "worker-quiet",
 ] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
 
@@ -34,6 +42,8 @@ const eventSchema = z.strictObject({
   track: z.string(),
   ticket: z.string().optional(),
   pr: z.string().optional(),
+  /** The session the event is about, for the worker-* events. */
+  session: z.string().optional(),
   detail: z.string(),
 });
 

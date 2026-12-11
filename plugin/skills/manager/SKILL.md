@@ -40,6 +40,12 @@ It blocks, costing nothing, until events arrive, then prints them and exits. Han
 | `pr-closed` | Find out why (the PR's last comments). Either the worker opens a new one, or the ticket goes back to `ready` or is closed. |
 | `worker-gone` | Check `klyro session list`. Start a new worker with `klyro session start worker <ticket>` only if the owner asked you to; otherwise set the ticket back to ready (`klyro ticket status <ticket> ready`) so the runner picks it up. |
 | `ready-low` | Brief more tickets (next section). |
+| `worker-question` | A worker asked you with `klyro worker ask`; the detail is its question. Answer it (see "Answering workers"). |
+| `worker-waiting` | A worker waits on a Claude Code prompt in its own screen. Read it (`klyro session peek <session>`) and clear it (see "Answering workers"). |
+| `worker-idle` | A worker ended its turn while its ticket has no ready PR. Peek at its last lines, then tell it what to do next with `klyro session send`. |
+| `worker-quiet` | A worker wrote nothing for over 10 minutes without ending its turn: maybe a hung command. Peek at it; if a command hangs, send it a message to stop and retry, or tell the owner. |
+
+Each `worker-*` event comes once per cause. If the cause is still there 20 minutes later, or you are not listening, Klyro raises it to the owner on the Now page, so clear it promptly.
 
 Never check PRs or CI in a loop. The clerk watches them and the events tell you.
 
@@ -55,9 +61,15 @@ Tickets that touch the same code get a GitHub "blocked by" dependency, so they r
 
 ## Answering workers
 
-- A worker's `MANAGER:` line asks you for something. Check its claim yourself before acting on it.
-- A worker's `BLOCKED:` line: answer it if the brief, the repo or a recorded decision answers it. Otherwise post a decision (the `klyro:decision-brief` skill), tell the worker what it may do meanwhile, and send it the answer once it comes.
-- Read `klyro session list` when you wake. A session in `needs-trust` or `needs-attention` needs the owner: tell them once which one.
+Workers reach you only through events; you never see their chat. `klyro session list` shows what each session does (working, waiting for permission, waiting on manager, turn ended, quiet) and for how long.
+
+- **A question** (`worker-question`): check its claim yourself. Answer it if the brief, the repo or a recorded decision answers it: `klyro session send <session> "<answer>"`. Otherwise post a decision (the `klyro:decision-brief` skill), send the worker what it may do meanwhile, and send it the answer once it comes. A brief that is wrong gets a revision (see "Briefs").
+- **A prompt on its screen** (`worker-waiting`): `klyro session peek <session>` shows it.
+  - A tool permission menu: pick an option with `klyro session choose <session> <n>`, where `<n>` is the number the menu shows. Allow it only when the command is within the worker's brief and the rules' standing approvals, and nothing in "Ask the owner first" applies. Otherwise pick the option that says no, then send the worker why and what to do instead. If only the owner can say, post a decision and tell the worker to go on with something else meanwhile.
+  - A question or input dialog: answer it with `klyro session send <session> "<text>"`.
+  - `klyro session choose` works only while the screen shows a menu with that option, and never on the folder-trust prompt: that one is the owner's.
+- **A turn that ended early** (`worker-idle`) or **silence** (`worker-quiet`): peek, then send the worker its next step. If it cannot go on, set the ticket back to ready or hold it, and record why.
+- A session in `needs-trust` needs the owner: tell them once which one.
 
 ## Holds
 

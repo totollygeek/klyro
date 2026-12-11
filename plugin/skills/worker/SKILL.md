@@ -9,19 +9,19 @@ You deliver one ticket as one pull request. The ticket and your worktree are in 
 
 ## 1. Read before you build
 
-1. `klyro brief show <ticket>` prints the brief. If it says the ticket has no brief, or the brief does not parse, stop and write `BLOCKED: the brief for <ticket> is missing or incomplete`; the manager fixes it.
+1. `klyro brief show <ticket>` prints the brief. If it says the ticket has no brief, or the brief does not parse, run `klyro worker ask "The brief for <ticket> is missing or incomplete: <what klyro brief show said>"` and end your turn; the manager fixes it.
 2. `gh issue view <n> --repo <owner/repo> --comments` shows the issue, and any comment saying the brief was revised. The brief in the body is the current one.
 3. Read the repo's own `AGENTS.md`, `CLAUDE.md` and contributing guide. Its rules win over this playbook where they differ.
-4. Check that nobody else is on it: `gh pr list --repo <owner/repo> --search "<n> in:body"`. If another open PR closes this ticket, write `BLOCKED:` and stop.
+4. Check that nobody else is on it: `gh pr list --repo <owner/repo> --search "<n> in:body"`. If another open PR closes this ticket, ask the manager with `klyro worker ask` (name the PR) and end your turn.
 5. Install dependencies the way the repo does (`npm ci`, `uv sync`, ...) in your worktree.
 
 ## 2. Build
 
 - Do what `## Goal` and `## Acceptance` say. Nothing in `## Out of scope`. Anything else you notice goes in your final message as a `FOLLOW-UP:` line, not into this PR.
-- Never edit the brief. If it is wrong, tell the manager with a `MANAGER:` line saying what and why, and carry on with what is unaffected.
+- Never edit the brief. If it is wrong, tell the manager with `klyro worker ask "<what is wrong and why>"`, and carry on with what is unaffected.
 - A change in behaviour comes with a test that fails without it.
 - Run the repo's own lint, type and test commands before each push, chained with `&&`.
-- Keep the PR small enough to review in one sitting. If it grows past about 1,000 changed lines, tell the manager before going on.
+- Keep the PR small enough to review in one sitting. If it grows past about 1,000 changed lines, tell the manager with `klyro worker ask` before going on.
 
 ## 3. Open the PR
 
@@ -51,7 +51,7 @@ git -c url.https://github.com/.insteadOf=git@github.com: -c url.https://github.c
 - Once the checks are green and the scenario (section 5) passed, mark the PR ready: `gh pr ready <pr>`. The clerk ignores drafts, so only from here does it move the ticket to review and tell the manager about CI and reviews.
 - Then ask for review the way the repo does (its AI reviewer, a reviewer it names). The clerk merges only after a reviewer with write access, other than you, approves the head commit.
 - Each round of findings: sort them first. Push fixes only for findings where this diff would break behaviour, lose data, or skip a check, all in one push with the smallest change. Settle the rest without a push: reply with the reason (`## Out of scope`, `## Accepted edge cases`, or a `file:line`), resolve the thread, and record it in the body's `## Reviewed decisions and accepted edge cases`.
-- Never reopen a resolved thread. If findings keep coming after 5 rounds, tell the manager.
+- Never reopen a resolved thread. If findings keep coming after 5 rounds, tell the manager with `klyro worker ask`.
 
 ## 5. Scenario (before marking the PR ready)
 
@@ -66,6 +66,18 @@ READY FOR MERGE: <PR link>
 ```
 
 The clerk moves the ticket to review, merges it once approved and settled, and tells the manager. After that, wait for messages: a manager may send you new findings or a conflict to fix. Rebase only on a real conflict, as its own command, then `git push --force-with-lease`.
+
+## Asking
+
+Nobody reads your chat. Every question goes to your manager through code:
+
+```
+klyro worker ask "<the question>. Checked: <what you checked>. I recommend: <your pick and why>."
+```
+
+It reaches the manager as a `worker-question` event. Keep working on what does not depend on the answer; if nothing is left, end your turn. The answer arrives as a message in this session. Claude Code refuses `AskUserQuestion` for a worker.
+
+Klyro watches your session: a permission prompt left waiting, a turn that ends while the ticket is still being built, or a long silence is reported to the manager, and then to the owner. So end a turn only when the PR is ready, after `klyro worker ask`, or while your PR's checks run and a blocking command waits for them in the background (`gh pr checks <pr> --watch`), as the rules say. A turn that ends with no PR, or with a draft PR whose checks are done, is reported.
 
 ## Never
 

@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { NeedItem, NowView, TicketCard, TrackBoard } from "../../../src/web/shared";
-import { TICKET_STATUSES } from "../../../src/web/shared";
+import { activityText, TICKET_STATUSES } from "../../../src/web/shared";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
 import { SessionTable } from "./Sessions";
@@ -11,12 +11,18 @@ const DONE_SHOWN = 5;
 const ACTIVE_SHOWN = 5;
 const CAPPED: ReadonlySet<string> = new Set(["working", "review"]);
 
-/** A problem first, then blocked, then asks before merge; otherwise the board's own order. */
+/** A card whose worker is anything but working: waiting, idle, quiet or missing. */
+function stuck(card: TicketCard): boolean {
+  return card.activity !== undefined && card.activity.state !== "working";
+}
+
+/** A problem first, then a stuck worker, then blocked, then asks before merge; otherwise the board's own order. */
 function needsLook(card: TicketCard): number {
   if (card.problem !== undefined) return 0;
-  if (card.blocked) return 1;
-  if (card.askBeforeMerge) return 2;
-  return 3;
+  if (stuck(card)) return 1;
+  if (card.blocked) return 2;
+  if (card.askBeforeMerge) return 3;
+  return 4;
 }
 
 function shownCards(status: string, cards: readonly TicketCard[]): readonly TicketCard[] {
@@ -38,6 +44,11 @@ export function Now() {
     await polled.reload();
   };
   const data = polled.data;
+  const waiting = data?.needsYou.length ?? 0;
+  // The tab's title counts what needs the owner, so it shows from another tab.
+  useEffect(() => {
+    document.title = waiting > 0 ? `(${waiting}) Now · Klyro` : "Now · Klyro";
+  }, [waiting]);
   return (
     <section className="view">
       <div className="view-head">
@@ -67,14 +78,14 @@ export function Now() {
               </p>
             )}
             {data.tracks.map((t) => (
-              <Board key={t.ref} board={t} />
+              <Board key={t.ref} board={t} now={Date.parse(data.at)} />
             ))}
           </section>
 
           <section aria-labelledby="sessions">
             <h2 id="sessions">Sessions</h2>
             {data.sessionsError !== undefined && <p className="status error">Could not list sessions: {data.sessionsError}</p>}
-            <SessionTable sessions={data.sessions} />
+            <SessionTable sessions={data.sessions} now={Date.parse(data.at)} />
           </section>
 
           <section aria-labelledby="health">
@@ -112,7 +123,7 @@ function Need({ item }: { item: NeedItem }) {
   );
 }
 
-function Board({ board }: { board: TrackBoard }) {
+function Board({ board, now }: { board: TrackBoard; now: number }) {
   return (
     <article className="board" aria-label={`Track ${board.ref}`}>
       <header className="board-head">
@@ -135,8 +146,11 @@ function Board({ board }: { board: TrackBoard }) {
               {shown.map((c) => (
                 <a key={c.ref} className="ticket" href={c.url} target="_blank" rel="noreferrer">
                   <span className="ticket-ref">{c.ref.replace(/^.*#/, "#")}</span> {c.title}
-                  {(c.blocked || c.askBeforeMerge || c.problem !== undefined) && (
+                  {(c.blocked || c.askBeforeMerge || c.problem !== undefined || c.activity !== undefined) && (
                     <span className="ticket-flags">
+                      {c.activity !== undefined && (
+                        <span className={`flag activity${stuck(c) ? " warn" : ""}`}>{activityText(c.activity, now)}</span>
+                      )}
                       {c.blocked && <span className="flag">blocked</span>}
                       {c.askBeforeMerge && <span className="flag">asks before merge</span>}
                       {c.problem !== undefined && <span className="flag warn">{c.problem}</span>}

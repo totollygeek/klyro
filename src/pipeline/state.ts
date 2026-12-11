@@ -4,6 +4,21 @@ import { isNotFound, writeFileAtomic } from "../fsutil.js";
 
 const headSince = z.strictObject({ head: z.string(), since: z.number() });
 
+const escalationSchema = z.strictObject({
+  track: z.string(),
+  ticket: z.string().optional(),
+  session: z.string(),
+  /** The session's activity state and since when (epoch ms) when it was raised; the page shows it only while both still hold. */
+  state: z.string(),
+  since: z.number(),
+  /** When the clerk raised it to the owner. */
+  at: z.number(),
+  text: z.string(),
+});
+
+/** A stuck worker raised to the owner: its manager did not clear it in time, or no manager is listening. */
+export type Escalation = z.infer<typeof escalationSchema>;
+
 const stateSchema = z.strictObject({
   version: z.literal(1),
   /** Dedupe keys of events already written, with when, so each is sent once. */
@@ -22,6 +37,24 @@ const stateSchema = z.strictObject({
     .default([]),
   /** Owner merge approvals, keyed `<pr>@<head sha>`: a push makes them stale. */
   approvals: z.record(z.string(), z.number()).default({}),
+  /** Stuck workers raised to the owner, keyed by cause; rebuilt on each run. */
+  escalated: z.record(z.string(), escalationSchema).default({}),
+  /**
+   * Each ticket as last read from GitHub, keyed by its lowercased ref, so the
+   * session watch runs on local inputs even when GitHub cannot be reached.
+   */
+  tickets: z
+    .record(
+      z.string(),
+      z.strictObject({
+        track: z.string(),
+        status: z.string(),
+        closed: z.boolean(),
+        /** It has an open PR whose checks are still running: a worker that waits on them is not idle. */
+        ciPending: z.boolean(),
+      }),
+    )
+    .default({}),
 });
 
 export type ClerkState = z.infer<typeof stateSchema>;
@@ -30,7 +63,7 @@ export type ClerkState = z.infer<typeof stateSchema>;
 const SENT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 export function emptyState(): ClerkState {
-  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {} };
+  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {} };
 }
 
 /**

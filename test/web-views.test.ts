@@ -5,6 +5,7 @@ import { buildProgram } from "../src/cli.js";
 import { parseConfig } from "../src/config.js";
 import { DecisionStore } from "../src/decisions/store.js";
 import { EventBus } from "../src/events/bus.js";
+import type { Escalation } from "../src/pipeline/state.js";
 import type { SessionView } from "../src/sessions/service.js";
 import { SettingsService } from "../src/settings.js";
 import type { Ticket, Track } from "../src/tickets/model.js";
@@ -13,7 +14,7 @@ import type { TicketStatus } from "../src/tickets/status.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
 import type { TrackView } from "../src/tracks/service.js";
 import { HEALTH_TTL_MS, TRACK_TTL_MS, WebViews } from "../src/web/views.js";
-import { changeCommand, shellQuote } from "../src/web/shared.js";
+import { activityText, changeCommand, shellQuote } from "../src/web/shared.js";
 import { sampleDecision } from "./decision-fixtures.js";
 import { FakeClock, tempDir, tempPaths } from "./helpers.js";
 
@@ -60,6 +61,7 @@ async function world() {
   const settings = new SettingsService({ configFile: join(dir, "config.json"), registry, logFile: join(dir, "settings.log"), clock });
   let reads = 0;
   let doctorRuns = 0;
+  let escalated: Escalation[] = [];
   let next: () => TrackView = () =>
     trackView([ticket(2, "ready", { blockedBy: [{ ref: parseIssueRef("o/r#3"), closed: false }] }), ticket(4, "held"), ticket(5, "review", { statusProblem: "two status labels" }), ticket(6, "done")]);
   let sessions: SessionView[] = [session("klyro-manager-o-r-1", "manager", "o/r#1", "running"), session("klyro-worker-o-r-7", "worker", "o/r#7", "needs-trust")];
@@ -84,8 +86,10 @@ async function world() {
     config: async () => parseConfig({ timeZone: "Europe/Sofia" }),
     settings,
     clock,
+    escalations: async () => escalated,
   });
   return {
+    setEscalations: (e: Escalation[]) => (escalated = e),
     views,
     clock,
     events,
@@ -115,6 +119,67 @@ describe("Now view", () => {
     expect(board?.columns.ready).toEqual([expect.objectContaining({ ref: "o/r#2", blocked: true })]);
     expect(board?.columns.done.map((t) => t.ref)).toEqual(["o/r#6"]);
     expect(now.health.at(-1)).toEqual({ name: "manager o/r#1", status: "ok", detail: "listening; no events waiting" });
+  });
+
+  it("shows each working ticket's real activity, and a ticket whose worker is gone", async () => {
+    const w = await world();
+    const since = w.clock.now() - 12 * 60_000;
+    w.setNext(() => trackView([ticket(7, "working"), ticket(8, "working"), ticket(9, "review")]));
+    w.setSessions([
+      session("klyro-manager-o-r-1", "manager", "o/r#1", "running"),
+      { ...session("klyro-worker-o-r-7", "worker", "o/r#7", "needs-attention"), activity: { state: "waiting-permission", since, detail: "Claude needs your permission to use Bash" } },
+      { ...session("klyro-worker-o-r-9", "worker", "o/r#9", "running"), activity: { state: "working", since } },
+    ]);
+    const now = await w.views.now();
+    const board = now.tracks[0];
+    expect(board?.columns.working.map((c) => [c.ref, c.activity?.state])).toEqual([
+      ["o/r#7", "waiting-permission"],
+      ["o/r#8", "no-worker"],
+    ]);
+    expect(activityText(board?.columns.working[0]?.activity ?? { state: "" }, w.clock.now())).toBe("waiting for permission 12 min: Claude needs your permission to use Bash");
+    expect(board?.columns.review[0]?.activity?.state).toBe("working");
+    expect(now.sessions.find((s) => s.name === "klyro-worker-o-r-7")?.activity).toEqual({
+      state: "waiting-permission",
+      since: new Date(since).toISOString(),
+      detail: "Claude needs your permission to use Bash",
+    });
+    // A worker's prompt goes to its manager first: it is not in Needs you until the clerk raises it.
+    expect(now.needsYou.filter((n) => n.kind === "session")).toEqual([]);
+  });
+
+  it("lists what the clerk raised only while the worker is still in that state", async () => {
+    const w = await world();
+    const since = w.clock.now() - 40 * 60_000;
+    const stuck = { ...session("klyro-worker-o-r-7", "worker", "o/r#7", "running"), activity: { state: "quiet" as const, since } };
+    w.setSessions([session("klyro-manager-o-r-1", "manager", "o/r#1", "running"), stuck]);
+    w.setEscalations([
+      { track: "o/r#1", ticket: "o/r#7", session: "klyro-worker-o-r-7", state: "quiet", since, at: w.clock.now(), text: "o/r#7: worker quiet for 40 min; the manager has not cleared it in 20 min" },
+    ]);
+    const raised = (await w.views.now()).needsYou.filter((n) => n.kind === "session");
+    expect(raised).toEqual([
+      {
+        kind: "session",
+        text: "o/r#7: worker quiet for 40 min; the manager has not cleared it in 20 min. Attach and check the command it runs; stop it if it hangs.",
+        command: "klyro session attach klyro-worker-o-r-7",
+      },
+    ]);
+    // It moved on: the item drops off before the clerk's next run.
+    w.setSessions([session("klyro-manager-o-r-1", "manager", "o/r#1", "running"), { ...stuck, activity: { state: "working", since: w.clock.now() } }]);
+    expect((await w.views.now()).needsYou.filter((n) => n.kind === "session")).toEqual([]);
+  });
+
+  it("warns at once when the manager itself waits on a prompt or went quiet", async () => {
+    const w = await world();
+    w.setSessions([
+      { ...session("klyro-manager-o-r-1", "manager", "o/r#1", "running"), activity: { state: "waiting-input", since: w.clock.now() - 5 * 60_000, detail: "Which cache?" } },
+    ]);
+    const now = await w.views.now();
+    expect(now.health.at(-1)).toEqual({
+      name: "manager o/r#1",
+      status: "warn",
+      detail: "klyro-manager-o-r-1 is waiting for an answer 5 min: Which cache?; it handles no events until this clears: `klyro session attach klyro-manager-o-r-1`",
+    });
+    expect(now.needsYou.some((n) => n.text.startsWith("manager o/r#1: klyro-manager-o-r-1 is waiting for an answer"))).toBe(true);
   });
 
   it("counts a manager's unhandled events, and warns when a track has no manager", async () => {
