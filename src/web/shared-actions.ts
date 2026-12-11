@@ -18,6 +18,8 @@ export interface OwnerAction {
   readonly label: string;
   /** A session's name, for the session actions. */
   readonly session?: string;
+  /** The session's role, for the session actions: a worker's stop can keep its worktree. */
+  readonly role?: string;
   /** A ticket or track, `owner/repo#n`, for the others. */
   readonly issue?: string;
   /** The track a ticket belongs to, for start-worker. */

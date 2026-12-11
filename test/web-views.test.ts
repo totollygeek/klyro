@@ -116,7 +116,7 @@ describe("Now view", () => {
     ]);
     // Buttons, not commands to type: the trust prompt is answered in the page's terminal.
     expect(now.needsYou[3]?.command).toBe("klyro session attach klyro-worker-o-r-7");
-    expect(now.needsYou[3]?.actions).toEqual([{ id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7" }]);
+    expect(now.needsYou[3]?.actions).toEqual([{ id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7", role: "worker" }]);
     expect(now.needsYou[2]?.actions).toEqual([{ id: "set-status", label: "Set status", issue: "o/r#5", status: "review" }]);
     // The track requires signatures (the default): the held ticket's approval is the signed answer on Decisions.
     expect(now.needsYou[1]).toMatchObject({ link: "/decisions" });
@@ -168,9 +168,9 @@ describe("Now view", () => {
         kind: "session",
         text: "o/r#7: worker quiet for 40 min; the manager has not cleared it in 20 min. Check the command it runs; stop it if it hangs.",
         actions: [
-          { id: "peek", label: "Peek", session: "klyro-worker-o-r-7" },
-          { id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7" },
-          { id: "stop", label: "Stop", session: "klyro-worker-o-r-7" },
+          { id: "peek", label: "Peek", session: "klyro-worker-o-r-7", role: "worker" },
+          { id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7", role: "worker" },
+          { id: "stop", label: "Stop", session: "klyro-worker-o-r-7", role: "worker" },
         ],
       },
     ]);
@@ -190,9 +190,9 @@ describe("Now view", () => {
       status: "warn",
       detail: "klyro-manager-o-r-1 is waiting for an answer 5 min: Which cache?; it handles no events until this clears",
       actions: [
-        { id: "open-terminal", label: "Open terminal", session: "klyro-manager-o-r-1" },
-        { id: "peek", label: "Peek", session: "klyro-manager-o-r-1" },
-        { id: "send", label: "Send message", session: "klyro-manager-o-r-1" },
+        { id: "open-terminal", label: "Open terminal", session: "klyro-manager-o-r-1", role: "manager" },
+        { id: "peek", label: "Peek", session: "klyro-manager-o-r-1", role: "manager" },
+        { id: "send", label: "Send message", session: "klyro-manager-o-r-1", role: "manager" },
       ],
     });
     // The Needs-you item carries the same buttons.

@@ -83,7 +83,7 @@ export class WebViews {
     for (const s of sessions.rows) {
       // The triage waiting or quiet; a manager's shows through its health check below.
       if (s.role !== "triage" || s.activity === undefined || !OWNER_NOW.has(s.activity.state)) continue;
-      needsYou.push({ kind: "session", text: `${s.name} is ${activityText(s.activity, now)}. Answer it.`, actions: sessionActions(s.name, ["open-terminal", "peek", "send"]) });
+      needsYou.push({ kind: "session", text: `${s.name} is ${activityText(s.activity, now)}. Answer it.`, actions: sessionActions(s, ["open-terminal", "peek", "send"]) });
     }
     for (const board of boards) {
       if (board.error !== undefined) needsYou.push({ kind: "health", text: `${board.ref} could not be read: ${board.error}`, link: board.url });
@@ -105,7 +105,7 @@ export class WebViews {
     for (const s of sessions.rows) {
       if (s.state === "needs-trust") {
         // Also the terminal's way in, should the page's terminal not be at hand.
-        needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach, actions: sessionActions(s.name, ["open-terminal"]) });
+        needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach, actions: sessionActions(s, ["open-terminal"]) });
       }
     }
     for (const h of allHealth) {
@@ -226,7 +226,7 @@ export class WebViews {
       const row = rows.find((r) => r.name === e.session);
       if (row?.activity === undefined || row.activity.state !== e.state || row.activity.since !== new Date(e.since).toISOString()) continue;
       const next = ESCALATION_ACTION[e.state] ?? ESCALATION_ACTION.quiet;
-      items.push({ kind: "session", text: `${e.text}. ${next?.text ?? ""}`, actions: sessionActions(row.name, next?.actions ?? ["open-terminal"]) });
+      items.push({ kind: "session", text: `${e.text}. ${next?.text ?? ""}`, actions: sessionActions(row, next?.actions ?? ["open-terminal"]) });
     }
     return items;
   }
@@ -261,7 +261,7 @@ export class WebViews {
         name,
         status: "warn",
         detail: `${manager.name} is ${activityText(manager.activity, this.deps.clock.now())}; it handles no events until this clears`,
-        actions: sessionActions(manager.name, ["open-terminal", "peek", "send"]),
+        actions: sessionActions(manager, ["open-terminal", "peek", "send"]),
       };
     }
     if (manager.state !== "running") return { name, status: "warn", detail: `${manager.name} is ${manager.state}` };
@@ -291,8 +291,8 @@ const SESSION_LABELS: Readonly<Record<SessionActionId, string>> = {
 };
 
 /** Buttons for one session, in the order given. */
-function sessionActions(session: string, ids: readonly SessionActionId[]): OwnerAction[] {
-  return ids.map((id) => ({ id, label: SESSION_LABELS[id], session }));
+function sessionActions(row: Pick<SessionRow, "name" | "role">, ids: readonly SessionActionId[]): OwnerAction[] {
+  return ids.map((id) => ({ id, label: SESSION_LABELS[id], session: row.name, role: row.role }));
 }
 
 /** Puts each worker's activity on its working and review cards; a working ticket with no worker says so. */

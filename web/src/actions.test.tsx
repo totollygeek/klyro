@@ -81,6 +81,22 @@ describe("owner actions on the Now page", () => {
     expect(calls.every((c) => c.headers["X-Klyro"] === "1")).toBe(true);
   });
 
+  it("offers a worker's stop options from its role, whatever the session is named", async () => {
+    at("/now");
+    routes["GET /api/now"] = nowView({
+      needsYou: [
+        { kind: "session", text: "w-odd went quiet", actions: [{ id: "stop", label: "Stop", session: "w-odd", role: "worker" }] },
+        { kind: "session", text: "klyro-worker-like went quiet", actions: [{ id: "stop", label: "Stop", session: "klyro-worker-like", role: "manager" }] },
+      ],
+    });
+    render(<App />);
+    fireEvent.click(within((await screen.findByText("w-odd went quiet")).closest("li") as HTMLElement).getByRole("button", { name: "Stop" }));
+    expect(within(screen.getByRole("dialog", { name: "Stop w-odd?" })).getByLabelText("Keep the worktree and branch for a later start")).toBeTruthy();
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.click(within(screen.getByText("klyro-worker-like went quiet").closest("li") as HTMLElement).getByRole("button", { name: "Stop" }));
+    expect(within(screen.getByRole("dialog", { name: "Stop klyro-worker-like?" })).queryByLabelText("Keep the worktree and branch for a later start")).toBeNull();
+  });
+
   it("links a session's terminal, never a command to type", async () => {
     at("/now");
     routes["GET /api/now"] = nowView({

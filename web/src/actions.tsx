@@ -375,7 +375,8 @@ export function ActionButton({ action }: { action: OwnerAction }) {
   const { ask, remote } = useActions();
   const session = action.session ?? "";
   const issue = action.issue ?? "";
-  if (action.id === "open-terminal") {
+  const id = action.id;
+  if (id === "open-terminal") {
     return (
       <a className="button-link" href={terminalLink(session)}>
         {action.label}
@@ -385,8 +386,7 @@ export function ActionButton({ action }: { action: OwnerAction }) {
   // Over Tailscale these routes are refused: they are run on the localhost page.
   if (remote) return null;
   const spec = (): ActionSpec => {
-    switch (action.id) {
-      case "open-terminal":
+    switch (id) {
       case "peek":
         return specs.peek(session);
       case "send":
@@ -394,7 +394,7 @@ export function ActionButton({ action }: { action: OwnerAction }) {
       case "choose":
         return specs.choose(session);
       case "stop":
-        return specs.stop(session, session.startsWith("klyro-worker-"));
+        return specs.stop(session, action.role === "worker");
       case "start-worker":
         return specs.start("worker", issue, action.track);
       case "start-manager":
