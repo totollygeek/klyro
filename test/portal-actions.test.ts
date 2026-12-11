@@ -47,7 +47,7 @@ function fakeActions() {
     claimTicket: (issue) => answer("claimTicket", [issue], actionCommand({ kind: "ticket-claim", issue })),
     stopSession: (session, o) => answer("stopSession", [session, o], actionCommand({ kind: "session-stop", session, ...o })),
     sendSession: async (session, text) => {
-      if (session === "busy") throw new SessionError("busy shows a Claude Code menu waiting for a choice");
+      if (session === "busy") throw new Refusal("busy shows a Claude Code menu waiting for a choice");
       return answer("sendSession", [session, text], actionCommand({ kind: "session-send", session, text }));
     },
     chooseSession: (session, option) => answer("chooseSession", [session, option], actionCommand({ kind: "session-choose", session, option })),
@@ -371,6 +371,17 @@ describe("the real owner actions, on a fake GitHub", () => {
     await expect(actions.claimTicket("o/r#2")).rejects.toThrow(Refusal);
     await expect(actions.claimTicket("o/r#2")).rejects.toThrow(/cannot start/);
     expect(runner.calls.filter((c) => c.program === "tmux" && c.args.includes("new-session"))).toEqual([]);
+  });
+
+  it("turns a session's own refusal into a Refusal, so only the action routes answer it with 409", async () => {
+    const { actions } = await real();
+    const send = vi.spyOn(SessionService.prototype, "send").mockRejectedValue(new SessionError("w-1 shows a Claude Code menu waiting for a choice"));
+    try {
+      await expect(actions.sendSession("w-1", "hi")).rejects.toThrow(Refusal);
+      await expect(actions.sendSession("w-1", "hi")).rejects.toThrow(/menu waiting/);
+    } finally {
+      send.mockRestore();
+    }
   });
 
   it("passes keep worktree and force through to the session service", async () => {

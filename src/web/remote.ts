@@ -251,7 +251,12 @@ function remoteHandlers(deps: RemoteServerDeps, signer: Signer): Handlers {
       await updates.start();
       return updates.view();
     },
-    postDecisionWithdraw: async ({ params, body }) => withdraw(deps.inbox, params.id ?? "", (body as z.infer<typeof withdrawBody>).reason),
+    postDecisionWithdraw: async ({ params, body }) => {
+      const id = params.id ?? "";
+      // A decision whose answer needs a passkey is the owner's signed checkpoint; over Tailscale it is not withdrawn unsigned.
+      if ((await deps.inbox.view(id)).needsSignature) throw new HttpError(403, `${id} needs a signed answer; withdraw it on the localhost page on Klyro's machine`);
+      return withdraw(deps.inbox, id, (body as z.infer<typeof withdrawBody>).reason);
+    },
     getAway: async () => {
       if (deps.away === undefined) throw new HttpError(404, "not found");
       return deps.away.view();

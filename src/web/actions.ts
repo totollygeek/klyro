@@ -1,8 +1,12 @@
-import { approveMerge, claimTicket, clerkLines, clerkOnce, runnerOnce } from "../commands/pipeline.js";
+import { approveMerge, claimTicket, clerkLines, clerkOnce, runnerOnce } from "../pipeline/actions.js";
 import { type ContextDeps, awayMode, createSessionService, createTrackService } from "../context.js";
 import { loadConfig } from "../config.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
-import { SessionService } from "../sessions/service.js";
+import { Refusal } from "../refusal.js";
+import { GitError } from "../sessions/git.js";
+import { SessionError, SessionService } from "../sessions/service.js";
+import { TmuxError } from "../sessions/tmux.js";
+import { BriefError } from "../tickets/brief.js";
 import { type ActionRequest, type ActionResult, type AwayView, actionCommand } from "./shared-actions.js";
 
 /**
@@ -44,7 +48,7 @@ export function portalActions(deps: ContextDeps): PortalActions {
     text,
     ...extra,
   });
-  return {
+  return refusing({
     addTrack: async (issue) => {
       const ref = parseIssueRef(issue);
       const { added } = await (await tracks()).add(ref);
@@ -109,7 +113,28 @@ export function portalActions(deps: ContextDeps): PortalActions {
       const { report, janitor } = await clerkOnce(deps, { dryRun });
       return result({ kind: "clerk", dryRun }, dryRun ? "What the clerk would do now; nothing changed." : "The clerk ran.", { lines: clerkLines(report, janitor, dryRun) });
     },
-  };
+  });
+}
+
+/**
+ * A session, tmux, git or brief error from an owner action is the state
+ * refusing it (the session is gone, the worktree is dirty), so the page
+ * answers 409 with its text. Only the action routes map them; elsewhere
+ * they stay server errors.
+ */
+function refusing(actions: PortalActions): PortalActions {
+  const wrapped: Record<string, unknown> = {};
+  for (const [name, action] of Object.entries(actions) as [string, (...args: unknown[]) => Promise<ActionResult>][]) {
+    wrapped[name] = async (...args: unknown[]) => {
+      try {
+        return await action(...args);
+      } catch (error) {
+        if (error instanceof SessionError || error instanceof TmuxError || error instanceof GitError || error instanceof BriefError) throw new Refusal(error.message);
+        throw error;
+      }
+    };
+  }
+  return wrapped as unknown as PortalActions;
 }
 
 /** Away mode from the state directory and the config, as `klyro away` reads and sets it. */

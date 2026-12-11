@@ -34,7 +34,7 @@ afterEach(() => {
 const settle = () => act(async () => {});
 
 describe("usePoll", () => {
-  it("polls only while the event stream is down", async () => {
+  it("does not poll while the event stream is open", async () => {
     open = true;
     render(<Probe />);
     await settle();

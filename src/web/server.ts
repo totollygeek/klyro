@@ -22,10 +22,6 @@ import { answerBody, challengeBody, emptyBody, passkeyOptionsBody, promptBody, p
 import type { WebViews } from "./views.js";
 import type { SessionTerminals } from "./terminal.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
-import { SessionError } from "../sessions/service.js";
-import { TmuxError } from "../sessions/tmux.js";
-import { GitError } from "../sessions/git.js";
-import { BriefError } from "../tickets/brief.js";
 import { InvalidRequest, Refusal } from "../refusal.js";
 import type { AwayControl, PortalActions } from "./actions.js";
 import type {
@@ -237,11 +233,7 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
     if (
       error instanceof DecisionError ||
       error instanceof UpdateRefused ||
-      error instanceof SessionError ||
-      error instanceof Refusal ||
-      error instanceof BriefError ||
-      error instanceof TmuxError ||
-      error instanceof GitError
+      error instanceof Refusal
     ) {
       return fail(409, error.message);
     }

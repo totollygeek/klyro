@@ -82,6 +82,8 @@ export interface ApiRoute {
   readonly response: z.ZodType | "event-stream" | "websocket";
   readonly status?: 200 | 202;
   readonly remote: RemotePolicy;
+  /** What Tailscale serves, where the policy's default text would be wrong for this route. */
+  readonly remoteNote?: string;
 }
 
 export const API_ROUTES: readonly ApiRoute[] = [
@@ -119,7 +121,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { id: "postTicketStatus", method: "POST", path: "/tickets/status", summary: "Set a ticket's status (`klyro ticket status`)", body: ticketStatusBody, response: actionResultSchema, remote: "local-only" },
   { id: "postTicketClaim", method: "POST", path: "/tickets/claim", summary: "Claim one ready ticket through the runner's checks and start its worker (`klyro runner --ticket`)", body: ticketIssueBody, response: actionResultSchema, remote: "local-only" },
   { id: "postTicketApproveMerge", method: "POST", path: "/tickets/approve-merge", summary: "Let the clerk merge a ticket's PR on a track without signatures (`klyro ticket approve-merge`)", body: ticketIssueBody, response: actionResultSchema, remote: "local-only" },
-  { id: "postDecisionWithdraw", method: "POST", path: "/decisions/{id}/withdraw", summary: "Take back an open decision (`klyro decision withdraw`)", body: withdrawBody, response: actionResultSchema, remote: "allowed" },
+  { id: "postDecisionWithdraw", method: "POST", path: "/decisions/{id}/withdraw", summary: "Take back an open decision (`klyro decision withdraw`)", body: withdrawBody, response: actionResultSchema, remote: "allowed", remoteNote: "Served over Tailscale for a decision whose answer needs no signature; one that needs a signed answer is withdrawn only on the localhost page." },
   { id: "postRunner", method: "POST", path: "/jobs/runner", summary: "Run the runner now, or with peek show what it would claim (`klyro runner`)", body: runnerBody, response: actionResultSchema, remote: "local-only" },
   { id: "postClerk", method: "POST", path: "/jobs/clerk", summary: "Run the clerk now, or with dryRun show what it would do (`klyro clerk`)", body: clerkBody, response: actionResultSchema, remote: "local-only" },
   { id: "getAway", method: "GET", path: "/away", summary: "Whether away mode is on, and the away hours", response: awaySchema, remote: "read" },
@@ -229,7 +231,7 @@ export function buildOpenApi(routes: readonly ApiRoute[] = API_ROUTES): Record<s
     (paths[route.path] as Record<string, unknown>)[route.method.toLowerCase()] = {
       operationId: route.id,
       summary: route.summary,
-      description: REMOTE_TEXT[route.remote],
+      description: route.remoteNote ?? REMOTE_TEXT[route.remote],
       "x-klyro-remote": route.remote,
       // A browser cannot send X-Klyro on a WebSocket; the Origin check stands in for it.
       ...(route.response === "websocket" ? { security: [] } : {}),
