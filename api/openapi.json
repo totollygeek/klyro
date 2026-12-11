@@ -3463,6 +3463,9 @@
           "session": {
             "type": "string"
           },
+          "role": {
+            "type": "string"
+          },
           "issue": {
             "type": "string"
           },

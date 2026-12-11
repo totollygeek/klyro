@@ -39,7 +39,7 @@ import type {
   withdrawBody,
 } from "./schemas-actions.js";
 import { actionCommand } from "./shared-actions.js";
-import { AdminError, type AdminService } from "./admin.js";
+import type { AdminService } from "./admin.js";
 import type { adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody } from "./schemas-admin.js";
 import { adminCommand, configChangeSigned, switchChangeSigned } from "./shared-admin.js";
 
@@ -238,8 +238,7 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
     if (
       error instanceof DecisionError ||
       error instanceof UpdateRefused ||
-      error instanceof Refusal ||
-      error instanceof AdminError
+      error instanceof Refusal
     ) {
       return fail(409, error.message);
     }
@@ -452,8 +451,8 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     try {
       return await fn();
     } catch (error) {
-      if (error instanceof SignatureError || error instanceof HttpError || error instanceof AdminError || error instanceof ConfigError) throw error;
-      throw new AdminError((error as Error).message);
+      if (error instanceof SignatureError || error instanceof HttpError || error instanceof Refusal || error instanceof ConfigError) throw error;
+      throw new Refusal((error as Error).message);
     }
   };
   return {
@@ -496,7 +495,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     // Sign with the current passkey, then register the new one with the options this returns.
     postPasskeyReplace: async ({ body }) => {
       const { assertion } = body as z.infer<typeof signedBody>;
-      if (!(await deps.signer.registered())) throw new AdminError("no passkey is registered; register one on the Decisions page");
+      if (!(await deps.signer.registered())) throw new Refusal("no passkey is registered; register one on the Decisions page");
       await signed({ kind: "admin", action: { id: "passkey-replace" } }, assertion, "replacing the passkey");
       return { command: adminCommand({ id: "passkey-replace" }), options: await deps.signer.replaceOptions() };
     },

@@ -25,6 +25,7 @@ import {
   type PasskeyStatus,
   type RemoteView,
 } from "./shared-admin.js";
+import { Refusal } from "../refusal.js";
 
 /** The actions that run in this process and report their lines; install and uninstall run apart from it. */
 export type InProcessAction = Exclude<HealthAction, "install" | "uninstall">;
@@ -206,23 +207,15 @@ export class AdminService {
   /** A one-time code for one device's passkey; shown once, only its hash is kept. */
   async enroll(): Promise<{ code: string; expires: string; url: string }> {
     const state = await remoteState(this.deps.remote);
-    if (!state.enabled || state.origin === undefined) throw new AdminError("remote access is off; set it up first");
+    if (!state.enabled || state.origin === undefined) throw new Refusal("remote access is off; set it up first");
     const { code, expires } = await this.deps.enrollment.issue();
     return { code, expires: new Date(expires).toISOString(), url: `${state.origin}/decisions` };
   }
 
   async removeRemoteKey(id: string): Promise<string[]> {
     const removed = await this.deps.remoteKeys.remove(id);
-    if (removed === undefined) throw new AdminError(`no remote passkey matches ${id}`);
+    if (removed === undefined) throw new Refusal(`no remote passkey matches ${id}`);
     return [`Removed ${removed.label} (${removed.id.slice(0, 12)}).`];
-  }
-}
-
-/** A refusal the page shows as it is. */
-export class AdminError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "AdminError";
   }
 }
 
