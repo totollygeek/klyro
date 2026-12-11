@@ -27,6 +27,8 @@ import type { AnswerSignature, Decision } from "./model.js";
  */
 export const RP_ID = "localhost";
 const CHALLENGE_TTL_MS = 120_000;
+/** The most challenges kept at once. */
+export const MAX_ISSUED = 32;
 const ORIGIN = /^http:\/\/localhost(?::\d{1,5})?$/;
 
 const recordSchema = z.strictObject({
@@ -83,8 +85,18 @@ export function answerChallenge(nonce: Uint8Array, decision: Pick<Decision, "dig
   return out;
 }
 
+/** The bytes the owner signs to set a role's prompt additions to `text` ("" clears them). */
+export function promptChallenge(nonce: Uint8Array, role: string, text: string): Uint8Array<ArrayBuffer> {
+  const bound = createHash("sha256").update(`klyro-prompt\0${role}\0${text}`).digest();
+  const out = new Uint8Array(nonce.length + bound.length);
+  out.set(nonce, 0);
+  out.set(bound, nonce.length);
+  return out;
+}
+
 type Issued =
   | { readonly kind: "register"; readonly expires: number }
+  | { readonly kind: "prompt"; readonly expires: number; readonly role: string; readonly text: string }
   | {
       readonly kind: "answer";
       readonly expires: number;
@@ -212,9 +224,44 @@ export class Signer {
     return { credentialId: key.id, nonce: issued.nonce, assertion: assertion as unknown as Record<string, unknown> };
   }
 
+  /** Options to sign one change of a role's prompt additions (SPEC "Roles"). */
+  async promptOptions(role: string, text: string): Promise<PublicKeyCredentialRequestOptionsJSON> {
+    const key = await this.deps.passkeys.read();
+    if (key === undefined) throw new SignatureError("no passkey is registered yet; register one on the inbox page");
+    const options = await generateAuthenticationOptions({
+      rpID: RP_ID,
+      challenge: promptChallenge(randomBytes(16), role, text),
+      userVerification: "required",
+      allowCredentials: [{ id: key.id, ...(key.transports !== undefined ? { transports: key.transports as never } : {}) }],
+    });
+    this.remember(options.challenge, { kind: "prompt", expires: this.deps.clock.now() + CHALLENGE_TTL_MS, role, text });
+    return options;
+  }
+
+  /** Checks a signed prompt change against the challenge issued for that exact role and text. */
+  verifyPrompt(role: string, text: string, assertion: AuthenticationResponseJSON): Promise<void> {
+    const next = this.queue.then(async () => {
+      const key = await this.deps.passkeys.read();
+      if (key === undefined) throw new SignatureError("no passkey is registered");
+      const challenge = clientChallenge(assertion.response.clientDataJSON);
+      const issued = this.take(challenge, "prompt");
+      if (issued.kind !== "prompt" || issued.role !== role || issued.text !== text) throw new SignatureError("the signature is for another change");
+      const verified = await verifyAssertion(assertion, challenge, this.deps.origin, key, key.counter);
+      await this.deps.passkeys.save({ ...key, counter: verified.newCounter });
+    });
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+
   private remember(challenge: string, issued: Issued): void {
     const now = this.deps.clock.now();
     for (const [c, i] of this.issued) if (i.expires <= now) this.issued.delete(c);
+    // Few challenges are live at once; the oldest go first, so a page asking in a loop cannot grow the map.
+    while (this.issued.size >= MAX_ISSUED) {
+      const oldest = this.issued.keys().next().value;
+      if (oldest === undefined) break;
+      this.issued.delete(oldest);
+    }
     this.issued.set(challenge, issued);
   }
 

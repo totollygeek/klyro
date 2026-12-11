@@ -5,7 +5,7 @@ import { Tailscale } from "../remote/tailscale.js";
 import { startRemoteServer } from "../web/remote.js";
 import { systemClock } from "../clock.js";
 import { loadConfig } from "../config.js";
-import { type ContextDeps, createInbox, createWebViews, settingsService, updatesService } from "../context.js";
+import { type ContextDeps, createInbox, createWebViews, rolesSource, settingsService, updatesService } from "../context.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
 import { startInboxServer } from "../web/server.js";
@@ -144,6 +144,7 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
         views,
         settings: settingsService(deps),
         updates: updatesService(deps),
+        roles: rolesSource(deps, passkeys),
       });
       print(`Serving Klyro's web app at ${running.url}`);
       // The remote settings are read again on every tick, so `klyro remote setup`

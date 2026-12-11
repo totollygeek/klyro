@@ -208,6 +208,7 @@ export const WORKER_DENY: readonly string[] = [
   "Bash(klyro session *)",
   "Bash(klyro runner*)",
   "Bash(klyro clerk*)",
+  "Bash(klyro role *)",
 ];
 
 export interface SessionSettingsInput {
@@ -239,6 +240,8 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     ...klyroSecrets.map((p) => `Read(${p})`),
     ...klyroSecrets.map((p) => `Edit(${p})`),
     ...PROTECTED_WRITES.map((p) => `Edit(${p})`),
+    // The generated plugin copies (src/roles.ts) hold the hooks every later session runs.
+    `Edit(//${trimSlash(input.stateDir)}/role-plugin/**)`,
     ...(input.role === "worker" ? WORKER_DENY : []),
   ];
   if (!input.sandbox) return { permissions: { deny } };

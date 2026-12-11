@@ -4,6 +4,7 @@ import { rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
+import { additionsBlock, buildRolePlugin, checkAdditions, readAdditions, RoleError, sessionParams } from "../roles.js";
 import { ensurePrivateDir, writeFileAtomic } from "../fsutil.js";
 import { withLock } from "../lock.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
@@ -91,6 +92,19 @@ export interface SessionServiceDeps {
    * for a worker the Bash sandbox (src/sessions/sandbox.ts).
    */
   readonly sandbox?: SandboxHost;
+  /**
+   * With it, each session gets the owner's additions for its role, and loads
+   * a generated plugin when a helper agent has a model or additions of the
+   * owner's (src/roles.ts).
+   */
+  readonly roles?: RolesHost;
+}
+
+export interface RolesHost {
+  /** Holds `prompts/<role>.md`. */
+  readonly configDir: string;
+  /** The clone's dist/bin.js, which a generated plugin's hooks run. */
+  readonly bin: string;
 }
 
 export interface SandboxHost {
@@ -335,6 +349,30 @@ export class SessionService {
     return sessionSettings(this.deps, name, role);
   }
 
+  /** The owner's additions for a session role, checked again: the file may have been edited by hand. */
+  private async additions(role: Role): Promise<string> {
+    if (this.deps.roles === undefined) return "";
+    try {
+      return checkAdditions(await readAdditions(this.deps.roles.configDir, role));
+    } catch (error) {
+      if (!(error instanceof RoleError)) throw error;
+      throw new SessionError(`the owner's additions for ${role} are not valid (${error.message}); fix them with \`klyro role prompt ${role}\``);
+    }
+  }
+
+  /** The plugin folder to load: the shipped one, or a generated copy with the owner's agent settings. */
+  private async plugin(): Promise<string | undefined> {
+    const { pluginDir, roles } = this.deps;
+    if (pluginDir === undefined || roles === undefined) return pluginDir;
+    const inUse = (await this.deps.registry.list()).flatMap((r) => (r.plugin !== undefined ? [r.plugin] : []));
+    try {
+      return await buildRolePlugin({ pluginDir, stateDir: this.deps.stateDir, configDir: roles.configDir, config: this.deps.config, bin: roles.bin, inUse, now: this.deps.clock.now() });
+    } catch (error) {
+      if (error instanceof RoleError) throw new SessionError(error.message);
+      throw error;
+    }
+  }
+
   private async refuseIfRunning(name: string): Promise<void> {
     const live = (await this.deps.tmux.list()).find((s) => s.name === name);
     if (live?.alive === true) throw new SessionError(`${name} is already running`);
@@ -354,9 +392,11 @@ export class SessionService {
     settings?: string | undefined;
   }): Promise<SessionView> {
     const { sessions } = this.deps.config;
-    // The triage session runs with the manager's model and effort.
-    const role = sessions[input.role === "triage" ? "manager" : input.role];
+    // The triage session uses the manager's model and effort for what it leaves unset.
+    const role = sessionParams(this.deps.config, input.role);
     const settings = "settings" in input ? input.settings : await this.writeSettings(input.name, input.role);
+    const additions = await this.additions(input.role);
+    const plugin = sessions.plugin ? await this.plugin() : undefined;
     const claude = [
       sessions.claude,
       "--name",
@@ -364,8 +404,9 @@ export class SessionService {
       ...(role.model !== null ? ["--model", role.model] : []),
       ...(role.effort !== null ? ["--effort", role.effort] : []),
       ...(sessions.permissionMode !== null ? ["--permission-mode", sessions.permissionMode] : []),
-      ...(sessions.plugin && this.deps.pluginDir !== undefined ? ["--plugin-dir", this.deps.pluginDir] : []),
+      ...(plugin !== undefined ? ["--plugin-dir", plugin] : []),
       ...(settings !== undefined ? ["--settings", settings] : []),
+      ...(additions !== "" ? ["--append-system-prompt", additionsBlock(input.role, additions)] : []),
       // `--` ends the options, so a prompt that starts with `-` stays a prompt.
       "--",
       input.prompt,
@@ -379,6 +420,7 @@ export class SessionService {
       cwd: input.cwd,
       ...(input.worktree !== undefined ? { worktree: input.worktree } : {}),
       ...(input.track !== undefined ? { track: input.track } : {}),
+      ...(plugin !== undefined && plugin !== this.deps.pluginDir ? { plugin } : {}),
       startedAt: new Date(this.deps.clock.now()).toISOString(),
     };
     // Recorded first: a session that starts is never left untracked.

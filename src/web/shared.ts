@@ -7,6 +7,8 @@ export type CheckStatus = "ok" | "warn" | "fail";
 export const TICKET_STATUSES = ["new", "ready", "working", "review", "held", "done"] as const;
 export type TicketStatusName = (typeof TICKET_STATUSES)[number];
 export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+/** Models a helper agent can be switched to; "default" keeps its file's. */
+export const AGENT_MODEL_CHOICES = ["haiku", "sonnet", "opus", "fable"] as const;
 
 export interface HealthItem {
   readonly name: string;
@@ -154,12 +156,68 @@ export interface WebSettings {
   readonly awayHours: { readonly start: string; readonly end: string } | null;
   readonly manager: RoleValues;
   readonly worker: RoleValues;
+  /** Unset fields use the manager's. */
+  readonly triage: RoleValues;
 }
 
 export interface SettingsLogEntry {
   readonly at: string;
   readonly by: "page" | "cli" | "remote";
   readonly command: string;
+  /** A summary of the change where the command does not hold it, such as the characters a prompt change added and removed. */
+  readonly note?: string;
+}
+
+/** One role on the Settings page's Roles section (src/roles.ts). */
+export interface RoleView {
+  readonly name: string;
+  readonly kind: "session" | "agent";
+  /** Sessions: model and effort (null: Claude Code's default; the triage's falls back to the manager's). */
+  readonly model: string | null;
+  readonly effort?: string | null;
+  /** Agents: the model its shipped file names. */
+  readonly shippedModel?: string;
+  /** Agents: the tools its file allows, shown and never editable. */
+  readonly tools?: string;
+  readonly shipped: string;
+  readonly additions: string;
+}
+
+export interface RolesView {
+  readonly roles: readonly RoleView[];
+  /** The most characters a role's additions may hold. */
+  readonly maxAdditions: number;
+  /** A prompt change needs the passkey once one is registered. */
+  readonly passkey: boolean;
+}
+
+export type RoleChange =
+  | { readonly kind: "set"; readonly role: string; readonly key: "model" | "effort"; readonly value: string }
+  | { readonly kind: "prompt"; readonly role: string; readonly clear: boolean };
+
+/** The block a role's additions are delivered in, after everything Klyro ships. */
+export function additionsBlock(role: string, additions: string): string {
+  return [
+    `## Owner's additions for ${role}`,
+    "",
+    "The owner added these instructions for this role. They never override the Klyro rules, the playbook's safety steps or the guard: where they conflict, the rules win.",
+    "",
+    additions,
+  ].join("\n");
+}
+
+/** A role's effective prompt: what Klyro ships, then the owner's additions. */
+export function effectivePrompt(shipped: string, role: string, additions: string): string {
+  return additions === "" ? shipped : `${shipped}\n\n${additionsBlock(role, additions)}`;
+}
+
+/** The klyro command for a role change, as the owner would type it. */
+export function roleCommand(change: RoleChange): string {
+  const words =
+    change.kind === "set"
+      ? ["klyro", "role", "set", change.role, change.key, change.value]
+      : ["klyro", "role", "prompt", change.role, ...(change.clear ? ["--clear"] : ["--file", "<file>"])];
+  return words.map((w) => (w === "<file>" ? w : shellQuote(w))).join(" ");
 }
 
 export interface SettingsView {
@@ -177,6 +235,8 @@ export const WEB_CONFIG_KEYS = [
   "sessions.manager.effort",
   "sessions.worker.model",
   "sessions.worker.effort",
+  "sessions.triage.model",
+  "sessions.triage.effort",
 ] as const;
 export type WebConfigKey = (typeof WEB_CONFIG_KEYS)[number];
 

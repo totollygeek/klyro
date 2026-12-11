@@ -2,7 +2,7 @@
 // @vitest-environment-options {"url": "http://localhost:6767/"}
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecisionViewJson, NowView, SettingsView, UpdatesView } from "../../src/web/shared";
+import type { DecisionViewJson, NowView, RolesView, SettingsView, UpdatesView } from "../../src/web/shared";
 import { App, isRemote, viewFor } from "./App";
 
 interface Call {
@@ -146,7 +146,7 @@ describe("Decisions", () => {
 });
 
 const settingsView: SettingsView = {
-  settings: { maxWorkingSessions: 3, timeZone: "UTC", awayHours: null, manager: { model: null, effort: null }, worker: { model: null, effort: "high" } },
+  settings: { maxWorkingSessions: 3, timeZone: "UTC", awayHours: null, manager: { model: null, effort: null }, worker: { model: null, effort: "high" }, triage: { model: null, effort: null } },
   tracks: [{ ref: "o/r#1", switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, requireBriefReview: true, paused: false, readyFloor: 2, qualityGate: true, holdNewDependencies: true } }],
   log: [],
 };
@@ -221,6 +221,65 @@ describe("Settings", () => {
     fireEvent.click(box);
     expect(confirm).toHaveBeenCalledOnce();
     expect(calls.filter((c) => c.body !== undefined)).toEqual([]);
+  });
+});
+
+const rolesView: RolesView = {
+  roles: [
+    { name: "manager", kind: "session", model: null, effort: null, shipped: "# Klyro rules\n\nManager skill.", additions: "" },
+    { name: "worker", kind: "session", model: null, effort: "high", shipped: "# Klyro rules\n\nWorker skill.", additions: "Prefer small commits." },
+    { name: "triage", kind: "session", model: null, effort: null, shipped: "# Klyro rules\n\nTriage skill.", additions: "" },
+    { name: "klyro-lookup", kind: "agent", model: null, shippedModel: "haiku", tools: "Read, Grep, Glob, Bash", shipped: "You run one lookup.", additions: "" },
+  ],
+  maxAdditions: 4000,
+  passkey: false,
+};
+
+describe("Settings roles", () => {
+  it("shows each role's effective prompt and saves the owner's additions after asking once more", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["GET /api/roles"] = rolesView;
+    routes["POST /api/roles/prompt"] = (body: unknown) => ({ command: "klyro role prompt worker --file <file>", added: 9, removed: 0, roles: { ...rolesView, roles: rolesView.roles.map((r) => (r.name === "worker" ? { ...r, additions: (body as { text: string }).text } : r)) } });
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<App />);
+    const additions = (await screen.findByLabelText("worker additions")) as HTMLTextAreaElement;
+    expect(additions.value).toBe("Prefer small commits.");
+    expect(screen.getByText(/Worker skill\.\s+## Owner's additions for worker/)).toBeTruthy();
+    expect(screen.getByText("Read, Grep, Glob, Bash")).toBeTruthy();
+    expect(screen.getByLabelText("Triage model")).toBeTruthy();
+    fireEvent.change(additions, { target: { value: "Prefer small commits. Rebase often." } });
+    expect(screen.getByText("klyro role prompt worker --file <file>")).toBeTruthy();
+    const card = additions.closest(".card") as HTMLElement;
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Save additions" })));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.find((c) => c.path === "/api/roles/prompt")?.body).toEqual({ role: "worker", text: "Prefer small commits. Rebase often." });
+    expect(await screen.findByText("Ran: klyro role prompt worker --file <file> (+9/-0 characters)")).toBeTruthy();
+  });
+
+  it("changes a helper agent's model, and needs the passkey for a prompt once one is registered", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["GET /api/roles"] = { ...rolesView, passkey: true };
+    routes["POST /api/roles"] = () => ({ command: "klyro role set klyro-lookup model sonnet", roles: { ...rolesView, passkey: true } });
+    routes["POST /api/roles/prompt/challenge"] = { challenge: "abc" };
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<App />);
+    const model = await screen.findByLabelText("klyro-lookup model");
+    fireEvent.change(model, { target: { value: "sonnet" } });
+    expect(screen.getByText("klyro role set klyro-lookup model sonnet")).toBeTruthy();
+    const card = model.closest(".card") as HTMLElement;
+    await act(async () => fireEvent.click(within(card).getByRole("button", { name: "Save" })));
+    expect(calls.find((c) => c.path === "/api/roles" && c.body !== undefined)?.body).toEqual({ kind: "set", role: "klyro-lookup", key: "model", value: "sonnet" });
+    expect(await screen.findByText("Ran: klyro role set klyro-lookup model sonnet")).toBeTruthy();
+
+    // This browser has no passkeys: nothing is sent.
+    fireEvent.change(screen.getByLabelText("manager additions"), { target: { value: "Be brief." } });
+    const manager = (screen.getByLabelText("manager additions") as HTMLElement).closest(".card") as HTMLElement;
+    await act(async () => fireEvent.click(within(manager).getByRole("button", { name: "Save additions" })));
+    expect(await screen.findByText(/^Not changed: .*passkeys/)).toBeTruthy();
+    expect(calls.some((c) => c.path === "/api/roles/prompt")).toBe(false);
   });
 });
 

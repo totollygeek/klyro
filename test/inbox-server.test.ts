@@ -14,6 +14,8 @@ import { parseIssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
 import { loadConfig } from "../src/config.js";
 import { SettingsService } from "../src/settings.js";
+import { pluginDir } from "../src/plugin/hooks.js";
+import { rolesView } from "../src/roles.js";
 import { WebViews } from "../src/web/views.js";
 import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
 import { UpdateRefused, type UpdatesService } from "../src/updates.js";
@@ -53,7 +55,11 @@ async function serve(options: { ui?: boolean; updates?: UpdatesService } = {}) {
   });
   const configFile = join(dir, "config.json");
   await writeFile(configFile, JSON.stringify({ timeZone: "UTC" }));
-  const settings = new SettingsService({ configFile, registry, logFile: join(dir, "settings.log"), clock });
+  const configDir = join(dir, "config");
+  const settings = new SettingsService({ configFile, registry, logFile: join(dir, "settings.log"), clock, configDir, pluginDir: pluginDir() });
+  const roles = {
+    view: async () => rolesView({ pluginDir: pluginDir(), configDir, config: (await loadConfig(configFile)).config, passkey: (await passkeys.read()) !== undefined }),
+  };
   const views = new WebViews({
     registry,
     tracks: async () => {
@@ -67,7 +73,7 @@ async function serve(options: { ui?: boolean; updates?: UpdatesService } = {}) {
     settings,
     clock,
   });
-  const server = await startInboxServer({ inbox, passkeys, clock, port: 0, views, settings, uiDir, ...(options.updates !== undefined ? { updates: options.updates } : {}) });
+  const server = await startInboxServer({ inbox, passkeys, clock, port: 0, views, settings, roles, uiDir, ...(options.updates !== undefined ? { updates: options.updates } : {}) });
   servers.push(server);
   const origin = `http://localhost:${server.port}`;
   const api = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -78,7 +84,7 @@ async function serve(options: { ui?: boolean; updates?: UpdatesService } = {}) {
     });
     return { status: response.status, body: (await response.json().catch(() => ({}))) as Record<string, unknown>, headers: response.headers };
   };
-  return { server, origin, api, inbox, events, dir, configFile };
+  return { server, origin, api, inbox, events, dir, configFile, configDir };
 }
 
 /** A raw request, for headers fetch will not let a page set. */
@@ -371,5 +377,44 @@ describe("guard for decisions", () => {
   it("has no Updates routes when the server has no updates service", async () => {
     const { api } = await serve();
     expect((await api("/api/updates")).status).toBe(405);
+  });
+
+  it("shows each role, sets a helper agent's model, and needs the passkey for a prompt change once one is registered", async () => {
+    const { api, origin, configFile, configDir, dir } = await serve();
+    const listed = await api("/api/roles");
+    const names = (listed.body.roles as Array<{ name: string; kind: string }>).map((r) => r.name);
+    expect(names.slice(0, 3)).toEqual(["manager", "worker", "triage"]);
+    expect(names).toContain("klyro-lookup");
+    expect(listed.body).toMatchObject({ maxAdditions: 4000, passkey: false });
+
+    const set = await api("/api/roles", { kind: "set", role: "klyro-lookup", key: "model", value: "sonnet" });
+    expect(set.body.command).toBe("klyro role set klyro-lookup model sonnet");
+    expect(JSON.parse(await readFile(configFile, "utf8"))).toMatchObject({ sessions: { agents: { "klyro-lookup": "sonnet" } } });
+    expect((await api("/api/roles", { kind: "set", role: "klyro-lookup", key: "model", value: "gpt" })).status).toBe(400);
+    expect((await api("/api/roles", { kind: "set", role: "../../etc", key: "model", value: "opus" })).status).toBe(400);
+
+    // No passkey yet: the page's own confirmation is the check.
+    const saved = await api("/api/roles/prompt", { role: "worker", text: "Prefer small commits." });
+    expect(saved.body).toMatchObject({ command: "klyro role prompt worker --file <file>", added: 21, removed: 0 });
+    expect(await readFile(join(configDir, "prompts", "worker.md"), "utf8")).toBe("Prefer small commits.\n");
+    expect((await api("/api/roles/prompt", { role: "worker", text: "x\u0007" })).status).toBe(400);
+    expect((await api("/api/roles/prompt", { role: "worker", text: "x".repeat(4001) })).status).toBe(400);
+    // The log keeps the size of the change, never the text.
+    const log = await readFile(join(dir, "settings.log"), "utf8");
+    expect(log).toContain("+21/-0 characters");
+    expect(log).not.toContain("small commits");
+
+    const key = new SoftAuthenticator(origin);
+    const options = await api("/api/passkey/options", {});
+    await api("/api/passkey/register", { response: key.register(options.body as { challenge: string }) });
+    expect((await api("/api/roles/prompt", { role: "worker", text: "Prefer large commits." })).status).toBe(403);
+    const other = await api("/api/roles/prompt/challenge", { role: "manager", text: "Prefer large commits." });
+    expect((await api("/api/roles/prompt", { role: "worker", text: "Prefer large commits.", assertion: key.sign(other.body as { challenge: string }) })).status).toBe(403);
+    const challenge = await api("/api/roles/prompt/challenge", { role: "worker", text: "" });
+    const assertion = key.sign(challenge.body as { challenge: string });
+    const cleared = await api("/api/roles/prompt", { role: "worker", text: "", assertion });
+    expect(cleared.body).toMatchObject({ command: "klyro role prompt worker --clear", added: 0, removed: 21 });
+    // A signature is good for one change only.
+    expect((await api("/api/roles/prompt", { role: "worker", text: "", assertion })).status).toBe(403);
   });
 });

@@ -160,6 +160,7 @@ export class WebViews {
         awayHours: config.awayHours,
         manager: config.sessions.manager,
         worker: config.sessions.worker,
+        triage: config.sessions.triage,
       },
       tracks: entries.map((entry) => ({ ref: formatIssueRef(entry.ref), switches: entry.switches })),
       log,

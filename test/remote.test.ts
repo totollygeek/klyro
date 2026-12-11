@@ -95,6 +95,11 @@ describe("remote server", () => {
     for (const path of ["/now", "/settings", "/api/now", "/api/settings", "/api/shipped"]) expect((await r.call(path)).status).toBe(404);
     expect((await r.call("/api/passkey/options", { body: {} })).status).toBe(404);
     expect((await r.call("/api/decisions/cache/challenge", { body: { chosen: "disk" } })).status).toBe(404);
+    // Roles and their prompts are the localhost page's only.
+    expect((await r.call("/api/roles")).status).toBe(404);
+    expect((await r.call("/api/roles", { body: { kind: "set", role: "klyro-lookup", key: "model", value: "opus" } })).status).toBe(404);
+    expect((await r.call("/api/roles/prompt/challenge", { body: { role: "worker", text: "x" } })).status).toBe(404);
+    expect((await r.call("/api/roles/prompt", { body: { role: "worker", text: "x" } })).status).toBe(404);
     // One whois per address while the answer is fresh.
     expect(r.whois.length).toBe(1);
   });

@@ -13,6 +13,7 @@ import { registerSessionCommands, registerWorkerCommands } from "./commands/sess
 import { registerTrackCommands } from "./commands/tracks.js";
 import { type ContextDeps, settingsService } from "./context.js";
 import { registerExtraCommands } from "./commands/extras.js";
+import { registerRoleCommands } from "./commands/roles.js";
 import { runProcess } from "./exec.js";
 import { resolvePaths } from "./paths.js";
 import { detectPlatform } from "./platform/index.js";
@@ -184,6 +185,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
   registerExtraCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerCheckCommands(program, deps, { out: deps.out, fail: deps.fail });
+  registerRoleCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerDecisionCommands(program, deps, {
     out: deps.out,
     fail: deps.fail,
