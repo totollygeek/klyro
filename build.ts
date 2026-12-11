@@ -1,10 +1,23 @@
-import { assertFileExists, Build, cicd, EnvTasks, FileTasks, ProcessTasks, run, target } from "@zuke/core";
+import { aiReviewWorkflow, budget, genericReviewer, type Reviewer, securityReviewer } from "@zuke/ai";
+import { assertFileExists, Build, cicd, EnvTasks, FileTasks, parameter, ProcessTasks, run, target } from "@zuke/core";
+import { GhTasks } from "@zuke/gh";
 import { GitTasks, gitInfo } from "@zuke/git";
 import { NodeTasks } from "@zuke/node";
 import { NpmTasks } from "@zuke/npm";
 import { TscTasks } from "@zuke/tsc";
 import { ViteTasks } from "@zuke/vite";
 import { VitestTasks } from "@zuke/vitest";
+
+/**
+ * The branch a pull request merges into (GITHUB_BASE_REF on a pull_request
+ * run), so a stacked PR is reviewed against its parent branch, not main.
+ * main on a local run and on a comment-started run, where ZUKE_REVIEW_PR
+ * makes the reviewer fetch the PR and its base itself.
+ */
+const reviewBaseBranch = (): string => {
+  const base = EnvTasks.get("GITHUB_BASE_REF") ?? "";
+  return base === "" ? "main" : base;
+};
 
 /**
  * Klyro's whole build. The ./zuke launcher installs the exact dependencies in
@@ -136,6 +149,139 @@ class KlyroBuild extends Build {
         );
       }
     });
+
+  // --- AI review -----------------------------------------------------------
+  //
+  // Two reviewers, security and code quality, gate the `review` target, which
+  // .github/workflows/ai-review.yml runs on every pull request. They run on
+  // the Claude subscription (CLAUDE_CODE_OAUTH_TOKEN, from `claude
+  // setup-token`) through the Claude Code CLI, with OpenAI (OPENAI_API_KEY) as
+  // the fallback when the subscription cannot. With neither key set, as on a
+  // local run, each review is skipped and says so. They are not part of the
+  // full check.
+
+  claudeCodeToken = parameter("Claude subscription token (claude setup-token) for the AI review")
+    .secret()
+    .env("CLAUDE_CODE_OAUTH_TOKEN");
+
+  openaiKey = parameter("OpenAI API key, the AI review's fallback").secret().env("OPENAI_API_KEY");
+
+  /** A runaway guard shared by both reviewers, far above what a normal review spends. */
+  aiBudget = budget((b) => b.maxTokens(500_000));
+
+  /**
+   * The totollybot GitHub App the reviews post as. Absent locally and on a
+   * fork's run, where the reviews post as github-actions[bot] instead.
+   */
+  botAppId = parameter("GitHub App id of totollybot").env("TOTOLLYBOT_APP_ID");
+  botAppKey = parameter("Private key (PEM) of totollybot").secret().env("TOTOLLYBOT_APP_KEY");
+
+  /**
+   * The token both reviewers post with: the App's, minted once per run, pinned
+   * to this repository and narrowed to what a review does. `contents: write`
+   * is what lets it resolve the review threads it answers; GitHub refuses that
+   * to the Actions token. GITHUB_TOKEN when the App's credentials are absent.
+   */
+  reviewToken = GhTasks.appTokenSource((s) =>
+    s
+      .app(this.botAppId, this.botAppKey)
+      .repository("totollygeek/klyro")
+      .permission("pull-requests", "write")
+      .permission("issues", "write")
+      .permission("contents", "write"),
+  );
+
+  /**
+   * The settings both reviewers share, so they cannot drift apart.
+   * Reviewers never approve a pull request (no `.approve()`): Klyro's clerk
+   * merges a PR once someone other than its author approves it, so a bot's
+   * approval would merge on the AI review alone.
+   */
+  #reviewer(r: Reviewer): Reviewer {
+    return (
+      r
+        .provider("claude-code")
+        .apiKey(this.claudeCodeToken)
+        .effort("high")
+        .fallback((f) => f.provider("openai").apiKey(this.openaiKey))
+        .budget(this.aiBudget)
+        .skipIfKeyMissing()
+        .onError("warn")
+        .comment("append")
+        .commentToken(this.reviewToken)
+        // The Claude Code CLI is not handed the App's credentials.
+        .withholdEnv(this.botAppId, this.botAppKey)
+        // A comment-started run sets ZUKE_REVIEW_PR and reviews that PR instead.
+        .diff((d) => d.base(EnvTasks.get("ZUKE_REVIEW_BASE") ?? `origin/${reviewBaseBranch()}`))
+        .maxDiffTokens(60_000)
+        // Read from the diff base, so a PR cannot rewrite the rules it is judged by.
+        .conventionsFile("AGENTS.md")
+        .fileContext()
+        .verify()
+        // Each finding is a thread on its line; `@totollybot review` re-runs the
+        // review and `@totollybot accept <id> <reason>` accepts a finding.
+        .discussion((d) => d.threads().commands("@totollybot"))
+    );
+  }
+
+  securityReview = securityReviewer((r) => this.#reviewer(r));
+
+  generalReview = genericReviewer((r) => this.#reviewer(r));
+
+  reviewBase = target()
+    .description("Fetch the base branch the AI review diffs against")
+    .executes(async () => {
+      const branch = reviewBaseBranch();
+      // Forced (`+`): a shallow fetch is not a fast-forward of the checkout's own copy.
+      // A failed fetch does not fail the review: it diffs against whatever base is already present.
+      const { code } = await GitTasks.fetch((s) =>
+        s.remote("origin").refspec(`+${branch}:refs/remotes/origin/${branch}`).noTags().depth(1).noThrow().quiet(),
+      );
+      console.log(
+        code === 0
+          ? `Fetched origin/${branch} for the review diff.`
+          : `Could not fetch origin/${branch} (exit ${code}); the review diffs against whatever base is already present.`,
+      );
+    });
+
+  review = target()
+    .description("AI review of the diff against the PR's base branch, main locally (security and code quality); needs a model key")
+    .dependsOn(this.reviewBase)
+    .validateBefore(this.securityReview, this.generalReview)
+    .executes(() => {});
+
+  /**
+   * Writes .github/workflows/ai-review.yml from the reviewers above: a job on
+   * every pull request, and one that a `@totollybot` command comment from
+   * someone with push access starts.
+   *
+   * The App's credentials go to the command job only. It reviews from main's
+   * checkout with the PR fetched as data, so a PR's own code never runs with
+   * the key and cannot mint a token to approve itself. The pull-request job
+   * therefore posts as github-actions[bot] and cannot resolve threads; a
+   * `@totollybot review` comment posts as the App and resolves them.
+   *
+   * The pull-request job does hold the model keys and runs the PR's own
+   * build: accepted while only the owner and Klyro's sessions push branches.
+   * A fork's PR gets no secrets. Egress is blocked to the hosts the launcher
+   * and npm need, plus each reviewer's provider host, which the generator adds.
+   */
+  aiReview = aiReviewWorkflow({
+    reviewers: [this.securityReview, this.generalReview],
+    baseBranch: "main",
+    fetchBase: false,
+    command: (c) => c.secrets(this.botAppId, this.botAppKey),
+    egress: "block",
+    allowedEndpoints: [
+      "nodejs.org:443",
+      "registry.npmjs.org:443",
+      "github.com:443",
+      "api.github.com:443",
+      "codeload.github.com:443",
+      "objects.githubusercontent.com:443",
+      "release-assets.githubusercontent.com:443",
+    ],
+  });
 
   /** The full check: what CI runs on every push and pull request. */
   default = target()
