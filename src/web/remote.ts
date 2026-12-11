@@ -17,6 +17,7 @@ import type { WebViews } from "./views.js";
 /** The only pages of the React app served over Tailscale. */
 export const REMOTE_ROUTES: ReadonlySet<string> = new Set(["/decisions", "/sessions"]);
 const ALLOW_TTL_MS = 30_000;
+const REFUSED = "this device is not let in: only the owner's Tailscale login, on an untagged device";
 const MAX_WHOIS = 4;
 
 export interface RemoteServerDeps {
@@ -70,7 +71,7 @@ export interface RunningRemoteServer {
  */
 export async function startRemoteServer(deps: RemoteServerDeps): Promise<RunningRemoteServer> {
   const origin = serveOrigin(deps.host, deps.httpsPort);
-  const signer = new Signer({ clock: deps.clock, origin, remoteKeys: deps.remoteKeys });
+  const signer = new Signer({ clock: deps.clock, origin, remoteKeys: deps.remoteKeys, passkeys: deps.inbox.passkeys });
   const handlers = remoteHandlers(deps, signer);
   assertHandlers(handlers, "remote");
   const allowed = new Map<string, number>();
@@ -80,21 +81,21 @@ export async function startRemoteServer(deps: RemoteServerDeps): Promise<Running
   const ask = async (ip: string): Promise<string | undefined> => {
     try {
       const peer = await deps.whois(ip);
-      if (peer.tagged) return "tagged devices are not let in";
-      if (peer.login.toLowerCase() !== deps.login.toLowerCase()) return "this device is signed in to Tailscale as someone else";
+      // One answer for every refusal, so it says nothing about other devices or logins.
+      if (peer.tagged || peer.login.toLowerCase() !== deps.login.toLowerCase()) return REFUSED;
       allowed.set(ip, deps.clock.now() + ALLOW_TTL_MS);
       return undefined;
     } catch {
-      return "Tailscale could not say who this device belongs to";
+      return REFUSED;
     }
   };
 
   const admit = async (req: IncomingMessage): Promise<string | undefined> => {
     // Only tailscale serve on this machine connects here; it names the device.
     const ip = lastForwarded(req.headers["x-forwarded-for"]);
-    if (ip === undefined || !(deps.isTailnet ?? isTailnetAddress)(ip)) return "only devices on your tailnet are let in";
+    if (ip === undefined || !(deps.isTailnet ?? isTailnetAddress)(ip)) return REFUSED;
     const login = req.headers["tailscale-user-login"];
-    if (typeof login !== "string" || login.toLowerCase() !== deps.login.toLowerCase()) return "this device is not signed in to Tailscale as the owner";
+    if (typeof login !== "string" || login.toLowerCase() !== deps.login.toLowerCase()) return REFUSED;
     const until = allowed.get(ip);
     if (until !== undefined && until > deps.clock.now()) return undefined;
     const running = asking.get(ip);
@@ -145,8 +146,14 @@ async function handle(req: IncomingMessage, res: ServerResponse, h: Handling): P
   const refused = await h.admit(req);
   if (refused !== undefined) return send(res, 403, { error: refused });
   const host = (req.headers.host ?? "").toLowerCase();
+  // tailscaled keeps the device's Host. Should a version send its backend address instead, only that exact
+  // address counts, with the name in X-Forwarded-Host: a page that rebinds its own name to 127.0.0.1 sends
+  // its own name as Host and is refused.
   const forwardedHost = typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"].toLowerCase() : "";
-  if (!h.hosts.has(host) && !h.hosts.has(forwardedHost)) return send(res, 421, { error: "this server answers only as this machine's Tailscale name" });
+  const backendHost = `127.0.0.1:${req.socket.localPort ?? 0}`;
+  if (!h.hosts.has(host) && !(host === backendHost && h.hosts.has(forwardedHost))) {
+    return send(res, 421, { error: "this server answers only as this machine's Tailscale name" });
+  }
   const url = new URL(req.url ?? "/", h.origin);
   const method = req.method ?? "GET";
 
@@ -164,6 +171,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, h: Handling): P
     throw error;
   }
 }
+
 
 function remoteHandlers(deps: RemoteServerDeps, signer: Signer): Handlers {
   const updates = deps.updates;

@@ -48,6 +48,8 @@ export interface ContextDeps {
   readonly pluginDir?: string;
   /** Lets tests reach a fake GitHub. */
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
+  /** Whether the owner types in a terminal; tests stand in for it. */
+  readonly isTerminal?: () => boolean;
 }
 
 export function trackRegistry(paths: KlyroPaths): TrackRegistry {

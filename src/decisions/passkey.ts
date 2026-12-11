@@ -268,6 +268,8 @@ export class Signer {
     if (this.local) {
       await this.deps.passkeys?.save({ id: credential.id, publicKey, counter: credential.counter, ...transports, registeredAt: at });
     } else {
+      // A remote key never takes the local passkey's id: a stored signature names its key by id alone.
+      if (credential.id === (await this.deps.passkeys?.read().catch(() => undefined))?.id) throw new SignatureError("the passkey was not registered: it has the local passkey's id");
       try {
         await this.deps.remoteKeys?.add({
           kind: "webauthn",

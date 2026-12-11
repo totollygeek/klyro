@@ -41,8 +41,11 @@ export function registerRemoteCommands(program: Command, deps: ContextDeps, io: 
       const record = await records.read();
       const plan = planServe(before, { host: self.dnsName, backend, ports, ...(record !== undefined ? { record } : {}) });
       if (plan.action === "refuse") throw new Error(plan.reason);
+      const addedAt = new Date((deps.clock ?? systemClock).now()).toISOString();
       if (plan.action === "add") {
         await ts.serveAdd(plan.port, backend);
+        // Recorded before the check, so `klyro remote off` can still take the route away if the check fails.
+        await records.save({ host: self.dnsName, port: plan.port, backend, adopted: false, addedAt });
         const after = await ts.serveStatus();
         if (!isKlyroRoute(after, plan.port, self.dnsName, backend)) {
           throw new Error(`tailscale serve did not show Klyro's route on port ${plan.port} as expected; check \`tailscale serve status\`. Nothing else was changed.`);
@@ -51,16 +54,11 @@ export function registerRemoteCommands(program: Command, deps: ContextDeps, io: 
       // Moving to another port: the old route goes only when it is still exactly Klyro's own.
       if (record !== undefined && (record.port !== plan.port || record.host !== self.dnsName || record.backend !== backend)) {
         const old = planRemoval(await ts.serveStatus(), record);
+        // The new route is recorded already when it was added; the old one is checked against the record it had.
         if (old.action === "remove") await ts.serveRemove(old.port);
         else if (old.action === "leave") print(`The old route: ${old.reason}.`);
       }
-      await records.save({
-        host: self.dnsName,
-        port: plan.port,
-        backend,
-        adopted: plan.action === "keep" ? plan.adopted : false,
-        addedAt: new Date((deps.clock ?? systemClock).now()).toISOString(),
-      });
+      await records.save({ host: self.dnsName, port: plan.port, backend, adopted: plan.action === "keep" ? plan.adopted : false, addedAt });
       const settings = settingsService(deps);
       await settings.setConfig("remote.login", self.login, "cli");
       await settings.setConfig("remote.enabled", "true", "cli");
@@ -122,6 +120,10 @@ export function registerRemoteCommands(program: Command, deps: ContextDeps, io: 
     .command("enroll")
     .description("Print a one-time code (10 minutes) that lets one of your devices register a passkey on the Tailscale page")
     .action(async () => {
+      // Only the owner, typing in a terminal: never a Klyro session, never a script.
+      if (deps.env.KLYRO_SESSION !== undefined || !(deps.isTerminal ?? (() => process.stdin.isTTY === true && process.stdout.isTTY === true))()) {
+        throw new Error("run `klyro remote enroll` yourself, in a terminal on Klyro's machine");
+      }
       const record = await records.read();
       const { remote: r } = (await loadConfig(deps.paths.configFile)).config;
       if (!r.enabled || record === undefined) throw new Error("remote access is off; run `klyro remote setup` first");

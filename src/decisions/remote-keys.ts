@@ -124,7 +124,9 @@ export class EnrollmentStore {
     let code = "";
     for (let i = 0; i < CODE_LENGTH; i++) code += CODE_ALPHABET[randomInt(CODE_ALPHABET.length)];
     const expires = this.clock.now() + ENROLL_TTL_MS;
-    await writeFileAtomic(this.file, `${JSON.stringify({ hash: hashCode(code), expires, tries: 0 })}\n`);
+    await withLock(`${this.file}.lock`, { clock: this.clock, waitMs: 10_000, retryMs: 50 }, () =>
+      writeFileAtomic(this.file, `${JSON.stringify({ hash: hashCode(code), expires, tries: 0 })}\n`),
+    );
     return { code: `${code.slice(0, 5)}-${code.slice(5)}`, expires };
   }
 

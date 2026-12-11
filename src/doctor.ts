@@ -25,6 +25,7 @@ import { formatBytes, readJanitorState } from "./janitor/janitor.js";
 import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triagePause } from "./triage-cost.js";
 import { backendUrl, checkServe, ServeRecordStore } from "./remote/serve.js";
 import { Tailscale } from "./remote/tailscale.js";
+import { RemoteKeyStore } from "./decisions/remote-keys.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -146,7 +147,10 @@ async function checkRemote(deps: DoctorDeps): Promise<Omit<CheckResult, "name">>
   } catch (error) {
     return { status: "warn", detail: `remote access is on, but Tailscale could not be read: ${(error as Error).message}` };
   }
-  return health.ok ? { status: "ok", detail: `on for ${remote.login}: ${health.detail}` } : { status: "warn", detail: health.detail };
+  // Every remote key can sign, so the owner sees how many there are.
+  const keys = await new RemoteKeyStore(join(deps.paths.stateDir, "remote-keys.json"), systemClock).list().catch(() => []);
+  const signers = keys.length === 0 ? "no remote passkeys" : `remote passkeys: ${keys.map((k) => k.label).join(", ")}`;
+  return health.ok ? { status: "ok", detail: `on for ${remote.login}: ${health.detail}; ${signers}` } : { status: "warn", detail: `${health.detail}; ${signers}` };
 }
 
 /**

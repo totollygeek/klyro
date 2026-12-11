@@ -135,8 +135,11 @@ describe("remote server: who gets in", () => {
   });
 
   it("refuses another login or a tagged node by whois, and never caches a refusal", async () => {
-    expect((await (await remote({ login: "someone@else.com", tagged: false })).call("/decisions")).status).toBe(403);
-    expect((await (await remote({ login: "owner@example.com", tagged: true })).call("/decisions")).status).toBe(403);
+    const other = await (await remote({ login: "someone@else.com", tagged: false })).call("/decisions");
+    const tagged = await (await remote({ login: "owner@example.com", tagged: true })).call("/decisions");
+    expect([other.status, tagged.status]).toEqual([403, 403]);
+    // One answer for every refusal: whois tells an outsider nothing.
+    expect(tagged.body).toBe(other.body);
     const failing = await remote(async () => {
       throw new Error("timeout");
     });
@@ -149,6 +152,9 @@ describe("remote server: who gets in", () => {
     const r = await remote();
     expect((await r.call("/decisions", { headers: { Host: `evil.example:8443` } })).status).toBe(421);
     expect((await r.call("/decisions", { headers: { Host: `127.0.0.1:${r.server.port}`, "X-Forwarded-Host": `${HOST}:8443` } })).status).toBe(200);
+    // A page that rebinds its own name to 127.0.0.1 can set every other header, but not Host.
+    expect((await r.call("/api/v1/decisions", { headers: { Host: `evil.example:${r.server.port}`, "X-Forwarded-Host": `${HOST}:8443` } })).status).toBe(421);
+    expect((await r.call("/api/v1/decisions", { headers: { Host: `localhost:${r.server.port}`, "X-Forwarded-Host": `${HOST}:8443` } })).status).toBe(421);
     expect((await r.call("/api/v1/decisions", { headers: { Origin: "https://evil.example" } })).status).toBe(403);
     expect((await r.call("/api/v1/decisions", { headers: { Origin: `http://${HOST}:8443` } })).status).toBe(403);
     expect((await r.call("/api/v1/decisions", { headers: { "X-Klyro": undefined } })).status).toBe(403);
@@ -238,6 +244,7 @@ describe("remote server: what each route does", () => {
     const risky = await r.inbox.post(sampleDecision({ id: "deploy", askFirst: "production" }));
     const unsigned = await r.call("/api/v1/decisions/deploy/answer", { body: { chosen: "disk", digest: risky.decision.digest } });
     expect(unsigned.status).toBe(409);
+    expect(unsigned.body).not.toContain("localhost");
     expect((await r.call("/api/v1/decisions/deploy/challenge", { body: { chosen: "disk" } })).status).toBe(403);
 
     await r.enroll();
@@ -270,6 +277,16 @@ describe("remote passkeys: enrollment and binding", () => {
     expect((await r.call("/api/v1/passkey/options", { body: { code: fresh.code.toLowerCase().replace("-", " ") } })).status).toBe(200);
     // Used once.
     expect((await r.call("/api/v1/passkey/options", { body: { code: fresh.code } })).status).toBe(403);
+  });
+
+  it("never lets a remote key take the local passkey's id", async () => {
+    const r = await remote();
+    await r.passkeys.save({ id: r.phone.id, publicKey: "x", counter: 0, registeredAt: "2026-12-10T12:00:00.000Z" });
+    const { code } = await r.enrollment.issue();
+    const options = (await r.call("/api/v1/passkey/options", { body: { code } })).json();
+    const refused = await r.call("/api/v1/passkey/register", { body: { response: r.phone.register(options) } });
+    expect(refused.status).toBe(403);
+    expect(await r.remoteKeys.list()).toEqual([]);
   });
 
   it("lets a code expire after ten minutes", async () => {
@@ -394,7 +411,7 @@ describe("RemoteAccess", () => {
 });
 
 describe("klyro remote", () => {
-  async function cli(serve: () => unknown) {
+  async function cli(serve: () => unknown, options: { env?: Record<string, string>; terminal?: boolean } = {}) {
     const paths = await tempPaths();
     await mkdir(paths.configDir, { recursive: true });
     await writeFile(paths.configFile, JSON.stringify({ timeZone: "UTC" }));
@@ -413,7 +430,8 @@ describe("klyro remote", () => {
     const run = async (...args: string[]) => {
       out = "";
       await buildProgram({
-        env: {},
+        env: options.env ?? {},
+        isTerminal: () => options.terminal ?? true,
         paths,
         clock: new FakeClock(),
         run: runner.run,
@@ -466,5 +484,39 @@ describe("klyro remote", () => {
     const off = await k.run("remote", "off");
     expect(off).toContain("left as it is");
     expect(k.changes()).toEqual(["serve --bg --https=8443 http://127.0.0.1:6780"]);
+  });
+
+  it("keeps a route it added on record even when the check after adding fails, so off still removes it", async () => {
+    let reads = 0;
+    const k = await cli(() => (reads++ === 0 ? {} : reads === 2 ? { TCP: { "443": { HTTPS: true } } } : withKlyro({ TCP: {}, Web: {} })));
+    await expect(k.run("remote", "setup", "--https-port", "8443")).rejects.toThrow("as expected");
+    expect(JSON.parse(await readFile(join(k.paths.stateDir, "remote-serve.json"), "utf8"))).toMatchObject({ port: 8443, adopted: false });
+    await k.run("remote", "off");
+    expect(k.changes()).toEqual(["serve --bg --https=8443 http://127.0.0.1:6780", "serve --https=8443 off"]);
+  });
+
+  it("prints an enrollment code only to the owner in a terminal, never to a session or a script", async () => {
+    const serve = () => withKlyro({ TCP: {}, Web: {} });
+    const setup = await cli(serve);
+    await setup.run("remote", "setup", "--https-port", "8443");
+    const asSession = await cli(serve, { env: { KLYRO_SESSION: "klyro-manager-o-r-1" } });
+    await expect(asSession.run("remote", "enroll")).rejects.toThrow("yourself");
+    const piped = await cli(serve, { terminal: false });
+    await expect(piped.run("remote", "enroll")).rejects.toThrow("yourself");
+    await writeFile(piped.paths.configFile, await readFile(setup.paths.configFile, "utf8"));
+    const owner = await cli(serve);
+    await writeFile(owner.paths.configFile, await readFile(setup.paths.configFile, "utf8"));
+    await mkdir(owner.paths.stateDir, { recursive: true });
+    await writeFile(join(owner.paths.stateDir, "remote-serve.json"), await readFile(join(setup.paths.stateDir, "remote-serve.json"), "utf8"));
+    expect(await owner.run("remote", "enroll")).toMatch(/Code: [A-Z2-9]{5}-[A-Z2-9]{5}/);
+  });
+});
+
+describe("errors sent over Tailscale", () => {
+  it("name no path on Klyro's machine", async () => {
+    const { withoutPaths } = await import("../src/web/paths-text.js");
+    expect(withoutPaths("cannot read /Users/someone/.config/klyro/tracks.json: EACCES")).toBe("cannot read <path>: EACCES");
+    expect(withoutPaths("in ~/.local/state/klyro, and /home/x/y")).toBe("in <path>, and <path>");
+    expect(withoutPaths("o/r#1 is not a track")).toBe("o/r#1 is not a track");
   });
 });

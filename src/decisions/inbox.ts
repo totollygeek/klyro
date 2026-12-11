@@ -52,6 +52,11 @@ export class Inbox {
     return this.deps.store;
   }
 
+  /** The local passkey's record; the Tailscale page reads it so a remote key never takes its id. */
+  get passkeys(): PasskeyStore {
+    return this.deps.passkeys;
+  }
+
   /** Where the owner answers. */
   get url(): string {
     return this.deps.url;
@@ -101,7 +106,11 @@ export class Inbox {
     let signature;
     if (required) {
       if (request.assertion === undefined || signer === undefined) {
-        throw new DecisionError(`${id} asks before "${decision.posted.askFirst}"; answer it on the inbox page, where your passkey signs it: ${this.deps.url}`);
+        throw new DecisionError(
+          request.by === "remote"
+            ? `${id} asks before "${decision.posted.askFirst}"; sign the answer with a passkey registered for this page`
+            : `${id} asks before "${decision.posted.askFirst}"; answer it on the inbox page, where your passkey signs it: ${this.deps.url}`,
+        );
       }
       signature = await signer.verifyAnswer(decision, request.chosen, note, request.assertion);
     }

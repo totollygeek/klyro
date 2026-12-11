@@ -16,6 +16,7 @@ import { checkAdditions, RoleError } from "../roles.js";
 import type { RolesView } from "./shared.js";
 import { API_ROUTES, apiPath, assertHandlers, type Handlers, matchRoute, openApiText, type RouteHandler, STREAMED } from "./api.js";
 import type { LiveFeed } from "./feed.js";
+import { withoutPaths } from "./paths-text.js";
 import { answerBody, challengeBody, emptyBody, passkeyOptionsBody, promptBody, promptChallengeBody, registerBody, roleSetBody, settingsBody } from "./schemas.js";
 import type { WebViews } from "./views.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
@@ -181,6 +182,7 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
     return send(res, match.route === undefined && match.status === 405 ? 405 : 404, { error: match.route === undefined && match.status === 405 ? "method not allowed" : "not found" });
   }
   const route = match.route;
+  const fail = (status: number, message: string) => send(res, status, { error: side === "remote" ? withoutPaths(message) : message });
   try {
     let body: unknown;
     if (route.method === "POST") {
@@ -192,10 +194,10 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
     if (result === STREAMED) return;
     return send(res, route.status ?? 200, result);
   } catch (error) {
-    if (error instanceof HttpError) return send(res, error.status, { error: error.message });
-    if (error instanceof SignatureError) return send(res, 403, { error: error.message });
-    if (error instanceof DecisionError || error instanceof UpdateRefused) return send(res, 409, { error: error.message });
-    if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError || error instanceof RoleError) return send(res, 400, { error: error.message.replace(/^[^:]*config: /, "") });
+    if (error instanceof HttpError) return fail(error.status, error.message);
+    if (error instanceof SignatureError) return fail(403, error.message);
+    if (error instanceof DecisionError || error instanceof UpdateRefused) return fail(409, error.message);
+    if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError || error instanceof RoleError) return fail(400, error.message.replace(/^[^:]*config: /, ""));
     throw error;
   }
 }

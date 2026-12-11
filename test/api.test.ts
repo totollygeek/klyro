@@ -148,6 +148,19 @@ describe("the live event stream", () => {
     await w.feed.poll();
   });
 
+  it("lets go of a client that leaves during its first look", async () => {
+    const w = await feedWorld();
+    const s = fakeStream();
+    const list = w.store.list.bind(w.store);
+    w.store.list = async () => {
+      s.close();
+      return list();
+    };
+    await w.feed.serve(s.req, s.res);
+    expect(w.feed.listening).toBe(0);
+    expect(w.stopped()).toBe(1);
+  });
+
   it("replays what a client missed when it reconnects with Last-Event-ID", async () => {
     const w = await feedWorld();
     const first = fakeStream();

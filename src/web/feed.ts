@@ -71,13 +71,14 @@ export class LiveFeed {
       send: (id, event) => res.write(frame(id, event)),
       ping: () => res.write(": ping\n\n"),
     };
+    // Listen for the close before anything waits, so a client that leaves during the first look is not kept.
+    const closed = new Promise<void>((resolve) => {
+      req.once("close", () => resolve());
+      res.once("close", () => resolve());
+    });
     this.listeners.add(listener);
     if (this.listeners.size === 1) await this.start();
-    await new Promise<void>((resolve) => {
-      const done = () => resolve();
-      req.once("close", done);
-      res.once("close", done);
-    });
+    await closed;
     this.listeners.delete(listener);
     if (this.listeners.size === 0) this.stop();
   }
