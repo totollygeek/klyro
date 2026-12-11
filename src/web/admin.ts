@@ -1,4 +1,3 @@
-import { reportsDir } from "../scorecard.js";
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -9,6 +8,7 @@ import type { EnrollmentStore, RemoteKeyStore } from "../decisions/remote-keys.j
 import type { FrictionEntry } from "../friction.js";
 import { ensurePrivateDir, writeFileAtomic } from "../fsutil.js";
 import { type RemoteAdminDeps, remoteOff, remoteSetup, remoteState } from "../remote/admin.js";
+import { reportsDir } from "../scorecard.js";
 import type { TriageRun } from "../triage-cost.js";
 import {
   type ActionResult,
