@@ -213,7 +213,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     "A session never starts Claude Code with its own permissions or settings: that would leave Klyro's sandbox and deny rules behind.",
   ],
   [
-    new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/(?:v\\d+\\/)?(?:decisions\\/[^\\s/]+\\/(?:answer|challenge|withdraw)|passkey|sign\\/|settings|updates\\/run|admin\\/|health\\/run|tracks\\/|sessions\\/(?:start|stop|send|choose|peek)(?=[\\s?#'"]|$)|tickets\\/|jobs\\/|away(?=[\\s?#'"/]|$))`),
+    new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/(?:v\\d+\\/)?(?:decisions\\/[^\\s/]+\\/(?:answer|challenge|withdraw)|passkey|sign\\/|settings|updates\\/run|admin\\/|health\\/run|tracks\\/|sessions\\/(?:start|stop|send|choose|peek)(?=[^A-Za-z0-9_.-]|$)|tickets\\/|jobs\\/|away(?=[^A-Za-z0-9_.-]|$))`),
     "Only the owner answers decisions, changes settings, runs maintenance and takes the page's actions on tracks, sessions, tickets, jobs and away mode, on the inbox page.",
   ],
   [new RegExp(`${START}gh\\s+api\\b.*\\/statuses\\/`), "Klyro's quality gate statuses are set only by `klyro check report`, from a checked findings file."],

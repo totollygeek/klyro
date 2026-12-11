@@ -374,6 +374,11 @@ describe("guard for decisions", () => {
     ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/jobs/runner -d '{}'", "manager"],
     ["wget --post-data '{}' http://localhost:6767/api/jobs/clerk", "manager"],
     ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/away -d '{\"on\":true}'", "triage"],
+    // A shell separator straight after the URL still names the route.
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/v1/sessions/send|cat", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/sessions/choose;echo", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/away&&echo", "triage"],
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/sessions/peek>out", "worker"],
   ])("refuses %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeDefined();
   });

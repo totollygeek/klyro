@@ -1279,7 +1279,7 @@
       "post": {
         "operationId": "postDecisionWithdraw",
         "summary": "Take back an open decision (`klyro decision withdraw`)",
-        "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
+        "description": "Served over Tailscale for a decision whose answer needs no signature; one that needs a signed answer is withdrawn only on the localhost page.",
         "x-klyro-remote": "allowed",
         "parameters": [
           {

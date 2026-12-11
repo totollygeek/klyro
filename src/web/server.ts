@@ -15,7 +15,7 @@ import { RegistryError } from "../tracks/registry.js";
 import { IssueRefError } from "../tickets/ref.js";
 import { checkAdditions, RoleError } from "../roles.js";
 import type { RolesView } from "./shared.js";
-import { API_ROUTES, apiPath, assertHandlers, type Handlers, matchRoute, openApiText, type RouteHandler, STREAMED } from "./api.js";
+import { ADMIN_ROUTE_IDS, API_ROUTES, apiPath, assertHandlers, type Handlers, matchRoute, openApiText, type RouteHandler, STREAMED } from "./api.js";
 import type { LiveFeed } from "./feed.js";
 import { withoutPaths } from "./paths-text.js";
 import { answerBody, challengeBody, emptyBody, passkeyOptionsBody, promptBody, promptChallengeBody, registerBody, roleSetBody, settingsBody } from "./schemas.js";
@@ -40,7 +40,7 @@ import type {
 } from "./schemas-actions.js";
 import { actionCommand } from "./shared-actions.js";
 import { AdminError, type AdminService } from "./admin.js";
-import { adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody } from "./schemas-admin.js";
+import type { adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody } from "./schemas-admin.js";
 import { adminCommand, configChangeSigned, switchChangeSigned } from "./shared-admin.js";
 
 /** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
@@ -313,6 +313,8 @@ function localHandlers(deps: Handling): Handlers {
       if (change.kind === "switch" && switchChangeSigned(change.name, change.value)) {
         await signed({ kind: "settings", change }, assertion, `turning ${change.name} off`);
       }
+      // The schema allows only the page's own keys, none of them signed; the same check as /admin/config stands guard should that list grow.
+      if (change.kind === "config" && configChangeSigned(change.key)) await signed({ kind: "settings", change }, assertion, `changing ${change.key}`);
       const result =
         change.kind === "config"
           ? await deps.settings.setConfig(change.key, change.value, "page")
@@ -441,7 +443,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
       throw new HttpError(404, "not found");
     };
     return Object.fromEntries(
-      ["getHealth", "postHealthAction", "getHealthJobs", "getImprove", "getConfig", "postConfig", "getRemote", "postAdminChallenge", "postAdminAction", "postPasskeyReplace", "postRemoteEnroll"].map((id) => [id, none]),
+      ADMIN_ROUTE_IDS.map((id) => [id, none]),
     );
   }
   const localUrl = `http://localhost:${deps.port}/now`;
@@ -515,7 +517,6 @@ assertHandlers(
   "local",
 );
 void emptyBody;
-void [adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody];
 
 export function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);

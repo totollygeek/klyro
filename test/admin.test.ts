@@ -13,7 +13,7 @@ import { SettingsService } from "../src/settings.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
 import { AdminService, configFields, type InProcessAction } from "../src/web/admin.js";
-import { API_ROUTES } from "../src/web/api.js";
+import { ADMIN_ROUTE_IDS, API_ROUTES } from "../src/web/api.js";
 import { configViewSchema, healthSchema, improveSchema, remoteViewSchema } from "../src/web/schemas-admin.js";
 import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
 import { configChangeSigned, type HealthAction, switchChangeSigned } from "../src/web/shared-admin.js";
@@ -148,6 +148,7 @@ async function serve() {
 describe("admin routes", () => {
   it("are all local-only: none is served over Tailscale", () => {
     const admin = ["getHealth", "postHealthAction", "getHealthJobs", "getImprove", "getConfig", "postConfig", "getRemote", "postAdminChallenge", "postAdminAction", "postPasskeyReplace", "postRemoteEnroll"];
+    expect([...ADMIN_ROUTE_IDS].sort()).toEqual([...admin].sort());
     for (const id of admin) expect(API_ROUTES.find((r) => r.id === id)?.remote).toBe("local-only");
   });
 
@@ -333,6 +334,15 @@ describe("All settings", () => {
     expect((await s.api("/api/admin/config", { key: "sessions.sandbox.enabled", value: "false", assertion })).status).toBe(403);
     // A key that weakens nothing needs no signature.
     expect((await s.api("/api/admin/config", { key: "maxWorkingSessions", value: "5" })).status).toBe(200);
+  });
+
+  it("never sets a signed or parent config key through the older settings route", async () => {
+    const s = await serve();
+    await s.register();
+    for (const key of ["sessions.sandbox.enabled", "sessions", "remote.enabled"]) {
+      expect((await s.api("/api/settings", { kind: "config", key, value: "false" })).status, key).toBe(400);
+    }
+    expect(JSON.parse(await readFile(s.configFile, "utf8").catch(() => "{}")).sessions?.sandbox).toBeUndefined();
   });
 
   it("signs turning a track's passkey requirement or quality gate off once a passkey exists", async () => {
