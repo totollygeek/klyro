@@ -288,6 +288,8 @@ describe("helpers", () => {
       "bin.js",
       "update",
     ]);
+    // A `%` in the path stays literal: systemd would read it as a specifier.
+    expect(systemdRunArgs(["/n"], {}, 5, "/s/100%/launch.log")).toContain("--property=StandardOutput=append:/s/100%%/launch.log");
     // With a log, systemd appends the run's output there, so the page can show why it failed.
     expect(systemdRunArgs(["/n"], {}, 5, "/s/update/launch.log")).toEqual([
       "--user",

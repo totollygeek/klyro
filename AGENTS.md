@@ -61,20 +61,21 @@ flowchart LR
 | Path | What lives there |
 | --- | --- |
 | `src/bin.ts`, `src/cli.ts` | The `klyro` entry point and the commander program. |
-| `src/commands/` | One file per command group: `tracks` (and `ticket`), `briefs` (and `hook`), `sessions` (and `worker`), `pipeline` (runner, clerk, events), `decisions` (decision, inbox, passkey), `checks` (quality gate), `roles`, `remote`, `janitor`, `extras` (away, snapshot, friction, triage, scorecard, daily). |
+| `src/commands/` | One file per command group: `tracks` (and `ticket`), `briefs` (and `hook`), `sessions` (and `worker`), `pipeline` (runner, clerk, events), `decisions` (decision, inbox, passkey), `checks` (quality gate), `roles`, `remote`, `janitor`, `extras` (away, snapshot, friction, triage, scorecard, daily). One exception: `admin.ts` registers no command; it builds the admin pages' service for `klyro inbox serve`. |
+| `src/refusal.ts` | `Refusal` and `InvalidRequest`: errors the CLI prints and the server answers with 409 and 400. |
 | `src/context.ts` | Builds services from `ContextDeps`; the one place commands and the server get them. |
 | `src/config.ts`, `src/settings.ts`, `src/paths.ts` | The zod config schema, the settings service the CLI and the page share (lock and `settings.log`), and the XDG paths. |
 | `src/github/` | Octokit client: issues and sub-issues (GraphQL), pulls, branch protection, the search cache and its rate spacing, `gh auth token`. |
 | `src/tracks/`, `src/tickets/` | The track registry (`tracks.json`) and service; ticket refs, statuses, briefs and their review hash. |
-| `src/pipeline/` | The runner, the clerk, `clerk.json` state, and dependency checks on PR heads. |
+| `src/pipeline/` | The runner, the clerk, `clerk.json` state, and dependency checks on PR heads; `actions.ts` holds the runner and clerk runs, merge approval and status moves that the CLI and the page share. |
 | `src/sessions/` | Starting, messaging and stopping sessions under tmux; worktrees; the session registry and activity watch; the per-session settings file and sandbox (`sandbox.ts`); git that runs outside the sandbox safely (`safe-git.ts`). |
 | `src/plugin/` | The code behind the plugin's hooks: the guard (`hooks.ts`, `guard-hook.ts`) and activity records. |
 | `src/decisions/` | The decision store and inbox, the blind pick, local and remote passkeys (WebAuthn). |
 | `src/events/` | The per-track event bus (`events/*.jsonl`) with counted ids, wait and ack. |
 | `src/quality/` | The quality gate's scanners (gitleaks, osv-scanner, semgrep) and the report that sets `klyro/security` and `klyro/review`. |
 | `src/janitor/` | Cleanup of worktrees, finished branches, session files and Klyro's Docker resources. |
-| `src/remote/` | Tailscale: `tailscale serve` routes Klyro added, request checks, `whois`. |
-| `src/web/` | The HTTP server, the API route table and zod schemas (`api.ts`, `schemas.ts`, `schemas-admin.ts`), the views' data (`views.ts`), the admin pages' service (`admin.ts`), the event stream (`feed.ts`), the remote listener (`remote.ts`). |
+| `src/remote/` | Tailscale: `tailscale serve` routes Klyro added, request checks, `whois`; `admin.ts` holds remote setup, off and enroll, shared by the CLI and the page. |
+| `src/web/` | The HTTP server, the API route table and zod schemas (`api.ts`, `schemas.ts`, `schemas-admin.ts`), the views' data (`views.ts`), the admin pages' service (`admin.ts`), the owner's actions on the page (`actions.ts`), the types and texts the server and the React app share (`shared-actions.ts`, `shared-admin.ts`), the event stream (`feed.ts`), the remote listener (`remote.ts`). |
 | `src/platform/` | Everything OS-specific: launchd, systemd, keep-awake, detached starts. Nothing outside it calls an OS tool directly. |
 | `src/setup/` | The `./zuke setup` wizard: its steps (`wizard.ts`), the terminal hand-over to the programs it runs (`terminal.ts`), and its entry point (`main.ts`). It is a build target, not a `klyro` command. |
 | `src/install.ts`, `src/update.ts`, `src/updates.ts`, `src/doctor.ts` | Scheduled jobs, the self-update, the Updates page data, and the health checks. |

@@ -94,6 +94,8 @@ export function systemdRunArgs(argv: readonly string[], env: Env, now: number, l
   const passed = Object.entries(env)
     .filter((entry): entry is [string, string] => PASSED_ENV.test(entry[0]) && !SECRET_NAME.test(entry[0]) && entry[1] !== undefined)
     .map(([name, value]) => `--setenv=${name}=${value}`);
-  const output = log !== undefined ? [`--property=StandardOutput=append:${log}`, `--property=StandardError=append:${log}`] : [];
+  // systemd expands `%` specifiers in a property value: `%%` keeps the path literal.
+  const file = log?.replaceAll("%", "%%");
+  const output = file !== undefined ? [`--property=StandardOutput=append:${file}`, `--property=StandardError=append:${file}`] : [];
   return ["--user", "--collect", "--quiet", `--unit=klyro-detached-${now}`, ...passed, ...output, "--", ...argv];
 }
