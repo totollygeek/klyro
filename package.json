@@ -2,6 +2,7 @@
   "name": "klyro",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "description": "Runs Claude Code sessions on your machine and takes GitHub issues from a brief to a merged pull request.",
   "type": "module",
   "bin": {
