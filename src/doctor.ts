@@ -20,6 +20,8 @@ import { readBuildStamp, short } from "./update.js";
 import { FrictionLog } from "./friction.js";
 import { systemClock } from "./clock.js";
 import { INSTALL_HINTS, SCANNERS, VERSION_ARGS } from "./quality/scan.js";
+import { DockerJanitor } from "./janitor/docker.js";
+import { formatBytes, readJanitorState } from "./janitor/janitor.js";
 import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triagePause } from "./triage-cost.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
@@ -112,6 +114,7 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
     ...(deps.root !== undefined ? [guard("klyro", () => checkFreshness(deps, deps.root as string))] : []),
     guard("triage", () => checkTriage(deps)),
     guard("sandbox", () => checkSandbox(deps)),
+    guard("disk", () => checkDisk(deps)),
     checkGitHub(deps),
     guard("branch protection", () => checkBranchProtection(deps)),
   ];
@@ -264,6 +267,34 @@ async function checkSandbox(deps: DoctorDeps): Promise<Omit<CheckResult, "name">
       : { status: "warn", detail: `${support.detail}; workers run with the guard and deny rules only (sessions.sandbox.whenUnavailable is "guard-only")` };
   }
   return { status: "ok", detail: support.detail };
+}
+
+/**
+ * Klyro's worktrees on disk as the janitor's last sweep measured them (no
+ * walk of the folders here), the worktrees it kept, and whether Docker
+ * answers. Warns when kept worktrees take more than janitor.warnGb.
+ */
+async function checkDisk(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  let janitor;
+  try {
+    janitor = (await loadConfig(deps.paths.configFile)).config.janitor;
+  } catch (error) {
+    if (error instanceof ConfigError) return { status: "warn", detail: "not checked: the config cannot be read" };
+    throw error;
+  }
+  const docker = (await new DockerJanitor(deps.run, []).probe()).detail;
+  if (!janitor.enabled) return { status: "ok", detail: `the janitor is off (janitor.enabled), so leftovers are not cleaned; ${docker}` };
+  const state = await readJanitorState(deps.paths.stateDir);
+  if (state.lastRun === undefined) return { status: "ok", detail: `no sweep yet (the clerk runs one; \`klyro janitor run\` now); ${docker}` };
+  const keptBytes = state.kept.reduce((sum, k) => sum + (k.bytes ?? 0), 0);
+  const swept = `${state.worktrees.count} worktrees, those not in use ${formatBytes(state.worktrees.bytes)} as of ${new Date(state.lastRun).toISOString()}; last sweep freed ${formatBytes(state.last.bytes)}; ${docker}`;
+  if (state.kept.length > 0 && keptBytes >= janitor.warnGb * 1e9) {
+    return {
+      status: "warn",
+      detail: `${state.kept.length} leftover worktree${state.kept.length === 1 ? "" : "s"} with work not on GitHub hold ${formatBytes(keptBytes)} (over janitor.warnGb); \`klyro janitor status\` lists them. ${swept}`,
+    };
+  }
+  return { status: "ok", detail: `${swept}${state.kept.length > 0 ? `; ${state.kept.length} kept with work not on GitHub (${formatBytes(keptBytes)})` : ""}` };
 }
 
 /** The sandbox probe and `claude --version` are kept this long: doctor runs on every Now page load. */

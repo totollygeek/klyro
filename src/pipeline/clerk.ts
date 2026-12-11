@@ -335,6 +335,8 @@ class TrackRun {
         this.report.notes.push(`${t}: ignored ${formatIssueRef(p.ref)} by ${p.author || "an unknown account"}; only your own PRs count`);
       }
     }
+    // The janitor reads these to tell a pushed branch after GitHub deletes it.
+    if (pulls.length > 0) this.state.pullHeads[t.toLowerCase()] = { at: this.now, heads: pulls.map((p) => p.headSha) };
     const open = pulls.find((p) => p.state === "open");
     const merged = pulls.find((p) => p.state === "merged");
 

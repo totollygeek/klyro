@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildSessionSettings,
@@ -27,6 +29,34 @@ describe("buildSessionSettings", () => {
     expect(deny).toContain("Edit(~/.npmrc)");
     // A single leading slash would anchor at the settings file's folder.
     expect(deny.filter((rule) => !rule.startsWith("Bash(")).every((rule) => /^(?:Read|Edit)\((?:~\/|\/\/)/.test(rule))).toBe(true);
+  });
+
+  it("keeps a worker from writing the config, attributes and hooks of Klyro's clones, but not their objects, refs or index", () => {
+    const deny = (buildSessionSettings({ ...base, role: "worker", sandbox: true, failIfUnavailable: true }).permissions as { deny: string[] }).deny;
+    const git = "//Users/me/.local/state/klyro/repos/*/*/.git";
+    for (const p of ["config", "config.worktree", "info/**", "hooks/**", "worktrees/*/config.worktree", "worktrees/*/gitdir", "worktrees/*/commondir"]) {
+      expect(deny).toContain(`Edit(${git}/${p})`);
+    }
+    const clone = deny.filter((rule) => rule.includes("/repos/"));
+    for (const writable of ["objects", "objects/**", "refs", "refs/**", "logs/**", "index", "HEAD", "packed-refs"]) {
+      expect(clone.some((rule) => rule.endsWith(`/.git/${writable})`) || rule.endsWith(`/worktrees/*/${writable})`))).toBe(false);
+    }
+    expect(deny).toContain(`Edit(${git}/objects/info/alternates)`);
+    // The worker's playbook never asks for a repo config write.
+    const skill = readFileSync(join(import.meta.dirname, "..", "plugin", "skills", "worker", "SKILL.md"), "utf8");
+    expect(skill).toContain("read-only to you");
+    expect(skill).not.toMatch(/`git config (?:--\S+ )*[\w.-]+ \S/);
+    // Behind a symlink, every Klyro path is denied by its real name too.
+    const linked = (
+      buildSessionSettings({ ...base, role: "worker", sandbox: true, failIfUnavailable: true, realPaths: { [base.stateDir]: "/private/state" } }).permissions as {
+        deny: string[];
+      }
+    ).deny;
+    for (const rule of ["Edit(//private/state/repos/*/*/.git/config)", `Edit(${git}/config)`, "Read(//private/state/passkey.json)", "Edit(//private/state/decisions/**)"]) {
+      expect(linked).toContain(rule);
+    }
+    const manager = (buildSessionSettings({ ...base, role: "manager", sandbox: false, failIfUnavailable: false }).permissions as { deny: string[] }).deny;
+    expect(manager.some((rule) => rule.includes("/repos/"))).toBe(false);
   });
 
   it("turns the worker's sandbox on with no way out, a strict allowlist the owner can extend, and credentials-bound commands excluded", () => {

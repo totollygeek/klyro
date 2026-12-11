@@ -131,6 +131,37 @@ export const configSchema = z.strictObject({
       searchSpacingMs: z.number().int().min(0).max(60_000).default(2_000),
     })
     .prefault({}),
+  janitor: z
+    .strictObject({
+      /**
+       * Clean up after workers: worktrees, `klyro/*` branches of merged or
+       * closed tickets, per-session files and the Docker resources workers
+       * made. Uncommitted or unpushed work is never removed, only reported.
+       */
+      enabled: z.boolean().default(true),
+      /** The clerk's run sweeps at most this often; `klyro janitor run` sweeps at once. */
+      intervalMinutes: z.number().int().min(10).max(24 * 60).default(60),
+      /** Remove the Docker containers, networks, volumes and images Klyro's workers made. */
+      docker: z.boolean().default(true),
+      /** A kept worktree (uncommitted or unpushed work) untouched this many days is reported to its track's manager. */
+      reportKeptAfterDays: z.number().int().min(1).max(365).default(7),
+      /** The Now page warns when kept worktrees take more than this many GB. */
+      warnGb: z.number().min(1).max(10_000).default(20),
+      /**
+       * Git-ignored folders and files a worktree may hold and still be removed:
+       * dependencies, builds and caches that come back from the repo. Names
+       * match a path segment; `*.ext` matches a file name's end. Any other
+       * ignored file (`.env`, `*.db`, `*.sqlite`...) keeps the worktree.
+       */
+      disposableIgnored: z
+        .array(z.string().min(1))
+        .default([
+          "node_modules", "dist", "build", "out", ".next", ".nuxt", "target", ".venv", "venv", "__pycache__", "coverage",
+          ".turbo", ".cache", ".parcel-cache", ".pytest_cache", ".mypy_cache", ".gradle", ".DS_Store", ".eslintcache",
+          "*.log", "*.tsbuildinfo", "*.pyc",
+        ]),
+    })
+    .prefault({}),
 });
 
 export type KlyroConfig = z.infer<typeof configSchema>;

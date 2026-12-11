@@ -339,6 +339,8 @@ describe("clerk", () => {
     expect(w.gh.issue("o/r#2").state).toBe("CLOSED");
     expect(w.labels("o/r#2")).toEqual(["klyro:done"]);
     expect((await w.log()).map((e) => e.type)).toEqual(["merged"]);
+    // The PR's head is kept for the janitor: the branch counts as pushed after GitHub deletes it.
+    expect((await new ClerkStateStore(join(w.dir, "clerk.json")).read()).pullHeads["o/r#2"]?.heads).toEqual([NEW_HEAD]);
   });
 
   describe("quality gate", () => {

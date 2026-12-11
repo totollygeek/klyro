@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { recordSent } from "../away.js";
-import { rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
@@ -92,6 +92,12 @@ export interface SessionServiceDeps {
    * for a worker the Bash sandbox (src/sessions/sandbox.ts).
    */
   readonly sandbox?: SandboxHost;
+  /**
+   * Runs once a worker is stopped, inside the sessions lock: the janitor's
+   * cleanup of what the session left (its files, and its Docker resources
+   * unless its worktree is kept). An error here never fails the stop.
+   */
+  readonly ended?: (record: SessionRecord, options: { readonly keepWorktree: boolean }) => Promise<void>;
   /**
    * With it, each session gets the owner's additions for its role, and loads
    * a generated plugin when a helper agent has a model or additions of the
@@ -338,6 +344,9 @@ export class SessionService {
     } catch {
       // A leftover record is older than the next start, so it does not count.
     }
+    if (session.record.role === "worker") {
+      await this.deps.ended?.(session.record, { keepWorktree: options.keepWorktree === true }).catch(() => undefined);
+    }
     return session;
   }
 
@@ -439,6 +448,8 @@ export class SessionService {
           // The folder the session started in; the guard keeps .env files outside it from the session.
           KLYRO_ROOT: input.cwd,
           ...(input.track !== undefined ? { KLYRO_TRACK: input.track } : {}),
+          // A worker's `docker compose` runs as a project named for it, so the janitor can find what it made.
+          ...(input.role === "worker" ? { COMPOSE_PROJECT_NAME: input.name } : {}),
           ...(this.deps.node !== undefined ? { KLYRO_NODE: this.deps.node } : {}),
         },
       });
@@ -482,10 +493,16 @@ async function sessionSettings(deps: SessionServiceDeps, name: string, role: Rol
       );
     }
   }
+  // Seatbelt matches real paths: a state or config folder behind a symlink is denied by both names.
+  const real = async (path: string) => {
+    const resolved = await realpath(path).catch(() => path);
+    return resolved !== path ? { [path]: resolved } : {};
+  };
   const settings = buildSessionSettings({
     role,
     stateDir,
     configDir: host.configDir,
+    realPaths: { ...(await real(stateDir)), ...(await real(host.configDir)) },
     sandbox,
     failIfUnavailable,
     allowDomains: config.sessions.network.allow,

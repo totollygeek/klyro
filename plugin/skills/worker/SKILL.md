@@ -21,6 +21,7 @@ You deliver one ticket as one pull request. The ticket and your worktree are in 
 - Never edit the brief. If it is wrong, tell the manager with `klyro worker ask "<what is wrong and why>"`, and carry on with what is unaffected.
 - A change in behaviour comes with a test that fails without it.
 - Run the repo's own lint, type and test commands before each push, chained with `&&`.
+- Docker: run compose as is; `COMPOSE_PROJECT_NAME` is already set to your session. Label anything you `docker run` or `docker build` with `--label klyro.session=$KLYRO_SESSION`. Stop your containers when a test run ends (`docker compose down -v`); never prune Docker as a whole. Klyro removes what is left once you stop.
 - Keep the PR small enough to review in one sitting. If it grows past about 1,000 changed lines, tell the manager with `klyro worker ask` before going on.
 
 ## 3. Open the PR
@@ -39,7 +40,7 @@ A PR must close exactly one ticket, or the clerk will not merge it.
 
 If an installed skill covers opening or describing a PR, open it through that skill. Keep `Closes <owner/repo>#<n>` on its own line and the two sections above outside any region the skill manages, as the Klyro rules' "Installed skills and plugins" says.
 
-Push with `klyro worker push` (after a rebase, `klyro worker push --force-with-lease`), never `git push`. It pushes only your current branch, to origin's GitHub repo, over HTTPS with the GitHub CLI's sign-in, outside the sandbox and without the repo's git hooks. So first run the checks the repo's pre-push hook runs (read `.husky/pre-push` or `.git/hooks/pre-push`; usually the build or tests) as their own command, and push only when they pass. Fetch with `klyro worker fetch`, then rebase as its own command.
+Push with `klyro worker push` (after a rebase, `klyro worker push --force-with-lease`), never `git push`. It pushes only your current branch, to origin's GitHub repo, over HTTPS with the GitHub CLI's sign-in, outside the sandbox and without the repo's git hooks. So first run the checks the repo's pre-push hook runs (read `.husky/pre-push` or `.git/hooks/pre-push`; usually the build or tests) as their own command, and push only when they pass. Fetch with `klyro worker fetch`, then rebase as its own command. The repo's git config, `.git/info` and `.git/hooks` are read-only to you, so never run `git config` to change a setting; pass it for one command with `git -c key=value`, and make branches with `--no-track`.
 
 Run `gh` and `klyro` as their own commands, not after `cd` or `&&` and with no `VAR=value` in front: only then do they run outside the sandbox with their credentials. A body file you pass to `gh` (`--body-file`, `-F`) must be in your worktree, named plainly; delete it afterwards.
 

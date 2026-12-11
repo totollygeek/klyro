@@ -199,7 +199,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [
     new RegExp(`${GIT}config\\b(?=.*\\s--(?:global|system)(?=\\s|$))(?!.*\\s(?:--get\\S*|--list|-l)(?=\\s|$))`),
-    "A session never changes the owner's global git config; set what the repo needs with `git config` inside the worktree.",
+    "A session never changes the owner's global git config; pass a setting for one command with `git -c key=value` (a worker's repo config is read-only).",
   ],
   [
     new RegExp(`${START}(?:npm|pnpm|yarn)\\s+(?:config\\s+(?:set|edit|delete)|set|login|adduser|logout|token)\\b`),
@@ -293,7 +293,7 @@ const WORKER_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}klyro\\s+decision\\s+(?:post|withdraw)\\b`), "A worker asks through its manager: `klyro worker ask \"<question>\"`."],
   [new RegExp(`${START}klyro\\s+session\\s+(?:choose|send)\\b`), "A worker never answers another session's prompts; its manager does."],
   [
-    new RegExp(`${START}klyro\\s+(?:track\\s+(?:add|remove|set)|config|away|remote|install|uninstall|update|decision|passkey|ticket|session|runner|clerk|role)\\b`),
+    new RegExp(`${START}klyro\\s+(?:track\\s+(?:add|remove|set)|config|away|remote|install|uninstall|update|decision|passkey|ticket|session|runner|clerk|role|janitor)\\b`),
     "A worker runs only `klyro worker`, `klyro brief show`, `klyro events`, `klyro friction`, `klyro check` and `klyro track list`; switches, away mode, remote access, the jobs and decisions are the owner's and the manager's.",
   ],
 ];

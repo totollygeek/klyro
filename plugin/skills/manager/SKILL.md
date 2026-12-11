@@ -46,6 +46,7 @@ It blocks, costing nothing, until events arrive, then prints them and exits. Han
 | `worker-waiting` | A worker waits on a Claude Code prompt in its own screen. Read it (`klyro session peek <session>`) and clear it (see "Answering workers"). |
 | `worker-idle` | A worker ended its turn while its ticket has no ready PR. Peek at its last lines, then tell it what to do next with `klyro session send`. |
 | `worker-quiet` | A worker wrote nothing for over 10 minutes without ending its turn: maybe a hung command. Peek at it; if a command hangs, send it a message to stop and retry, or tell the owner. |
+| `worktree-kept` | The janitor keeps a finished or idle ticket's worktree because it holds uncommitted or unpushed work, untouched for days. If a worker should push it, start one only if the owner asked; otherwise tell the owner once, with the path. |
 
 Each `worker-*` event comes once per cause. If the cause is still there 20 minutes later, or you are not listening, Klyro raises it to the owner on the Now page, so clear it promptly.
 

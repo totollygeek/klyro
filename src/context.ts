@@ -33,6 +33,7 @@ import type { RolesView } from "./web/shared.js";
 import { WebViews } from "./web/views.js";
 import { UpdatesService } from "./updates.js";
 import { CLONE_ROOT } from "./root.js";
+import { cleanEndedSession, Janitor } from "./janitor/janitor.js";
 
 export interface ContextDeps {
   readonly env: Env;
@@ -167,6 +168,7 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     node: process.execPath,
     roles: { configDir: deps.paths.configDir, bin: fileURLToPath(new URL("./bin.js", import.meta.url)) },
     ...withKeepAwake(deps),
+    ended: (record, options) => cleanEndedSession({ run: deps.run, stateDir: deps.paths.stateDir, config: config.janitor, clock }, record, options),
     sandbox: {
       configDir: deps.paths.configDir,
       // Probed once, when the first worker starts: the OS sandbox and Claude Code's version.
@@ -264,4 +266,21 @@ export async function createClerk(deps: ContextDeps, options: { dryRun?: boolean
     clock,
     ...(options.dryRun ? { dryRun: true } : {}),
   });
+}
+
+/** The janitor, with the sessions and the clerk's last read of the tickets; it needs no GitHub sign-in. */
+export async function createJanitor(deps: ContextDeps): Promise<{ janitor: Janitor; config: KlyroConfig }> {
+  const clock = deps.clock ?? systemClock;
+  const { config } = await loadConfig(deps.paths.configFile);
+  const janitor = new Janitor({
+    run: deps.run,
+    stateDir: deps.paths.stateDir,
+    clock,
+    config: config.janitor,
+    sessions: await createSessionService(deps),
+    registry: new SessionRegistry(join(deps.paths.stateDir, "sessions.json")),
+    clerkState: () => new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")).read(),
+    events: eventBus(deps),
+  });
+  return { janitor, config };
 }

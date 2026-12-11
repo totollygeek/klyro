@@ -64,7 +64,10 @@ import type { Role } from "./registry.js";
  * then run code outside the sandbox. Git reaches GitHub only through
  * `klyro worker push` and `klyro worker fetch`, which pin the URL, the
  * protocol and the hooks. Worker deny rules (WORKER_DENY) and the plugin's
- * guard close the rest of those excluded commands' options.
+ * guard close the rest of those excluded commands' options. Worker `Edit`
+ * denies on Klyro's clones (CLONE_PROTECTED) keep the shared `.git`'s
+ * config, attributes and hooks out of a sandboxed command's reach, since
+ * Klyro runs git on that clone outside the sandbox.
  *
  * The guard hooks fail open: a hook that crashes or cannot start lets the
  * tool call run (Claude Code treats any exit other than 2 as a non-blocking
@@ -95,6 +98,29 @@ export const CREDENTIAL_PATHS: readonly string[] = [
 
 /** Files a worker may read but must never change: a token in them reaches every later build. */
 const PROTECTED_WRITES: readonly string[] = ["~/.npmrc", "~/.yarnrc.yml", "~/.gitconfig", "~/.config/git"];
+
+/**
+ * Files in the shared `.git` of Klyro's clones (`<state>/repos/<owner>/<repo>`)
+ * that a worker must not write: each can name a program (a filter, hook,
+ * fsmonitor) that git, run outside the sandbox by Klyro's janitor or
+ * worktree setup, would then start as the owner, or point git elsewhere.
+ * Objects, refs, logs, the index, HEAD and packed-refs stay writable:
+ * committing needs them.
+ */
+export const CLONE_PROTECTED: readonly string[] = [
+  "config",
+  "config.worktree",
+  "commondir",
+  "info",
+  "info/**",
+  "hooks",
+  "hooks/**",
+  "objects/info/alternates",
+  "objects/info/http-alternates",
+  "worktrees/*/config.worktree",
+  "worktrees/*/gitdir",
+  "worktrees/*/commondir",
+];
 
 /** Hosts a worker's sandboxed commands can reach: GitHub and the package registries. */
 export const DEFAULT_ALLOWED_DOMAINS: readonly string[] = [
@@ -209,6 +235,7 @@ export const WORKER_DENY: readonly string[] = [
   "Bash(klyro runner*)",
   "Bash(klyro clerk*)",
   "Bash(klyro role *)",
+  "Bash(klyro janitor*)",
 ];
 
 export interface SessionSettingsInput {
@@ -223,15 +250,18 @@ export interface SessionSettingsInput {
   readonly allowDomains: readonly string[];
   /** Folders the owner added (`sessions.sandbox.writable`). */
   readonly writable: readonly string[];
+  /** `stateDir` and `configDir` mapped to their real paths, where a symlink makes them differ. */
+  readonly realPaths?: Readonly<Record<string, string>>;
 }
 
 /** The settings JSON passed to `claude --settings` for one session. */
 export function buildSessionSettings(input: SessionSettingsInput): Record<string, unknown> {
+  // Each Klyro path by the name it was given and, behind a symlink, by its real one: the sandbox matches real paths.
+  const both = (dir: string) => unique([dir, input.realPaths?.[dir] ?? dir]).map(trimSlash);
+  const states = both(input.stateDir);
   const klyroSecrets = [
-    `//${trimSlash(input.stateDir)}/decisions/**`,
-    `//${trimSlash(input.stateDir)}/passkey.json`,
-    `//${trimSlash(input.stateDir)}/clerk.json`,
-    `//${trimSlash(input.configDir)}/**`,
+    ...states.flatMap((d) => [`//${d}/decisions/**`, `//${d}/passkey.json`, `//${d}/clerk.json`]),
+    ...both(input.configDir).map((d) => `//${d}/**`),
   ];
   const credentials = CREDENTIAL_PATHS.flatMap((p) => [p, `${p}/**`]);
   const deny = [
@@ -243,6 +273,7 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     // The generated plugin copies (src/roles.ts) hold the hooks every later session runs.
     `Edit(//${trimSlash(input.stateDir)}/role-plugin/**)`,
     ...(input.role === "worker" ? WORKER_DENY : []),
+    ...(input.role === "worker" ? states.flatMap((d) => CLONE_PROTECTED.map((p) => `Edit(//${d}/repos/*/*/.git/${p})`)) : []),
   ];
   if (!input.sandbox) return { permissions: { deny } };
   return {

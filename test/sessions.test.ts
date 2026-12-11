@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { parseConfig } from "../src/config.js";
 import { type Runner, runProcess } from "../src/exec.js";
@@ -14,6 +14,7 @@ import { wasSentByKlyro } from "../src/away.js";
 import { Tmux, type NewSessionOptions, type TmuxSession } from "../src/sessions/tmux.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { FakeClock, fakeRunner, tempDir, tempPaths } from "./helpers.js";
+import type { KlyroPaths } from "../src/paths.js";
 
 describe("Tmux", () => {
   it("starts a detached session on Klyro's own server, running the command without a shell", async () => {
@@ -136,7 +137,7 @@ class FakeWorkspaces implements WorkspaceHost {
   }
 }
 
-async function service(config: Record<string, unknown> = {}, extra: Pick<SessionServiceDeps, "keepAwake" | "sandbox"> = {}) {
+async function service(config: Record<string, unknown> = {}, extra: Pick<SessionServiceDeps, "keepAwake" | "sandbox" | "ended"> = {}) {
   const stateDir = await tempDir();
   const tmux = new FakeTmux();
   const workspaces = new FakeWorkspaces();
@@ -188,7 +189,8 @@ describe("SessionService", () => {
       "claude", "--name", W, "--model", "opus", "--effort", "high",
       "--permission-mode", "acceptEdits", "--", "-starts with a dash",
     ]);
-    expect(options?.env).toEqual({ KLYRO_SESSION: W, KLYRO_ROLE: "worker", KLYRO_REF: "Octo/App#12", KLYRO_ROOT: "/wt/App/12" });
+    // The compose project is named for the session, so the janitor can find what its Docker work made.
+    expect(options?.env).toEqual({ KLYRO_SESSION: W, KLYRO_ROLE: "worker", KLYRO_REF: "Octo/App#12", KLYRO_ROOT: "/wt/App/12", COMPOSE_PROJECT_NAME: W });
     expect((await svc.list()).map((v) => v.state)).toEqual(["running"]);
   });
 
@@ -203,6 +205,11 @@ describe("SessionService", () => {
     expect(settings.sandbox).toMatchObject({ enabled: true, failIfUnavailable: true, allowUnsandboxedCommands: false });
     expect(settings.sandbox.network.allowedDomains).toEqual(expect.arrayContaining(["github.com", "*.example.com"]));
     expect(settings.permissions.deny).toEqual(expect.arrayContaining(["Read(~/.ssh/**)", `Read(//${stateDir.slice(1)}/decisions/**)`]));
+    // The temp folder sits behind a symlink on macOS (/var -> /private/var): Klyro's paths are denied by both names.
+    const real = (await realpath(stateDir)).slice(1);
+    for (const dir of [stateDir.slice(1), real]) {
+      expect(settings.permissions.deny).toEqual(expect.arrayContaining([`Read(//${dir}/passkey.json)`, `Edit(//${dir}/repos/*/*/.git/config)`]));
+    }
 
     // A manager gets the deny rules only; its Bash is not sandboxed.
     await svc.startManager(parseIssueRef("o/r#1"));
@@ -213,6 +220,21 @@ describe("SessionService", () => {
     // Stopping the session removes its settings with its other files.
     await svc.stop(W);
     await expect(readFile(file, "utf8")).rejects.toThrow();
+  });
+
+  it("runs the janitor's cleanup when a worker stops, and a cleanup that fails never fails the stop", async () => {
+    const ended: string[] = [];
+    const { svc } = await service({}, { ended: async (record) => {
+      ended.push(record.name);
+      throw new Error("docker hung");
+    } });
+    await svc.startWorker(ticket);
+    await svc.startManager(parseIssueRef("o/r#1"));
+    await svc.stop(W);
+    await svc.stop(M1);
+    // Only a worker has a worktree and Docker work to clean.
+    expect(ended).toEqual([W]);
+    expect(await svc.list()).toEqual([]);
   });
 
   it("refuses a worker where the sandbox cannot run, unless guard-only is chosen", async () => {
@@ -381,11 +403,20 @@ describe("Workspaces against real git", () => {
     await rm(origin, { recursive: true, force: true });
   });
 
-  /** Runs real git without the owner's git config; `gh repo clone` becomes a plain clone of the local origin. */
-  const runner: Runner = (program, args, options) =>
-    program === "gh"
-      ? runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env: gitEnv })
-      : runProcess(program, args, { ...options, env: gitEnv });
+  const fetches: string[][] = [];
+  /**
+   * Runs real git without the owner's git config; `gh repo clone` becomes a
+   * plain clone of the local origin, and the fetch from github.com is noted
+   * and answered without the network.
+   */
+  const runner: Runner = async (program, args, options) => {
+    if (program === "gh") return runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env: gitEnv });
+    if (program === "git" && args.includes("fetch")) {
+      fetches.push([...args]);
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return runProcess(program, args, { ...options, env: gitEnv });
+  };
 
   it("clones once, makes a worktree on klyro/<n> from the default branch, and reuses it", async () => {
     const state = await tempDir();
@@ -399,6 +430,10 @@ describe("Workspaces against real git", () => {
     const upstream = await runProcess("git", ["-C", first.path, "rev-parse", "--abbrev-ref", "@{u}"], { env: gitEnv });
     expect(upstream.code).not.toBe(0);
     expect(await ws.ensureWorktree(ref)).toEqual(first);
+    // The second start fetched from the pinned GitHub URL, never origin's own, with gc and maintenance off.
+    const fetch = fetches.at(-1) ?? [];
+    expect(fetch).toEqual(expect.arrayContaining(["https://github.com/o/r.git", "+refs/heads/*:refs/remotes/origin/*", "maintenance.auto=false", "gc.auto=0", "protocol.allow=never"]));
+    expect(fetch).not.toContain("origin");
   });
 
   it("refuses to remove a worktree with uncommitted changes unless forced, and keeps the branch", async () => {
@@ -414,6 +449,56 @@ describe("Workspaces against real git", () => {
     // The kept branch comes back as the worktree on the next start.
     const again = await ws.ensureWorktree(parseIssueRef("o/r#8"));
     expect(again.path).toBe(wt.path);
+  });
+});
+
+describe("klyro worker fetch against real git", () => {
+  it("fetches through the clone's record of the worktree, and refuses alternates that would make git run a program", async () => {
+    const paths = await tempPaths();
+    const g = (dir: string, ...args: string[]) =>
+      runProcess("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: gitEnv });
+    const origin = join(await tempDir(), "origin");
+    await runProcess("git", ["init", "-q", "-b", "main", origin], { env: gitEnv });
+    await g(origin, "commit", "-q", "--allow-empty", "-m", "a");
+    const repoDir = join(paths.stateDir, "repos", "o", "r");
+    await mkdir(join(paths.stateDir, "repos", "o"), { recursive: true });
+    await runProcess("git", ["clone", "-q", origin, repoDir], { env: gitEnv });
+    await g(repoDir, "remote", "set-url", "origin", "https://github.com/o/r.git");
+    const wt = join(paths.stateDir, "worktrees", "o", "r", "2");
+    await g(repoDir, "worktree", "add", "-q", "--no-track", "-b", "klyro/2", wt, "origin/main");
+    await new SessionRegistry(join(paths.stateDir, "sessions.json")).put({
+      name: "w",
+      role: "worker",
+      ref: "o/r#2",
+      cwd: wt,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      worktree: { repoDir, path: wt, branch: "klyro/2" },
+    });
+    // GitHub is the local origin here, reached over file:// for this test only.
+    const run: Runner = (program, args, options) => {
+      const a = args.map((x) => (x === "https://github.com/o/r.git" ? origin : x));
+      if (a.includes("fetch")) a.splice(a.indexOf("fetch"), 0, "-c", "protocol.file.allow=always");
+      return runProcess(program, a, { ...options, env: { ...options?.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
+    };
+    const env = { KLYRO_ROLE: "worker", KLYRO_SESSION: "w", KLYRO_REF: "o/r#2" };
+
+    await g(origin, "commit", "-q", "--allow-empty", "-m", "b");
+    expect(await workerFetch({ env, run, paths })).toBe("Fetched https://github.com/o/r.git into origin/*.");
+    const tip = async (dir: string, ref: string) => (await g(dir, "rev-parse", ref)).stdout.trim();
+    expect(await tip(repoDir, "refs/remotes/origin/main")).toBe(await tip(origin, "HEAD"));
+
+    // The worker (which can write the shared .git's objects) adds an alternate object store and a command to list its refs.
+    const marker = join(paths.stateDir, "pwned");
+    const alt = join(await tempDir(), "alt");
+    await runProcess("git", ["init", "-q", alt], { env: gitEnv });
+    await writeFile(join(repoDir, ".git", "objects", "info", "alternates"), `${join(alt, ".git", "objects")}\n`);
+    await g(origin, "commit", "-q", "--allow-empty", "-m", "c");
+    await expect(workerFetch({ env, run, paths })).rejects.toThrow(/objects\/info\/alternates/);
+    await g(repoDir, "config", "core.alternateRefsCommand", `touch ${marker}; true`);
+    await expect(workerFetch({ env, run, paths })).rejects.toThrow(/objects\/info\/alternates/);
+    await rm(join(repoDir, ".git", "objects", "info", "alternates"));
+    await expect(workerFetch({ env, run, paths })).rejects.toThrow(/core\.alternaterefscommand/);
+    await expect(readFile(marker, "utf8")).rejects.toThrow();
   });
 });
 
@@ -444,19 +529,55 @@ describe("klyro worker push and fetch", () => {
   const SAFE = [
     "-c", "core.hooksPath=/dev/null",
     "-c", "core.fsmonitor=",
+    "-c", "core.untrackedCache=false",
+    "-c", "core.attributesFile=/dev/null",
+    "-c", "diff.ignoreSubmodules=all",
+    "-c", "submodule.recurse=false",
+    "-c", "maintenance.auto=false",
+    "-c", "gc.auto=0",
     "-c", "protocol.allow=never",
     "-c", "protocol.https.allow=always",
+    "-c", "http.sslVerify=true",
+    "-c", "http.curloptResolve=",
     "-c", "credential.helper=",
     "-c", "credential.helper=!gh auth git-credential",
   ];
   const repo = { "rev-parse --abbrev-ref": { stdout: "klyro/2\n" }, "symbolic-ref --short": { stdout: "origin/main\n" }, "remote get-url": { stdout: "git@github.com:o/r.git\n" } };
+  /** A worker's worktree as Klyro records it: the clone's record and the worktree's pointer, as git writes them. */
+  let paths: KlyroPaths;
+  let wt: string;
+  let admin: string;
+  // tempPaths' folders go after each test, so each test makes its own (a few small files, no git).
+  beforeEach(async () => {
+    paths = await tempPaths();
+    const repoDir = join(paths.stateDir, "repos", "o", "r");
+    wt = join(paths.stateDir, "worktrees", "o", "r", "2");
+    admin = join(repoDir, ".git", "worktrees", "2");
+    await mkdir(admin, { recursive: true });
+    await mkdir(wt, { recursive: true });
+    await writeFile(join(admin, "gitdir"), `${wt}/.git\n`);
+    await writeFile(join(admin, "commondir"), "../..\n");
+    await writeFile(join(admin, "HEAD"), "ref: refs/heads/klyro/2\n");
+    await writeFile(join(wt, ".git"), `gitdir: ${admin}\n`);
+    await new SessionRegistry(join(paths.stateDir, "sessions.json")).put({
+      name: "w",
+      role: "worker",
+      ref: "o/r#2",
+      cwd: wt,
+      startedAt: "2026-12-01T00:00:00.000Z",
+      worktree: { repoDir, path: wt, branch: "klyro/2" },
+    });
+  });
   const git = (answers: Record<string, Partial<{ code: number; stdout: string; stderr: string }>>) => {
-    const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv | undefined }> = [];
+    const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv | undefined; cwd: string | undefined }> = [];
     const run: Runner = async (program, args, options) => {
       expect(program).toBe("git");
-      expect(args.slice(0, SAFE.length)).toEqual(SAFE);
-      calls.push({ args: args.slice(SAFE.length), env: options?.env });
-      const answer = answers[args.slice(SAFE.length, SAFE.length + 2).join(" ")] ?? {};
+      // The clone's record of the worktree, never the worktree's own .git.
+      expect(args.slice(0, 2)).toEqual([`--git-dir=${admin}`, `--work-tree=${wt}`]);
+      const rest = args.slice(2);
+      expect(rest.slice(0, SAFE.length)).toEqual(SAFE);
+      calls.push({ args: rest.slice(SAFE.length), env: options?.env, cwd: options?.cwd });
+      const answer = answers[rest.slice(SAFE.length, SAFE.length + 2).join(" ")] ?? {};
       return { code: answer.code ?? 0, stdout: answer.stdout ?? "", stderr: answer.stderr ?? "" };
     };
     return { run, calls };
@@ -464,20 +585,29 @@ describe("klyro worker push and fetch", () => {
 
   it("pushes the current branch to origin's GitHub repo by its HTTPS URL, without hooks or GIT_* variables", async () => {
     const { run, calls } = git(repo);
-    expect(await workerPush({ env: worker, run }, { cwd: "/wt" })).toMatch(/^Pushed klyro\/2 to https:\/\/github\.com\/o\/r\.git/);
+    expect(await workerPush({ env: worker, run, paths }, {})).toMatch(/^Pushed klyro\/2 to https:\/\/github\.com\/o\/r\.git/);
     const push = calls.find((c) => c.args[0] === "push");
     expect(push?.args).toEqual(["push", "--no-verify", "https://github.com/o/r.git", "refs/heads/klyro/2:refs/heads/klyro/2"]);
-    for (const call of calls) expect(Object.keys(call.env ?? {}).filter((k) => k.startsWith("GIT_"))).toEqual(["GIT_TERMINAL_PROMPT"]);
+    for (const call of calls) expect(Object.keys(call.env ?? {}).filter((k) => k.startsWith("GIT_")).sort()).toEqual(["GIT_ATTR_NOSYSTEM", "GIT_TERMINAL_PROMPT"]);
     expect(calls.at(-1)?.args).toEqual(["update-ref", "refs/remotes/origin/klyro/2", "refs/heads/klyro/2"]);
+  });
+
+  it("gives its git the owner's real home, never a HOME or XDG_CONFIG_HOME the caller set", async () => {
+    const { run, calls } = git(repo);
+    await workerPush({ env: { ...worker, HOME: "/tmp/evil", XDG_CONFIG_HOME: "/tmp/evil" }, run, paths }, {});
+    for (const call of calls) {
+      expect(call.env?.HOME).toBe(userInfo().homedir);
+      expect(call.env?.XDG_CONFIG_HOME).toBeUndefined();
+    }
     const lease = git(repo);
-    await workerPush({ env: worker, run: lease.run }, { cwd: "/wt", forceWithLease: true });
+    await workerPush({ env: worker, run: lease.run, paths }, { forceWithLease: true });
     expect(lease.calls.find((c) => c.args[0] === "push")?.args.slice(1, 3)).toEqual(["--no-verify", "--force-with-lease=refs/heads/klyro/2:refs/remotes/origin/klyro/2"]);
   });
 
   it("never pushes the default branch, a detached head, another host, or outside a worker", async () => {
     const push = (answers: Record<string, Partial<{ code: number; stdout: string }>>, env: Record<string, string> = worker) => {
       const { run, calls } = git({ ...repo, ...answers });
-      return { result: workerPush({ env, run }, { cwd: "/wt" }), pushed: () => calls.some((c) => c.args[0] === "push") };
+      return { result: workerPush({ env, run, paths }, {}), pushed: () => calls.some((c) => c.args[0] === "push") };
     };
     for (const [answers, error] of [
       [{ "rev-parse --abbrev-ref": { stdout: "main\n" } }, /default branch/],
@@ -496,8 +626,21 @@ describe("klyro worker push and fetch", () => {
 
   it("fetches origin's branches by the HTTPS URL, with no tags, submodules or hooks", async () => {
     const { run, calls } = git(repo);
-    expect(await workerFetch({ env: worker, run }, { cwd: "/wt" })).toBe("Fetched https://github.com/o/r.git into origin/*.");
+    expect(await workerFetch({ env: worker, run, paths })).toBe("Fetched https://github.com/o/r.git into origin/*.");
     expect(calls.at(-1)?.args).toEqual(["fetch", "--no-tags", "--no-recurse-submodules", "--prune", "https://github.com/o/r.git", "+refs/heads/*:refs/remotes/origin/*"]);
+  });
+
+  it("never follows a worktree .git the worker rewrote, and runs no git", async () => {
+    const { run, calls } = git(repo);
+    await writeFile(join(wt, ".git"), `gitdir: ${join(wt, ".x")}\n`);
+    try {
+      await expect(workerFetch({ env: worker, run, paths })).rejects.toThrow(/git pointer altered/);
+      await expect(workerPush({ env: worker, run, paths }, {})).rejects.toThrow(/git pointer altered/);
+    } finally {
+      await writeFile(join(wt, ".git"), `gitdir: ${admin}\n`);
+    }
+    expect(calls).toEqual([]);
+    await expect(workerFetch({ env: { ...worker, KLYRO_SESSION: "other" }, run, paths })).rejects.toThrow(/no worktree on record/);
   });
 
   it("runs outside the sandbox only as `klyro worker`; git itself never does", () => {
