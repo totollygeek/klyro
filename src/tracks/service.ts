@@ -15,7 +15,7 @@ import {
 } from "../github/issues.js";
 import { type Brief, BriefMarkerError, briefHash, extractBrief, parseBrief, withBrief } from "../tickets/brief.js";
 import type { ReviewRecord } from "../tickets/review.js";
-import { readStatus } from "../tickets/status.js";
+import { isTicketStatus, readStatus, STATUSES } from "../tickets/status.js";
 import type { SearchCache, SearchResult } from "../github/search-cache.js";
 import type { Track } from "../tickets/model.js";
 import { formatIssueRef, type IssueRef } from "../tickets/ref.js";
@@ -94,6 +94,38 @@ export class TrackService {
 
   setStatus(ref: IssueRef, status: TicketStatus, options: SetStatusOptions = {}): Promise<void> {
     return setTicketStatus(this.deps.client, ref, status, options);
+  }
+
+  /**
+   * Sets a ticket's status as the owner does (`klyro ticket status` and the
+   * web page), with the checks readying needs: a worker can only deliver a
+   * ticket whose brief says what to do, and a new ticket needs what
+   * `klyro brief write --ready` needs. A ticket sent back to ready from later
+   * on keeps the brief it was worked on.
+   */
+  async setStatusChecked(ref: IssueRef, status: string): Promise<TicketStatus> {
+    if (!isTicketStatus(status)) throw new Error(`"${status}" is not a status; use one of ${STATUSES.join(", ")}`);
+    if (status === "ready") {
+      const brief = await this.readBrief(ref);
+      const name = formatIssueRef(ref);
+      if (brief.brief === undefined) {
+        throw new Error(
+          brief.text === undefined ? `${name} has no brief; write one with \`klyro brief write ${name} --file <file> --reviewed <record> --ready\`` : `${name}: ${brief.problem}`,
+        );
+      }
+      if (brief.status === "new") {
+        parseBrief(brief.text ?? "", "write");
+        if (brief.review !== "current") {
+          throw new Error(
+            `${name}'s brief is not reviewed${
+              brief.review === "stale" ? " (it changed after its review)" : brief.review === "untrusted" ? " (someone other than the owner last edited the issue)" : ""
+            }; ` + `check and review it (the klyro:brief skill), then \`klyro brief write ${name} --file <file> --reviewed <record> --ready\``,
+          );
+        }
+      }
+    }
+    await this.setStatus(ref, status);
+    return status;
   }
 
   /**

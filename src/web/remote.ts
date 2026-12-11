@@ -11,8 +11,11 @@ import type { UpdatesService } from "../updates.js";
 import { apiPath, assertHandlers, type Handlers, openApiText, STREAMED } from "./api.js";
 import type { LiveFeed } from "./feed.js";
 import type { answerBody, challengeBody, passkeyOptionsBody, registerBody, settingsBody, signChallengeBody, updateRunBody } from "./schemas.js";
-import { close, DEFAULT_UI_DIR, dispatch, HttpError, listen, redirect, refuseUpgrade, SECURITY_HEADERS, send, serveApp } from "./server.js";
+import { close, DEFAULT_UI_DIR, dispatch, HttpError, listen, redirect, refuseUpgrade, SECURITY_HEADERS, send, serveApp, withdraw } from "./server.js";
 import type { SessionTerminals } from "./terminal.js";
+import type { awayBody, withdrawBody } from "./schemas-actions.js";
+import type { AwayControl } from "./actions.js";
+import { actionCommand } from "./shared-actions.js";
 import type { WebViews } from "./views.js";
 
 /** The only pages of the React app served over Tailscale. */
@@ -32,6 +35,8 @@ export interface RemoteServerDeps {
   readonly feed?: LiveFeed;
   /** Sessions' screens, read-only; the terminal's WebSocket and typing are never served here. */
   readonly terminal?: Pick<SessionTerminals, "screen">;
+  /** Away mode; absent, its routes answer 404. */
+  readonly away?: AwayControl;
   readonly clock: Clock;
   /** The loopback port tailscale serve proxies to (`remote.port`); 0 picks one (tests). */
   readonly port: number;
@@ -245,6 +250,17 @@ function remoteHandlers(deps: RemoteServerDeps, signer: Signer): Handlers {
       await signer.verifyAction({ kind: "update" }, assertionOf(body as z.infer<typeof updateRunBody>, "an update"));
       await updates.start();
       return updates.view();
+    },
+    postDecisionWithdraw: async ({ params, body }) => withdraw(deps.inbox, params.id ?? "", (body as z.infer<typeof withdrawBody>).reason),
+    getAway: async () => {
+      if (deps.away === undefined) throw new HttpError(404, "not found");
+      return deps.away.view();
+    },
+    postAway: async ({ body }) => {
+      if (deps.away === undefined) throw new HttpError(404, "not found");
+      const { on, assertion } = body as z.infer<typeof awayBody>;
+      await signer.verifyAction({ kind: "away", on }, assertionOf({ assertion }, "turning away mode on or off"));
+      return { command: actionCommand({ kind: "away", on }), away: await deps.away.set(on) };
     },
     postSignChallenge: async ({ body }) => signer.actionOptions((body as z.infer<typeof signChallengeBody>).action as SignedAction),
     postPasskeyOptions: async ({ body }) => {

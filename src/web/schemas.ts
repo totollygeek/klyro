@@ -15,6 +15,7 @@ import {
   type UpdatesView,
   WEB_CONFIG_KEYS,
 } from "./shared.js";
+import { awayAction, ownerActionSchema } from "./schemas-actions.js";
 
 /**
  * The API's bodies and answers as zod schemas: the server parses requests
@@ -41,13 +42,16 @@ const sessionRow = z
     track: z.string().optional(),
   })
   .meta({ id: "SessionRow" });
-const health = z.strictObject({ name: z.string(), status: z.enum(["ok", "warn", "fail"]), detail: z.string() }).meta({ id: "HealthItem" });
+const health = z
+  .strictObject({ name: z.string(), status: z.enum(["ok", "warn", "fail"]), detail: z.string(), actions: z.array(ownerActionSchema).optional() })
+  .meta({ id: "HealthItem" });
 const need = z
   .strictObject({
     kind: z.enum(["decision", "held", "session", "ticket", "health"]),
     text: z.string(),
     link: z.string().optional(),
     command: z.string().optional(),
+    actions: z.array(ownerActionSchema).optional(),
   })
   .meta({ id: "NeedItem" });
 const card = z
@@ -67,6 +71,7 @@ const board = z
     title: z.string(),
     url: z.string(),
     paused: z.boolean(),
+    requireSignature: z.boolean(),
     fresh: z.boolean(),
     fetchedAt: iso.optional(),
     error: z.string().optional(),
@@ -272,7 +277,7 @@ export const updateRunBody = z.strictObject({ assertion: webauthnResponse.option
 /** What a remote device asks to sign before a signed settings change or update. */
 export const signChallengeBody = z
   .strictObject({
-    action: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("settings"), change: settingsChange }), z.strictObject({ kind: z.literal("update") })]),
+    action: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("settings"), change: settingsChange }), z.strictObject({ kind: z.literal("update") }), awayAction]),
   })
   .meta({ id: "SignChallengeRequest" });
 /** Registering a passkey; over Tailscale, `code` is the one-time code from `klyro remote enroll`. */

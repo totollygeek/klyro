@@ -24,6 +24,7 @@ import {
   type TicketStatusName,
   type TrackBoard,
 } from "./shared.js";
+import type { OwnerAction } from "./shared-actions.js";
 
 /** A track read from GitHub is reused this long, so a page left open does not use up the GraphQL limit. */
 export const TRACK_TTL_MS = 60_000;
@@ -82,22 +83,30 @@ export class WebViews {
     for (const s of sessions.rows) {
       // The triage waiting or quiet; a manager's shows through its health check below.
       if (s.role !== "triage" || s.activity === undefined || !OWNER_NOW.has(s.activity.state)) continue;
-      needsYou.push({ kind: "session", text: `${s.name} is ${activityText(s.activity, now)}. Attach and answer it.`, command: s.attach });
+      needsYou.push({ kind: "session", text: `${s.name} is ${activityText(s.activity, now)}. Answer it.`, actions: sessionActions(s.name, ["open-terminal", "peek", "send"]) });
     }
     for (const board of boards) {
       if (board.error !== undefined) needsYou.push({ kind: "health", text: `${board.ref} could not be read: ${board.error}`, link: board.url });
-      for (const t of board.columns.held) needsYou.push({ kind: "held", text: `${t.ref} waits for your merge approval: ${t.title}`, link: "/decisions" });
+      for (const t of board.columns.held) {
+        needsYou.push({
+          kind: "held",
+          text: `${t.ref} waits for your merge approval: ${t.title}`,
+          link: "/decisions",
+          // Without the passkey switch an unsigned go-ahead counts; with it, only the signed answer on Decisions does.
+          ...(board.requireSignature ? {} : { actions: [{ id: "approve-merge", label: "Approve merge", issue: t.ref }] }),
+        });
+      }
       for (const status of TICKET_STATUSES) {
         for (const t of board.columns[status]) {
-          if (t.problem !== undefined) needsYou.push({ kind: "ticket", text: `${t.ref}: ${t.problem}`, link: t.url });
+          if (t.problem !== undefined) needsYou.push({ kind: "ticket", text: `${t.ref}: ${t.problem}`, link: t.url, actions: [{ id: "set-status", label: "Set status", issue: t.ref }] });
         }
       }
     }
     for (const s of sessions.rows) {
-      if (s.state === "needs-trust") needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach });
+      if (s.state === "needs-trust") needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, actions: sessionActions(s.name, ["open-terminal"]) });
     }
     for (const h of allHealth) {
-      if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}` });
+      if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}`, ...(h.actions !== undefined ? { actions: h.actions } : {}) });
     }
 
     return {
@@ -171,7 +180,7 @@ export class WebViews {
     const key = formatIssueRef(entry.ref).toLowerCase();
     const kept = this.boards.get(key);
     const now = this.deps.clock.now();
-    if (!refresh && kept !== undefined && now - kept.at < TRACK_TTL_MS) return { ...kept.value, paused: entry.switches.paused };
+    if (!refresh && kept !== undefined && now - kept.at < TRACK_TTL_MS) return { ...kept.value, paused: entry.switches.paused, requireSignature: entry.switches.requireSignature };
     let board: TrackBoard;
     try {
       board = toBoard(entry, await (await this.deps.tracks()).read(entry.ref));
@@ -213,7 +222,8 @@ export class WebViews {
     for (const e of raised) {
       const row = rows.find((r) => r.name === e.session);
       if (row?.activity === undefined || row.activity.state !== e.state || row.activity.since !== new Date(e.since).toISOString()) continue;
-      items.push({ kind: "session", text: `${e.text}. ${ESCALATION_ACTION[e.state] ?? "Attach and look."}`, command: row.attach });
+      const next = ESCALATION_ACTION[e.state] ?? ESCALATION_ACTION.quiet;
+      items.push({ kind: "session", text: `${e.text}. ${next?.text ?? ""}`, actions: sessionActions(row.name, next?.actions ?? ["open-terminal"]) });
     }
     return items;
   }
@@ -238,7 +248,7 @@ export class WebViews {
     const manager = sessions.find((s) => s.role === "manager" && s.ref.toLowerCase() === ref.toLowerCase());
     if (entry.switches.paused) return { name, status: "ok", detail: "the track is paused" };
     if (manager === undefined || manager.state === "exited" || manager.state === "gone") {
-      return { name, status: "warn", detail: `no manager is running; start one with \`klyro session start manager ${ref}\`` };
+      return { name, status: "warn", detail: "no manager is running", actions: [{ id: "start-manager", label: "Start manager", issue: ref }] };
     }
     const [events, cursor] = await Promise.all([this.deps.events.read(entry.ref), this.deps.events.cursor(entry.ref)]);
     const waiting = events.filter((e) => e.id > cursor).length;
@@ -247,7 +257,8 @@ export class WebViews {
       return {
         name,
         status: "warn",
-        detail: `${manager.name} is ${activityText(manager.activity, this.deps.clock.now())}; it handles no events until this clears: \`${manager.attach}\``,
+        detail: `${manager.name} is ${activityText(manager.activity, this.deps.clock.now())}; it handles no events until this clears`,
+        actions: sessionActions(manager.name, ["open-terminal", "peek", "send"]),
       };
     }
     if (manager.state !== "running") return { name, status: "warn", detail: `${manager.name} is ${manager.state}` };
@@ -258,14 +269,28 @@ export class WebViews {
 /** Activity states of a manager or the triage that only the owner can clear. */
 const OWNER_NOW: ReadonlySet<string> = new Set(["waiting-permission", "waiting-input", "quiet"]);
 
-/** The suggested action for each raised worker state. */
-const ESCALATION_ACTION: Readonly<Record<string, string>> = {
-  "waiting-permission": "Attach and pick an option, or tell the manager what to allow.",
-  "waiting-input": "Attach and answer it.",
-  "waiting-manager": "Answer it with `klyro session send <session> \"<answer>\"`, or check the track's manager.",
-  idle: "Peek at its last lines and tell it what to do next with `klyro session send`.",
-  quiet: "Attach and check the command it runs; stop it if it hangs.",
+/** What to do about each raised worker state, and the buttons that do it. */
+const ESCALATION_ACTION: Readonly<Record<string, { readonly text: string; readonly actions: readonly SessionActionId[] }>> = {
+  "waiting-permission": { text: "Pick an option, or tell the manager what to allow.", actions: ["peek", "choose", "open-terminal"] },
+  "waiting-input": { text: "Answer it.", actions: ["send", "peek", "open-terminal"] },
+  "waiting-manager": { text: "Answer it, or check the track's manager.", actions: ["send", "peek"] },
+  idle: { text: "Read its last lines and tell it what to do next.", actions: ["peek", "send"] },
+  quiet: { text: "Check the command it runs; stop it if it hangs.", actions: ["peek", "open-terminal", "stop"] },
 };
+
+type SessionActionId = "open-terminal" | "peek" | "send" | "choose" | "stop";
+const SESSION_LABELS: Readonly<Record<SessionActionId, string>> = {
+  "open-terminal": "Open terminal",
+  peek: "Peek",
+  send: "Send message",
+  choose: "Choose option",
+  stop: "Stop",
+};
+
+/** Buttons for one session, in the order given. */
+function sessionActions(session: string, ids: readonly SessionActionId[]): OwnerAction[] {
+  return ids.map((id) => ({ id, label: SESSION_LABELS[id], session }));
+}
 
 /** Puts each worker's activity on its working and review cards; a working ticket with no worker says so. */
 function withActivity(board: TrackBoard, rows: readonly SessionRow[]): TrackBoard {
@@ -286,6 +311,7 @@ function toBoard(entry: TrackEntry, view: TrackView): TrackBoard {
     title: view.track.title,
     url: view.track.url,
     paused: entry.switches.paused,
+    requireSignature: entry.switches.requireSignature,
     fresh: view.fresh,
     fetchedAt: view.track.fetchedAt,
     columns,
@@ -315,6 +341,7 @@ function emptyBoard(entry: TrackEntry, error: string): TrackBoard {
     title: "",
     url: `https://github.com/${ref.owner}/${ref.repo}/issues/${ref.number}`,
     paused: entry.switches.paused,
+    requireSignature: entry.switches.requireSignature,
     fresh: false,
     error,
     columns: emptyColumns(),

@@ -4,7 +4,8 @@ import type { JanitorReport } from "../janitor/janitor.js";
 import { formatJanitorReport } from "./janitor.js";
 import type { KlyroEvent } from "../events/bus.js";
 import { installJobs, uninstallJobs, type InstallDeps } from "../install.js";
-import { formatIssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
+import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
+import type { ClerkReport } from "../pipeline/clerk.js";
 import { safeText } from "../text.js";
 import type { CommandIo } from "./tracks.js";
 
@@ -22,37 +23,20 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .option("--peek", "only show what would be claimed; change nothing")
     .option("--json", "print as JSON")
     .action(async (options: { peek?: boolean; json?: boolean }) => {
+      if (!options.json) {
+        const result = await runnerOnce(deps, { peek: options.peek === true });
+        for (const line of result.lines) print(line);
+        if (result.failed) io.fail();
+        return;
+      }
       const runner = await createRunner(deps);
       if (options.peek) {
         const peek = await runner.peek();
-        if (options.json) {
-          return print(JSON.stringify({ ...peek, candidates: peek.candidates.map((c) => ({ track: formatIssueRef(c.track), ticket: formatIssueRef(c.ticket.ref) })) }, null, 2));
-        }
-        for (const c of peek.candidates) print(`CLAIMABLE ${formatIssueRef(c.ticket.ref)} ${formatIssueRef(c.track)}`);
-        if (peek.candidates.length === 0) print("NOTHING READY");
-        for (const note of peek.notes) print(`  ${safeText(note)}`);
-        return;
+        return print(JSON.stringify({ ...peek, candidates: peek.candidates.map((c) => ({ track: formatIssueRef(c.track), ticket: formatIssueRef(c.ticket.ref) })) }, null, 2));
       }
       const outcome = await runner.run();
-      if (options.json) {
-        const claimed = outcome.kind === "ran" ? { claimed: outcome.claimed.map(formatIssueRef) } : {};
-        return print(JSON.stringify({ ...outcome, ...claimed }, null, 2));
-      }
-      switch (outcome.kind) {
-        case "busy":
-          return print("Another runner is running; nothing to do.");
-        case "full":
-          return print(`${outcome.working} workers running, the limit (${outcome.limit}); nothing claimed.`);
-        case "nothing":
-          print("NOTHING READY");
-          for (const note of outcome.notes) print(`  ${safeText(note)}`);
-          return;
-        case "ran":
-          for (const ref of outcome.claimed) print(`claimed ${formatIssueRef(ref)}`);
-          for (const line of outcome.failed) print(`not claimed ${safeText(line)}`);
-          for (const note of outcome.notes) print(`  ${safeText(note)}`);
-          if (outcome.failed.length > 0) io.fail();
-      }
+      const claimed = outcome.kind === "ran" ? { claimed: outcome.claimed.map(formatIssueRef) } : {};
+      print(JSON.stringify({ ...outcome, ...claimed }, null, 2));
     });
 
   program
@@ -61,24 +45,9 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .option("--dry-run", "show what it would do; change nothing")
     .option("--json", "print as JSON")
     .action(async (options: { dryRun?: boolean; json?: boolean }) => {
-      const clerk = await createClerk(deps, { dryRun: options.dryRun === true });
-      const report = await clerk.run();
-      // The janitor sweeps after the clerk, on the ticket states it just read, at most every janitor.intervalMinutes.
-      let janitor: JanitorReport | undefined;
-      if (!report.busy && options.dryRun !== true) {
-        try {
-          const { janitor: j, config } = await createJanitor(deps);
-          if (config.janitor.enabled) janitor = await j.sweep();
-        } catch (error) {
-          report.notes.push(`the janitor failed: ${(error as Error).message}`);
-        }
-      }
+      const { report, janitor } = await clerkOnce(deps, { dryRun: options.dryRun === true });
       if (options.json) return print(JSON.stringify(janitor !== undefined ? { ...report, janitor } : report, null, 2));
-      if (report.busy) return print("Another clerk is running; nothing to do.");
-      for (const line of report.actions) print(safeText(line));
-      for (const note of report.notes) print(`  ${safeText(note)}`);
-      print(`${report.events} event${report.events === 1 ? "" : "s"}${options.dryRun ? " would be" : ""} written.`);
-      if (janitor !== undefined) for (const line of formatJanitorReport(janitor, false)) print(line);
+      for (const line of clerkLines(report, janitor, options.dryRun === true)) print(line);
     });
 
   const events = program.command("events").description("Read a track's events; managers wait on them");
@@ -132,18 +101,7 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .command("approve-merge <issue>")
     .description("Let the clerk merge this ticket's open PR at its current head, on a track that does not require signatures")
     .action(async (issue: string) => {
-      const ref = parseIssueRef(issue);
-      // A track that requires signatures takes merge approvals only as signed answers in the inbox.
-      const tracks = await (await createTrackService(deps)).readAll();
-      const owning = tracks.find((t) => t.view?.track.tickets.some((k) => sameIssue(k.ref, ref)));
-      if (owning === undefined) throw new Error(`${formatIssueRef(ref)} is not a ticket of any track here`);
-      if (owning.entry.switches.requireSignature !== false) {
-        throw new Error(
-          `${formatIssueRef(owning.entry.ref)} requires signed merge approvals: answer the merge question on the inbox page (\`klyro inbox url\`)`,
-        );
-      }
-      const pull = await (await createClerk(deps)).approveMerge(ref);
-      print(`Approved ${formatIssueRef(pull.ref)} at ${pull.headSha.slice(0, 7)}; the clerk merges it on its next run when it is green.`);
+      print(await approveMerge(deps, parseIssueRef(issue)));
     });
 
   program
@@ -159,6 +117,77 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .action(async () => {
       for (const line of await uninstallJobs(io.install)) print(line);
     });
+}
+
+/**
+ * One runner run, or with `peek` what it would claim, as the lines
+ * `klyro runner` prints; the web page's "Run runner now" shows the same.
+ */
+export async function runnerOnce(deps: ContextDeps, options: { peek: boolean }): Promise<{ lines: string[]; failed: boolean }> {
+  const runner = await createRunner(deps);
+  const lines: string[] = [];
+  if (options.peek) {
+    const peek = await runner.peek();
+    for (const c of peek.candidates) lines.push(`CLAIMABLE ${formatIssueRef(c.ticket.ref)} ${formatIssueRef(c.track)}`);
+    if (peek.candidates.length === 0) lines.push("NOTHING READY");
+    for (const note of peek.notes) lines.push(`  ${safeText(note)}`);
+    return { lines, failed: false };
+  }
+  const outcome = await runner.run();
+  switch (outcome.kind) {
+    case "busy":
+      return { lines: ["Another runner is running; nothing to do."], failed: false };
+    case "full":
+      return { lines: [`${outcome.working} workers running, the limit (${outcome.limit}); nothing claimed.`], failed: false };
+    case "nothing":
+      return { lines: ["NOTHING READY", ...outcome.notes.map((note) => `  ${safeText(note)}`)], failed: false };
+    case "ran":
+      for (const ref of outcome.claimed) lines.push(`claimed ${formatIssueRef(ref)}`);
+      for (const line of outcome.failed) lines.push(`not claimed ${safeText(line)}`);
+      for (const note of outcome.notes) lines.push(`  ${safeText(note)}`);
+      return { lines, failed: outcome.failed.length > 0 };
+  }
+}
+
+/** One clerk run, then the janitor's sweep when it is due, as `klyro clerk` does. */
+export async function clerkOnce(deps: ContextDeps, options: { dryRun: boolean }): Promise<{ report: ClerkReport; janitor?: JanitorReport }> {
+  const clerk = await createClerk(deps, { dryRun: options.dryRun });
+  const report = await clerk.run();
+  // The janitor sweeps after the clerk, on the ticket states it just read, at most every janitor.intervalMinutes.
+  if (report.busy || options.dryRun) return { report };
+  try {
+    const { janitor, config } = await createJanitor(deps);
+    if (config.janitor.enabled) return { report, janitor: await janitor.sweep() };
+  } catch (error) {
+    report.notes.push(`the janitor failed: ${(error as Error).message}`);
+  }
+  return { report };
+}
+
+/** What `klyro clerk` prints for a run. */
+export function clerkLines(report: ClerkReport, janitor: JanitorReport | undefined, dryRun: boolean): string[] {
+  if (report.busy) return ["Another clerk is running; nothing to do."];
+  const lines = [...report.actions.map((line) => safeText(line)), ...report.notes.map((note) => `  ${safeText(note)}`)];
+  lines.push(`${report.events} event${report.events === 1 ? "" : "s"}${dryRun ? " would be" : ""} written.`);
+  if (janitor !== undefined) lines.push(...formatJanitorReport(janitor, false));
+  return lines;
+}
+
+/**
+ * Lets the clerk merge a ticket's open PR at its current head, on a track
+ * that does not require signatures (`klyro ticket approve-merge` and the web
+ * page). A track that requires signatures takes merge approvals only as
+ * signed answers in the inbox.
+ */
+export async function approveMerge(deps: ContextDeps, ref: IssueRef): Promise<string> {
+  const tracks = await (await createTrackService(deps)).readAll();
+  const owning = tracks.find((t) => t.view?.track.tickets.some((k) => sameIssue(k.ref, ref)));
+  if (owning === undefined) throw new Error(`${formatIssueRef(ref)} is not a ticket of any track here`);
+  if (owning.entry.switches.requireSignature !== false) {
+    throw new Error(`${formatIssueRef(owning.entry.ref)} requires signed merge approvals: answer the merge question on the inbox page (\`klyro inbox url\`)`);
+  }
+  const pull = await (await createClerk(deps)).approveMerge(ref);
+  return `Approved ${formatIssueRef(pull.ref)} at ${pull.headSha.slice(0, 7)}; the clerk merges it on its next run when it is green.`;
 }
 
 function formatEvent(e: KlyroEvent): string {

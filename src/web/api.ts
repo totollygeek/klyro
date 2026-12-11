@@ -29,6 +29,23 @@ import {
   webauthnOptionsSchema,
 } from "./schemas.js";
 import { screenSchema, terminalSocketText } from "./schemas-terminal.js";
+import {
+  actionResultSchema,
+  awayBody,
+  awayResultSchema,
+  awaySchema,
+  clerkBody,
+  runnerBody,
+  sessionChooseBody,
+  sessionPeekBody,
+  sessionSendBody,
+  sessionStartBody,
+  sessionStopBody,
+  ticketIssueBody,
+  ticketStatusBody,
+  trackIssueBody,
+  withdrawBody,
+} from "./schemas-actions.js";
 
 /**
  * Klyro's JSON API, version 1 (SPEC "API"). This table is the one list of
@@ -91,6 +108,21 @@ export const API_ROUTES: readonly ApiRoute[] = [
   // The web terminal (src/web/terminal.ts).
   { id: "getSessionScreen", method: "GET", path: "/sessions/{name}/screen", summary: "A session's visible screen, read-only", query: { ansi: "1 keeps colours and styles as ANSI escapes" }, response: screenSchema, remote: "read" },
   { id: "getSessionTerminal", method: "GET", path: "/sessions/{name}/terminal", summary: "A session's live terminal as a WebSocket: its output, and keys typed into it", response: "websocket", remote: "local-only" },
+  // The owner's actions: each runs what its `klyro` command runs and answers with that command.
+  { id: "postTrackAdd", method: "POST", path: "/tracks/add", summary: "Run a parent issue as a track (`klyro track add`)", body: trackIssueBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postTrackRemove", method: "POST", path: "/tracks/remove", summary: "Stop running a track here (`klyro track remove`)", body: trackIssueBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postSessionStart", method: "POST", path: "/sessions/start", summary: "Start a track's manager or a ticket's worker (`klyro session start`)", body: sessionStartBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postSessionStop", method: "POST", path: "/sessions/stop", summary: "End a session (`klyro session stop`)", body: sessionStopBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postSessionSend", method: "POST", path: "/sessions/send", summary: "Type a message into a session (`klyro session send`)", body: sessionSendBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postSessionChoose", method: "POST", path: "/sessions/choose", summary: "Pick an option of the menu a session shows (`klyro session choose`)", body: sessionChooseBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postSessionPeek", method: "POST", path: "/sessions/peek", summary: "The last lines of a session's screen (`klyro session peek`)", body: sessionPeekBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postTicketStatus", method: "POST", path: "/tickets/status", summary: "Set a ticket's status (`klyro ticket status`)", body: ticketStatusBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postTicketApproveMerge", method: "POST", path: "/tickets/approve-merge", summary: "Let the clerk merge a ticket's PR on a track without signatures (`klyro ticket approve-merge`)", body: ticketIssueBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postDecisionWithdraw", method: "POST", path: "/decisions/{id}/withdraw", summary: "Take back an open decision (`klyro decision withdraw`)", body: withdrawBody, response: actionResultSchema, remote: "allowed" },
+  { id: "postRunner", method: "POST", path: "/jobs/runner", summary: "Run the runner now, or with peek show what it would claim (`klyro runner`)", body: runnerBody, response: actionResultSchema, remote: "local-only" },
+  { id: "postClerk", method: "POST", path: "/jobs/clerk", summary: "Run the clerk now, or with dryRun show what it would do (`klyro clerk`)", body: clerkBody, response: actionResultSchema, remote: "local-only" },
+  { id: "getAway", method: "GET", path: "/away", summary: "Whether away mode is on, and the away hours", response: awaySchema, remote: "read" },
+  { id: "postAway", method: "POST", path: "/away", summary: "Turn away mode on or off (`klyro away on|off`); over Tailscale it must be signed", body: awayBody, response: awayResultSchema, remote: "signed" },
 ];
 
 export type RouteParams = Readonly<Record<string, string>>;

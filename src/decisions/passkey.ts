@@ -99,10 +99,11 @@ export function promptChallenge(nonce: Uint8Array, role: string, text: string): 
   return out;
 }
 
-/** An action other than a decision answer that a remote device signs: a settings change, or starting an update. */
+/** An action other than a decision answer that a remote device signs: a settings change, starting an update, or away mode on or off. */
 export type SignedAction =
   | { readonly kind: "settings"; readonly change: Readonly<Record<string, unknown>> }
-  | { readonly kind: "update" };
+  | { readonly kind: "update" }
+  | { readonly kind: "away"; readonly on: boolean };
 
 /** One JSON text per action, whatever order its keys came in. */
 export function canonicalAction(action: SignedAction): string {
