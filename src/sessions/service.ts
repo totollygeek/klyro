@@ -366,7 +366,7 @@ export class SessionService {
     if (pluginDir === undefined || roles === undefined) return pluginDir;
     const inUse = (await this.deps.registry.list()).flatMap((r) => (r.plugin !== undefined ? [r.plugin] : []));
     try {
-      return await buildRolePlugin({ pluginDir, stateDir: this.deps.stateDir, configDir: roles.configDir, config: this.deps.config, bin: roles.bin, inUse });
+      return await buildRolePlugin({ pluginDir, stateDir: this.deps.stateDir, configDir: roles.configDir, config: this.deps.config, bin: roles.bin, inUse, now: this.deps.clock.now() });
     } catch (error) {
       if (error instanceof RoleError) throw new SessionError(error.message);
       throw error;

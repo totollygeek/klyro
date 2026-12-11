@@ -411,7 +411,10 @@ describe("guard for decisions", () => {
     const other = await api("/api/roles/prompt/challenge", { role: "manager", text: "Prefer large commits." });
     expect((await api("/api/roles/prompt", { role: "worker", text: "Prefer large commits.", assertion: key.sign(other.body as { challenge: string }) })).status).toBe(403);
     const challenge = await api("/api/roles/prompt/challenge", { role: "worker", text: "" });
-    const cleared = await api("/api/roles/prompt", { role: "worker", text: "", assertion: key.sign(challenge.body as { challenge: string }) });
+    const assertion = key.sign(challenge.body as { challenge: string });
+    const cleared = await api("/api/roles/prompt", { role: "worker", text: "", assertion });
     expect(cleared.body).toMatchObject({ command: "klyro role prompt worker --clear", added: 0, removed: 21 });
+    // A signature is good for one change only.
+    expect((await api("/api/roles/prompt", { role: "worker", text: "", assertion })).status).toBe(403);
   });
 });

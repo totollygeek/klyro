@@ -27,6 +27,8 @@ import type { AnswerSignature, Decision } from "./model.js";
  */
 export const RP_ID = "localhost";
 const CHALLENGE_TTL_MS = 120_000;
+/** The most challenges kept at once. */
+export const MAX_ISSUED = 32;
 const ORIGIN = /^http:\/\/localhost(?::\d{1,5})?$/;
 
 const recordSchema = z.strictObject({
@@ -254,6 +256,12 @@ export class Signer {
   private remember(challenge: string, issued: Issued): void {
     const now = this.deps.clock.now();
     for (const [c, i] of this.issued) if (i.expires <= now) this.issued.delete(c);
+    // Few challenges are live at once; the oldest go first, so a page asking in a loop cannot grow the map.
+    while (this.issued.size >= MAX_ISSUED) {
+      const oldest = this.issued.keys().next().value;
+      if (oldest === undefined) break;
+      this.issued.delete(oldest);
+    }
     this.issued.set(challenge, issued);
   }
 

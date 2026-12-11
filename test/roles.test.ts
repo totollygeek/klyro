@@ -1,4 +1,5 @@
-import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
@@ -6,6 +7,7 @@ import { parseConfig } from "../src/config.js";
 import { guardBash } from "../src/plugin/hooks.js";
 import { pluginDir } from "../src/plugin/hooks.js";
 import { buildRolePlugin, changeSize, checkAdditions, MAX_ADDITIONS, readAgents, rolePluginRoot, sessionParams } from "../src/roles.js";
+import { MAX_ISSUED, PasskeyStore, Signer } from "../src/decisions/passkey.js";
 import { buildSessionSettings, WORKER_DENY } from "../src/sessions/sandbox.js";
 import { SessionRegistry } from "../src/sessions/registry.js";
 import { SessionService, TRIAGE_SESSION, type TmuxHost } from "../src/sessions/service.js";
@@ -105,6 +107,65 @@ describe("buildRolePlugin", () => {
     expect((await readdir(rolePluginRoot(stateDir))).sort()).toEqual([dir, next].map((d) => d.split("/").at(-1)).sort());
     await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config: changed, bin: BIN });
     expect(await readdir(rolePluginRoot(stateDir))).toEqual([next.split("/").at(-1)]);
+  });
+});
+
+describe("buildRolePlugin after a crash", () => {
+  const config = parseConfig({ sessions: { agents: { "klyro-lookup": "sonnet" } } });
+
+  it("never reuses a copy cut short while it was removed: the marker is there but the hooks are gone", async () => {
+    const { stateDir, configDir } = await roleDirs();
+    const dir = await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin: BIN });
+    await rm(join(dir, "hooks"), { recursive: true });
+    expect(await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin: BIN })).toBe(dir);
+    expect(await readFile(join(dir, "hooks", "hooks.json"), "utf8")).toContain(`${BIN}\\" hook guard-bash`);
+  });
+
+  it("rebuilds over a copy that has files but no marker, or a marker for another hash", async () => {
+    const { stateDir, configDir } = await roleDirs();
+    const dir = await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin: BIN });
+    await rm(join(dir, ".klyro-generated"));
+    expect(await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin: BIN })).toBe(dir);
+    expect((await readFile(join(dir, ".klyro-generated"), "utf8")).length).toBe(64);
+    await writeFile(join(dir, ".klyro-generated"), "");
+    await writeFile(join(dir, "hooks", "hooks.json"), "{}");
+    await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin: BIN });
+    expect(await readFile(join(dir, "hooks", "hooks.json"), "utf8")).toContain("guard-bash");
+  });
+
+  it("removes temporary folders a dead run left once they are an hour old", async () => {
+    const { stateDir, configDir } = await roleDirs();
+    const root = rolePluginRoot(stateDir);
+    await mkdir(join(root, ".tmp-old"), { recursive: true });
+    await mkdir(join(root, ".tmp-new"), { recursive: true });
+    const now = Date.now();
+    await utimes(join(root, ".tmp-old"), new Date(now - 2 * 3_600_000), new Date(now - 2 * 3_600_000));
+    const dir = await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin: BIN, now });
+    expect((await readdir(root)).sort()).toEqual([".tmp-new", dir.split("/").at(-1)].sort());
+  });
+
+  it("quotes a CLI path with a quote, a dollar, a space and an apostrophe so the hooks and shim run that exact file", async () => {
+    const { stateDir, configDir } = await roleDirs();
+    const bin = `/opt/a "b" $HOME it's/dist/bin.js`;
+    const dir = await buildRolePlugin({ pluginDir: PLUGIN, stateDir, configDir, config, bin });
+    const hooks = JSON.parse(await readFile(join(dir, "hooks", "hooks.json"), "utf8")) as { hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>> };
+    const command = hooks.hooks.SessionStart?.[0]?.hooks[0]?.command ?? "";
+    // The shell sees the path as one word, exactly as given.
+    const words = execFileSync("/bin/sh", ["-c", command.replace(/^.*?; /, "printf '%s\\n' ").replace(/ hook session-start$/, "")], { env: { KLYRO_NODE: "node" } }).toString().trim().split("\n");
+    expect(words).toEqual(["node", bin]);
+    const shim = (await readFile(join(dir, "bin", "klyro"), "utf8")).replace('exec "${KLYRO_NODE:-node}"', "printf '%s\\n'");
+    expect(execFileSync("/bin/sh", ["-c", shim, "sh"]).toString().trim()).toBe(bin);
+  });
+});
+
+describe("prompt challenges", () => {
+  it("keeps at most 32 challenges, dropping the oldest", async () => {
+    const root = await tempDir();
+    const passkeys = new PasskeyStore(join(root, "passkey.json"));
+    await passkeys.save({ id: "a2V5", publicKey: "x", counter: 0, registeredAt: new Date(0).toISOString() });
+    const signer = new Signer({ passkeys, clock: new FakeClock(), origin: "http://localhost:6767" });
+    for (let i = 0; i < MAX_ISSUED + 8; i += 1) await signer.promptOptions("worker", `t${i}`);
+    expect((signer as unknown as { issued: Map<string, unknown> }).issued.size).toBe(MAX_ISSUED);
   });
 });
 
@@ -263,5 +324,13 @@ describe("workers cannot change roles", () => {
     expect(guardBash("klyro role set klyro-lookup model opus", "manager")).toBeDefined();
     expect(guardBash("klyro role prompt manager --clear", "manager")).toBeDefined();
     expect(guardBash("klyro role show worker", "manager")).toBeUndefined();
+    for (const command of [
+      "node /Users/me/klyro/dist/bin.js role set klyro-lookup model opus",
+      '"${KLYRO_NODE:-node}" ~/klyro/dist/bin.js role prompt worker --clear',
+      "/Users/me/klyro/dist/bin.js role prompt worker --file x.md",
+      "npx klyro role prompt worker --file x.md",
+      "cd /tmp && npx klyro role set triage model opus",
+    ]) expect(guardBash(command, "manager"), command).toBeDefined();
+    expect(guardBash("node dist/bin.js role show worker", "manager")).toBeUndefined();
   });
 });

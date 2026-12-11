@@ -155,6 +155,8 @@ export interface RolePluginInput {
   readonly bin: string;
   /** Generated folders a running session still uses; they are kept. */
   readonly inUse?: readonly string[];
+  /** Now, in ms; temporary folders over an hour old are removed. */
+  readonly now?: number;
 }
 
 /** Where generated plugin folders go. Sessions may not edit it (src/sessions/sandbox.ts). */
@@ -191,11 +193,14 @@ export async function buildRolePlugin(input: RolePluginInput): Promise<string> {
     hash.update(`\0${file}\0`);
     hash.update(await readFile(join(input.pluginDir, file)));
   }
+  const digest = hash.digest("hex");
   const root = rolePluginRoot(input.stateDir);
-  const target = join(root, hash.digest("hex").slice(0, 20));
+  const target = join(root, digest.slice(0, 20));
   await ensurePrivateDir(root);
-  if (!(await isBuilt(target))) {
-    const tmp = join(root, `.tmp-${randomBytes(6).toString("hex")}`);
+  if (!(await isBuilt(target, digest))) {
+    // A folder left half-built or half-removed by a run that died is never reused.
+    await removeAside(root, target);
+    const tmp = join(root, `${TMP}${randomBytes(6).toString("hex")}`);
     try {
       await cp(input.pluginDir, tmp, { recursive: true });
       await rewriteForCopy(tmp, input.bin);
@@ -203,20 +208,23 @@ export async function buildRolePlugin(input: RolePluginInput): Promise<string> {
         const override = overrides.get(agent.name);
         if (override !== undefined) await rewriteAgent(join(tmp, "agents", agent.file), agent.name, override);
       }
-      await writeFile(join(tmp, BUILT), "");
+      await writeFile(join(tmp, BUILT), digest);
       await rename(tmp, target).catch(async (error: unknown) => {
         // Another start built the same copy first.
-        if (!(await isBuilt(target))) throw error;
+        if (!(await isBuilt(target, digest))) throw error;
       });
     } finally {
       await rm(tmp, { recursive: true, force: true });
     }
   }
-  await prune(root, new Set([target, ...(input.inUse ?? [])]));
+  await prune(root, new Set([target, ...(input.inUse ?? [])]), input.now ?? Date.now());
   return target;
 }
 
 const BUILT = ".klyro-generated";
+const TMP = ".tmp-";
+/** A temporary folder this old belongs to a run that died. */
+const STALE_TMP_MS = 60 * 60_000;
 
 function checkStored(role: string, additions: string): string {
   try {
@@ -226,11 +234,32 @@ function checkStored(role: string, additions: string): string {
   }
 }
 
-async function isBuilt(dir: string): Promise<boolean> {
-  return stat(join(dir, BUILT)).then(
-    () => true,
-    () => false,
-  );
+/**
+ * A copy is reused only when its marker names the hash it was built for and
+ * the files its hooks and shim need are there: a copy cut short by a crash
+ * must never load, because a missing guard hook lets every call run.
+ */
+async function isBuilt(dir: string, digest: string): Promise<boolean> {
+  try {
+    if ((await readFile(join(dir, BUILT), "utf8")) !== digest) return false;
+    await stat(join(dir, "hooks", "hooks.json"));
+    await stat(join(dir, "bin", "klyro"));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Moves a folder out of the way under a temporary name, then removes it, so it never stays half-removed under its own name. */
+async function removeAside(root: string, dir: string): Promise<void> {
+  const aside = join(root, `${TMP}${randomBytes(6).toString("hex")}`);
+  try {
+    await rename(dir, aside);
+  } catch (error) {
+    if (isNotFound(error)) return;
+    throw error;
+  }
+  await rm(aside, { recursive: true, force: true }).catch(() => undefined);
 }
 
 async function listFiles(dir: string, base = dir): Promise<string[]> {
@@ -280,11 +309,16 @@ function frontmatter(text: string): string | undefined {
   return /^---\n([\s\S]*?)\n---(?:\n|$)/.exec(text)?.[1];
 }
 
-async function prune(root: string, keep: ReadonlySet<string>): Promise<void> {
+async function prune(root: string, keep: ReadonlySet<string>, now: number): Promise<void> {
   for (const entry of await readdir(root)) {
     const dir = join(root, entry);
-    if (keep.has(dir) || entry.startsWith(".tmp-")) continue;
-    await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    if (keep.has(dir)) continue;
+    if (entry.startsWith(TMP)) {
+      const age = await stat(dir).then((s) => now - s.mtimeMs, () => 0);
+      if (age > STALE_TMP_MS) await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      continue;
+    }
+    await removeAside(root, dir).catch(() => undefined);
   }
 }
 
