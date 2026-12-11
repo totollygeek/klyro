@@ -171,6 +171,9 @@ export const EXCLUDED_COMMANDS: readonly string[] = [
   "klyro brief show *",
   "klyro events *",
   "klyro friction *",
+  // The quality gate: the scanners read the worktree, and the reports set
+  // commit statuses with the owner's GitHub token from the Keychain.
+  "klyro check *",
 ];
 
 /**

@@ -646,6 +646,8 @@ describe("guardBash", () => {
     ["klyro worker fetch", "worker"],
     ["klyro track list", "worker"],
     ["klyro brief show o/r#2", "worker"],
+    ["klyro check scan", "worker"],
+    ["klyro check report --kind security --file security.json", "worker"],
     ["klyro track set o/r#1 autoMerge true", "manager"],
     ["gh pr create --draft --title x --body-file pr-body.md", "worker"],
     ["gh pr comment 12 -F reply.md", "worker"],

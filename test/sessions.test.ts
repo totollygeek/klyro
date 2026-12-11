@@ -502,6 +502,7 @@ describe("klyro worker push and fetch", () => {
 
   it("runs outside the sandbox only as `klyro worker`; git itself never does", () => {
     expect(EXCLUDED_COMMANDS).toContain("klyro worker *");
+    expect(EXCLUDED_COMMANDS).toContain("klyro check *");
     for (const broad of ["klyro *", "gh *", "git push *", "git push", "git fetch *", "git pull *"]) expect(EXCLUDED_COMMANDS).not.toContain(broad);
     expect(EXCLUDED_COMMANDS.some((c) => c.startsWith("git "))).toBe(false);
   });

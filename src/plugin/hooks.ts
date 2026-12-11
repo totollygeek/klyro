@@ -293,7 +293,7 @@ const WORKER_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}klyro\\s+session\\s+(?:choose|send)\\b`), "A worker never answers another session's prompts; its manager does."],
   [
     new RegExp(`${START}klyro\\s+(?:track\\s+(?:add|remove|set)|config|away|remote|install|uninstall|update|decision|passkey|ticket|session|runner|clerk)\\b`),
-    "A worker runs only `klyro worker`, `klyro brief show`, `klyro events`, `klyro friction` and `klyro track list`; switches, away mode, remote access, the jobs and decisions are the owner's and the manager's.",
+    "A worker runs only `klyro worker`, `klyro brief show`, `klyro events`, `klyro friction`, `klyro check` and `klyro track list`; switches, away mode, remote access, the jobs and decisions are the owner's and the manager's.",
   ],
 ];
 
