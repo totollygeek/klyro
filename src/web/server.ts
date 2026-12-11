@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { extname, join } from "node:path";
+import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type { z } from "zod";
 import type { Clock } from "../clock.js";
@@ -19,13 +20,14 @@ import type { LiveFeed } from "./feed.js";
 import { withoutPaths } from "./paths-text.js";
 import { answerBody, challengeBody, emptyBody, passkeyOptionsBody, promptBody, promptChallengeBody, registerBody, roleSetBody, settingsBody } from "./schemas.js";
 import type { WebViews } from "./views.js";
+import type { SessionTerminals } from "./terminal.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
 
 /** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
 export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
 
 /** Paths the web app handles itself; each serves its index.html. */
-export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox"]);
+export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox", "/sessions"]);
 
 const TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -40,7 +42,8 @@ export const MAX_BODY = 256 * 1024;
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy":
-    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    // The web terminal (xterm.js) sizes and colours its cells with <style> elements it writes itself, so styles may be inline; scripts may not.
+    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -61,6 +64,8 @@ export interface InboxServerDeps {
   readonly updates?: UpdatesService;
   /** Live updates for /api/v1/events; absent, the stream answers 404. */
   readonly feed?: LiveFeed;
+  /** The web terminal: sessions' screens and their WebSocket; absent, its routes answer 404. */
+  readonly terminal?: Pick<SessionTerminals, "screen" | "upgrade" | "close">;
   /** 0 picks a free port (tests). */
   readonly port: number;
   /** The built web app; tests pass their own. */
@@ -96,11 +101,18 @@ export async function startInboxServer(deps: InboxServerDeps): Promise<RunningIn
       if (!res.headersSent) send(res, 500, { error: (error as Error).message });
     });
   };
+  // A WebSocket upgrade is only ever the web terminal's; terminal.ts checks the rest.
+  const upgrade = (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (deps.terminal === undefined) return refuseUpgrade(socket, 404, "not found");
+    deps.terminal.upgrade(req, socket, head, port).catch(() => socket.destroy());
+  };
   const v4 = createServer(handler);
+  v4.on("upgrade", upgrade);
   await listen(v4, port, "127.0.0.1");
   port = (v4.address() as { port: number }).port;
   // Browsers may reach "localhost" over IPv6 first; a machine without it just uses IPv4.
   const v6 = createServer(handler);
+  v6.on("upgrade", upgrade);
   const hasV6 = await listen(v6, port, "::1").then(
     () => true,
     async (error: NodeJS.ErrnoException) => {
@@ -115,6 +127,7 @@ export async function startInboxServer(deps: InboxServerDeps): Promise<RunningIn
     port,
     url: `http://localhost:${port}/now`,
     close: async () => {
+      deps.terminal?.close();
       await close(v4);
       if (hasV6) await close(v6);
     },
@@ -233,6 +246,13 @@ function localHandlers(deps: Handling): Handlers {
       res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
       res.end(openApiText());
       return STREAMED;
+    },
+    getSessionScreen: async ({ params, query }) => {
+      if (deps.terminal === undefined) throw new HttpError(404, "not found");
+      return deps.terminal.screen(params.name ?? "", query.get("ansi") === "1");
+    },
+    getSessionTerminal: async () => {
+      throw new HttpError(426, "open this address as a WebSocket");
     },
     postDecisionChallenge: async ({ params, body }) => {
       const input = body as z.infer<typeof challengeBody>;
@@ -385,4 +405,15 @@ export async function serveApp(res: ServerResponse, path: string, uiDir: string,
 export function redirect(res: ServerResponse, location: string): void {
   res.writeHead(302, { ...SECURITY_HEADERS, Location: location });
   res.end();
+}
+
+const STATUS_TEXT: Readonly<Record<number, string>> = { 403: "Forbidden", 404: "Not Found", 421: "Misdirected Request", 503: "Service Unavailable" };
+
+/** Answers an upgrade request with a plain HTTP error and closes the connection. */
+export function refuseUpgrade(socket: Duplex, status: 403 | 404 | 421 | 503, error: string): void {
+  const body = JSON.stringify({ error });
+  socket.end(
+    `HTTP/1.1 ${status} ${STATUS_TEXT[status] ?? ""}\r\nConnection: close\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+  );
+  socket.once("finish", () => socket.destroy());
 }

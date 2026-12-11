@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Command } from "commander";
 import { RemoteAccess, REBIND_EVERY_MS } from "../remote/access.js";
 import { Tailscale } from "../remote/tailscale.js";
@@ -10,6 +11,8 @@ import { LiveFeed } from "../web/feed.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
 import { startInboxServer } from "../web/server.js";
+import { SessionTerminals } from "../web/terminal.js";
+import { SessionRegistry } from "../sessions/registry.js";
 import type { BriefIo } from "./briefs.js";
 
 export interface DecisionIo extends BriefIo {
@@ -142,7 +145,8 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       const settings = settingsService(deps);
       // One feed for both pages: it reads the files only while a client listens.
       const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, log: print });
-      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed });
+      const terminal = new SessionTerminals({ registry: new SessionRegistry(join(deps.paths.stateDir, "sessions.json")), run: deps.run, env: deps.env, clock, log: print });
+      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed, terminal });
       print(`Serving Klyro's web app at ${running.url}`);
       // The remote settings and the serve record are read again on every tick, so
       // `klyro remote setup` and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.
@@ -161,6 +165,7 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
             remoteKeys,
             enrollment: enrollmentStore(deps),
             feed,
+            terminal,
             clock,
             port: Number(new URL(record.backend).port),
             host: record.host,

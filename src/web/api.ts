@@ -28,6 +28,7 @@ import {
   updatesSchema,
   webauthnOptionsSchema,
 } from "./schemas.js";
+import { screenSchema, terminalSocketText } from "./schemas-terminal.js";
 
 /**
  * Klyro's JSON API, version 1 (SPEC "API"). This table is the one list of
@@ -60,8 +61,8 @@ export interface ApiRoute {
   readonly summary: string;
   readonly body?: z.ZodType;
   readonly query?: Readonly<Record<string, string>>;
-  /** The JSON answer, or "event-stream" for server-sent events. */
-  readonly response: z.ZodType | "event-stream";
+  /** The JSON answer, "event-stream" for server-sent events, or "websocket" for a WebSocket upgrade. */
+  readonly response: z.ZodType | "event-stream" | "websocket";
   readonly status?: 200 | 202;
   readonly remote: RemotePolicy;
 }
@@ -87,6 +88,9 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { id: "postSignChallenge", method: "POST", path: "/sign/challenge", summary: "Passkey options to sign a settings change or an update", body: signChallengeBody, response: webauthnOptionsSchema, remote: "remote-only" },
   { id: "postPasskeyOptions", method: "POST", path: "/passkey/options", summary: "Options to register a passkey on this page; over Tailscale it needs a code from `klyro remote enroll`", body: passkeyOptionsBody, response: webauthnOptionsSchema, remote: "allowed" },
   { id: "postPasskeyRegister", method: "POST", path: "/passkey/register", summary: "Register the passkey the options were made for", body: registerBody, response: registeredSchema, remote: "allowed" },
+  // The web terminal (src/web/terminal.ts).
+  { id: "getSessionScreen", method: "GET", path: "/sessions/{name}/screen", summary: "A session's visible screen, read-only", query: { ansi: "1 keeps colours and styles as ANSI escapes" }, response: screenSchema, remote: "read" },
+  { id: "getSessionTerminal", method: "GET", path: "/sessions/{name}/terminal", summary: "A session's live terminal as a WebSocket: its output, and keys typed into it", response: "websocket", remote: "local-only" },
 ];
 
 export type RouteParams = Readonly<Record<string, string>>;
@@ -175,21 +179,31 @@ export function buildOpenApi(routes: readonly ApiRoute[] = API_ROUTES): Record<s
     const parameters = [
       ...[...route.path.matchAll(/\{([a-z]+)\}/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: { type: "string", pattern: PARAM.source } })),
       ...Object.entries(route.query ?? {}).map(([name, description]) => ({ name, in: "query", required: false, description, schema: { type: "string" } })),
+      ...(route.response === "websocket"
+        ? [
+            { name: "Upgrade", in: "header", required: true, schema: { type: "string", enum: ["websocket"] } },
+            { name: "Origin", in: "header", required: true, description: "The page's own origin, http://localhost:<inbox.port>", schema: { type: "string" } },
+          ]
+        : []),
     ];
     const success =
       route.response === "event-stream"
         ? { description: "A stream of server-sent events; each `data:` line is one FeedEvent as JSON, `id:` resumes with Last-Event-ID", content: { "text/event-stream": { schema: { $ref: "#/components/schemas/FeedEvent" } } } }
-        : { description: "OK", content: { "application/json": { schema: ref(route.response, "output") } } };
+        : route.response === "websocket"
+          ? { description: `Switching Protocols. ${terminalSocketText}` }
+          : { description: "OK", content: { "application/json": { schema: ref(route.response, "output") } } };
     paths[route.path] ??= {};
     (paths[route.path] as Record<string, unknown>)[route.method.toLowerCase()] = {
       operationId: route.id,
       summary: route.summary,
       description: REMOTE_TEXT[route.remote],
       "x-klyro-remote": route.remote,
+      // A browser cannot send X-Klyro on a WebSocket; the Origin check stands in for it.
+      ...(route.response === "websocket" ? { security: [] } : {}),
       ...(parameters.length > 0 ? { parameters } : {}),
       ...(route.body !== undefined ? { requestBody: { required: true, content: { "application/json": { schema: ref(route.body, "input") } } } } : {}),
       responses: {
-        [String(route.status ?? 200)]: success,
+        [String(route.response === "websocket" ? 101 : (route.status ?? 200))]: success,
         default: { description: "An error", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
       },
     };

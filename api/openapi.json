@@ -769,6 +769,111 @@
           }
         }
       }
+    },
+    "/sessions/{name}/screen": {
+      "get": {
+        "operationId": "getSessionScreen",
+        "summary": "A session's visible screen, read-only",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          },
+          {
+            "name": "ansi",
+            "in": "query",
+            "required": false,
+            "description": "1 keeps colours and styles as ANSI escapes",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionScreen"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{name}/terminal": {
+      "get": {
+        "operationId": "getSessionTerminal",
+        "summary": "A session's live terminal as a WebSocket: its output, and keys typed into it",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "security": [],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          },
+          {
+            "name": "Upgrade",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "websocket"
+              ]
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "The page's own origin, http://localhost:<inbox.port>",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols. A WebSocket (RFC 6455), served only on the localhost page. The browser sends `Origin`, which must be the page's own. The first message is text, a TerminalSize, within 10 seconds; later text messages resize. Binary messages are keys typed into the session (at most 1 MiB each). The server sends the pane's history and screen, then everything the session writes, as binary messages; on a refusal it sends one text message `{\"error\": \"…\"}` and closes. Closing the socket detaches; the session keeps running."
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1749,6 +1854,9 @@
           },
           "activity": {
             "$ref": "#/components/schemas/Activity"
+          },
+          "track": {
+            "type": "string"
           }
         },
         "required": [
@@ -1758,6 +1866,31 @@
           "state",
           "startedAt",
           "attach"
+        ],
+        "additionalProperties": false
+      },
+      "SessionScreen": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "screen": {
+            "type": "string"
+          },
+          "ansi": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          }
+        },
+        "required": [
+          "name",
+          "screen",
+          "ansi",
+          "at"
         ],
         "additionalProperties": false
       },
@@ -2226,6 +2359,27 @@
           "holdNewDependencies"
         ],
         "additionalProperties": false
+      },
+      "TerminalSize": {
+        "type": "object",
+        "properties": {
+          "cols": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        },
+        "required": [
+          "cols",
+          "rows"
+        ],
+        "additionalProperties": false,
+        "description": "Text message on the terminal WebSocket: the browser terminal's size in cells"
       },
       "TicketCard": {
         "type": "object",

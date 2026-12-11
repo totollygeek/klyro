@@ -169,7 +169,7 @@ The wizard can do the first three steps for you; these are the same steps by han
    klyro session list
    ```
 
-   `klyro session attach <name>` opens a session in your terminal; detach with Ctrl-b d.
+   `klyro session attach <name>` opens a session in your terminal; detach with Ctrl-b d. The web app's Sessions page (`http://localhost:6767/sessions`) shows the same terminal in the browser, and you can type into it there.
 
 4. The runner claims ready tickets every 15 minutes. To skip the wait:
 

@@ -11,7 +11,8 @@ import type { UpdatesService } from "../updates.js";
 import { apiPath, assertHandlers, type Handlers, openApiText, STREAMED } from "./api.js";
 import type { LiveFeed } from "./feed.js";
 import type { answerBody, challengeBody, passkeyOptionsBody, registerBody, settingsBody, signChallengeBody, updateRunBody } from "./schemas.js";
-import { close, DEFAULT_UI_DIR, dispatch, HttpError, listen, redirect, SECURITY_HEADERS, send, serveApp } from "./server.js";
+import { close, DEFAULT_UI_DIR, dispatch, HttpError, listen, redirect, refuseUpgrade, SECURITY_HEADERS, send, serveApp } from "./server.js";
+import type { SessionTerminals } from "./terminal.js";
 import type { WebViews } from "./views.js";
 
 /** The only pages of the React app served over Tailscale. */
@@ -29,6 +30,8 @@ export interface RemoteServerDeps {
   readonly remoteKeys: RemoteKeyStore;
   readonly enrollment: Pick<EnrollmentStore, "take">;
   readonly feed?: LiveFeed;
+  /** Sessions' screens, read-only; the terminal's WebSocket and typing are never served here. */
+  readonly terminal?: Pick<SessionTerminals, "screen">;
   readonly clock: Clock;
   /** The loopback port tailscale serve proxies to (`remote.port`); 0 picks one (tests). */
   readonly port: number;
@@ -114,6 +117,8 @@ export async function startRemoteServer(deps: RemoteServerDeps): Promise<Running
       if (!res.headersSent) send(res, 500, { error: "something went wrong on Klyro's machine; its inbox log has the details" });
     });
   });
+  // No WebSocket over Tailscale: typing into a session is for the localhost page only.
+  server.on("upgrade", (_req, socket) => refuseUpgrade(socket, 403, "not served over Tailscale; use the localhost page on Klyro's machine"));
   await listen(server, deps.port, "127.0.0.1");
   const port = (server.address() as { port: number }).port;
   return {
@@ -207,6 +212,10 @@ function remoteHandlers(deps: RemoteServerDeps, signer: Signer): Handlers {
       res.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
       res.end(openApiText());
       return STREAMED;
+    },
+    getSessionScreen: async ({ params, query }) => {
+      if (deps.terminal === undefined) throw new HttpError(404, "not found");
+      return deps.terminal.screen(params.name ?? "", query.get("ansi") === "1");
     },
     postDecisionChallenge: async ({ params, body }) => {
       const input = body as z.infer<typeof challengeBody>;

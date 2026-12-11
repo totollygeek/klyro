@@ -105,6 +105,8 @@ export interface SessionRow {
   readonly startedAt: string;
   readonly attach: string;
   readonly activity?: ActivityJson;
+  /** The track it works for, as `owner/repo#n`: a manager's own ref, a worker's track when the runner started it. */
+  readonly track?: string;
 }
 
 export interface NowView {
@@ -369,4 +371,12 @@ export interface UpdatesView {
   readonly fetchFailed?: boolean;
   /** The last lines of the last update's output. */
   readonly log: readonly string[];
+}
+
+/** A session's visible screen, for the web terminal's first draw and its read-only view. */
+export interface SessionScreen {
+  readonly name: string;
+  readonly screen: string;
+  readonly ansi: boolean;
+  readonly at: string;
 }

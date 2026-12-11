@@ -1,0 +1,126 @@
+// @vitest-environment happy-dom
+// @vitest-environment-options {"url": "http://localhost:6767/sessions"}
+import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { SessionRow } from "../../../../src/web/shared";
+import { statusText } from "./LiveTerminal";
+import { backoff, chooseSession, chunks, groupByTrack, refLinks, serverError, STORED_SESSION, terminalUrl } from "./protocol";
+import { SessionsWorkspace } from "./SessionsWorkspace";
+
+// xterm.js needs a real browser's layout; the page around it is what is tested here.
+vi.mock("./LiveTerminal", async (original) => ({
+  ...(await original<typeof import("./LiveTerminal")>()),
+  LiveTerminal: ({ name, remote }: { name: string; remote: boolean }) => <div data-testid="terminal">{`${name} ${remote ? "read-only" : "live"}`}</div>,
+}));
+
+configure({ asyncUtilTimeout: 3_000 });
+
+const row = (name: string, role: string, ref: string, track?: string): SessionRow => ({
+  name,
+  role,
+  ref,
+  state: "running",
+  startedAt: "2026-12-10T10:00:00Z",
+  attach: `klyro session attach ${name}`,
+  ...(track !== undefined ? { track } : {}),
+});
+
+const SESSIONS = [
+  row("klyro-worker-o-r-5-aaa", "worker", "o/r#5", "o/r#1"),
+  row("klyro-triage", "triage", "friction"),
+  row("klyro-manager-o-r-1-bbb", "manager", "o/r#1", "o/r#1"),
+  row("klyro-worker-a-b-9-ccc", "worker", "a/b#9", "a/b#2"),
+];
+
+describe("terminal helpers", () => {
+  it("backs off 1, 2, 4, 8 and then 15 seconds", () => {
+    expect([0, 1, 2, 3, 4, 5, 9].map(backoff)).toEqual([1000, 2000, 4000, 8000, 15000, 15000, 15000]);
+  });
+
+  it("splits input into 64 KiB pieces", () => {
+    expect(chunks(new Uint8Array(150 * 1024)).map((c) => c.length)).toEqual([65536, 65536, 22528]);
+    expect(chunks(new Uint8Array(0))).toEqual([]);
+  });
+
+  it("opens the socket on the page's own origin", () => {
+    expect(terminalUrl({ protocol: "http:", host: "localhost:6767" }, "klyro-triage")).toBe("ws://localhost:6767/api/v1/sessions/klyro-triage/terminal");
+  });
+
+  it("links a worker's ticket and pull request, and a manager's track", () => {
+    expect(refLinks("o/r#5", "worker")).toEqual({ issue: "https://github.com/o/r/issues/5", pr: "https://github.com/o/r/pulls?q=is%3Apr%20head%3Aklyro%2F5" });
+    expect(refLinks("o/r#1", "manager")).toEqual({ issue: "https://github.com/o/r/issues/1" });
+    expect(refLinks("friction", "triage")).toEqual({});
+  });
+
+  it("groups sessions by track, the manager first, sessions of no track last", () => {
+    expect(groupByTrack(SESSIONS).map((g) => [g.track, g.sessions.map((s) => s.name)])).toEqual([
+      ["a/b#2", ["klyro-worker-a-b-9-ccc"]],
+      ["o/r#1", ["klyro-manager-o-r-1-bbb", "klyro-worker-o-r-5-aaa"]],
+      [undefined, ["klyro-triage"]],
+    ]);
+  });
+
+  it("chooses ?session= first, then the stored session while it is listed", () => {
+    expect(chooseSession(SESSIONS, "?session=x", "klyro-triage")).toBe("x");
+    expect(chooseSession(SESSIONS, "", "klyro-triage")).toBe("klyro-triage");
+    expect(chooseSession(SESSIONS, "", "klyro-gone")).toBeUndefined();
+    expect(chooseSession(SESSIONS, "", null)).toBeUndefined();
+  });
+
+  it("reads the server's refusal", () => {
+    expect(serverError('{"error":"no Klyro session named x"}')).toBe("no Klyro session named x");
+    expect(serverError("garbage")).toBeUndefined();
+  });
+
+  it("says when every key goes to the session", () => {
+    expect(statusText("s", false, true, { kind: "live" })).toBe("Typing into s: every key goes to it. Cmd/Ctrl+Escape or a click outside stops.");
+    expect(statusText("s", false, false, { kind: "live" })).toMatch(/^Click the terminal to type into s/);
+    expect(statusText("s", false, false, { kind: "retrying", inSeconds: 4, why: "gone" })).toBe("Not connected (gone); showing the screen every second and trying again in 4 s.");
+    expect(statusText("s", true, true, { kind: "read-only" })).toMatch(/^Read-only over Tailscale/);
+  });
+});
+
+describe("Sessions page", () => {
+  beforeEach(() => {
+    // Node's own localStorage, off without --localstorage-file, hides happy-dom's.
+    const kept = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => kept.set(k, v), clear: () => kept.clear() });
+    history.replaceState(null, "", "/sessions");
+    vi.stubGlobal("fetch", async (path: string) => {
+      if (path === "/api/sessions") return new Response(JSON.stringify({ sessions: SESSIONS }), { status: 200 });
+      return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  it("lists sessions by track and shows the picked one's terminal, remembered in the address and for the next visit", async () => {
+    render(<SessionsWorkspace remote={false} />);
+    expect(await screen.findByRole("heading", { name: "o/r#1" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "No track" })).toBeTruthy();
+    expect(screen.getByText("Pick a session to see its terminal.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "klyro-worker-o-r-5-aaa" }));
+    expect(screen.getByTestId("terminal").textContent).toBe("klyro-worker-o-r-5-aaa live");
+    expect(location.search).toBe("?session=klyro-worker-o-r-5-aaa");
+    expect(localStorage.getItem(STORED_SESSION)).toBe("klyro-worker-o-r-5-aaa");
+    const bar = screen.getByLabelText("Session");
+    expect(within(bar).getByRole("link", { name: "o/r#5" }).getAttribute("href")).toBe("https://github.com/o/r/issues/5");
+    expect(within(bar).getByRole("link", { name: "Pull request" })).toBeTruthy();
+    expect(within(bar).getByRole("button", { name: "Copy attach command" }).getAttribute("title")).toBe("klyro session attach klyro-worker-o-r-5-aaa");
+    cleanup();
+
+    history.replaceState(null, "", "/sessions");
+    render(<SessionsWorkspace remote={true} />);
+    expect((await screen.findByTestId("terminal")).textContent).toBe("klyro-worker-o-r-5-aaa read-only");
+  });
+
+  it("opens the session named in the address", async () => {
+    history.replaceState(null, "", "/sessions?session=klyro-triage");
+    render(<SessionsWorkspace remote={false} />);
+    expect((await screen.findByTestId("terminal")).textContent).toBe("klyro-triage live");
+    await screen.findByRole("heading", { name: "No track" });
+    expect(screen.getByRole("button", { name: "klyro-triage" }).getAttribute("aria-pressed")).toBe("true");
+  });
+});

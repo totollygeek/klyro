@@ -195,6 +195,7 @@ export class WebViews {
           startedAt: v.record.startedAt,
           attach: `klyro session attach ${v.record.name}`,
           ...(v.activity !== undefined ? { activity: activityJson(v.activity) } : {}),
+          ...trackOf(v.record),
         })),
       };
     } catch (error) {
@@ -318,4 +319,10 @@ function emptyBoard(entry: TrackEntry, error: string): TrackBoard {
     error,
     columns: emptyColumns(),
   };
+}
+
+/** The track a session works for: a manager's own ref, a worker's track when the runner recorded it. */
+function trackOf(record: { readonly role: string; readonly ref: string; readonly track?: string | undefined }): { track?: string } {
+  const track = record.role === "manager" ? record.ref : record.track;
+  return track !== undefined ? { track } : {};
 }
