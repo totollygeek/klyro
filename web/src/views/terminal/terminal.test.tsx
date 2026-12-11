@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"url": "http://localhost:6767/sessions"}
-import { cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionRow } from "../../../../src/web/shared";
 import { statusText } from "./LiveTerminal";
@@ -138,7 +138,9 @@ describe("Sessions page", () => {
     // Over Tailscale: the screen as plain text, read-only, never xterm.js.
     history.replaceState(null, "", "/sessions");
     render(<SessionsWorkspace remote={true} />);
-    expect((await screen.findByLabelText("Screen of klyro-worker-o-r-5-aaa")).textContent).toBe("$ plain screen\n");
+    const plain = await screen.findByLabelText("Screen of klyro-worker-o-r-5-aaa");
+    // The pre is drawn before its first read lands, so wait for the text rather than read it at once.
+    await waitFor(() => expect(plain.textContent).toBe("$ plain screen\n"));
     expect(screen.queryByTestId("terminal")).toBeNull();
     expect(screen.getByRole("status").textContent).toMatch(/^Read-only over Tailscale/);
   });
