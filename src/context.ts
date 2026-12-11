@@ -168,7 +168,7 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     node: process.execPath,
     roles: { configDir: deps.paths.configDir, bin: fileURLToPath(new URL("./bin.js", import.meta.url)) },
     ...withKeepAwake(deps),
-    ended: (record) => cleanEndedSession({ run: deps.run, stateDir: deps.paths.stateDir, config: config.janitor }, record),
+    ended: (record, options) => cleanEndedSession({ run: deps.run, stateDir: deps.paths.stateDir, config: config.janitor, clock }, record, options),
     sandbox: {
       configDir: deps.paths.configDir,
       // Probed once, when the first worker starts: the OS sandbox and Claude Code's version.

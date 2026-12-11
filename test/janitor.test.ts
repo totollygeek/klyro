@@ -1,14 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sentFile } from "../src/away.js";
 import { parseConfig } from "../src/config.js";
-import type { NewEvent } from "../src/events/bus.js";
+import type { KlyroEvent, NewEvent } from "../src/events/bus.js";
 import { type Runner, runProcess } from "../src/exec.js";
-import { DANGLING_AFTER_MS } from "../src/janitor/docker.js";
 import { cleanEndedSession, formatBytes, Janitor, type JanitorDeps, readJanitorState } from "../src/janitor/janitor.js";
 import { emptyState } from "../src/pipeline/state.js";
+import { Workspaces } from "../src/sessions/git.js";
 import { SessionRegistry, type SessionRecord } from "../src/sessions/registry.js";
 import { SessionService, type SessionState, type SessionView } from "../src/sessions/service.js";
 import { type IssueRef, parseIssueRef } from "../src/tickets/ref.js";
@@ -16,29 +16,39 @@ import { FakeClock, tempDir } from "./helpers.js";
 
 const DAY = 24 * 60 * 60_000;
 const name = (ref: string) => SessionService.nameFor("worker", parseIssueRef(ref));
+/** A fake commit id: git ids are 40 hex digits. */
+const sha = (s: string) => s.padEnd(40, "0");
 
 interface Tree {
   dirty?: number;
   head: string;
-  /** Commits not on any remote branch. */
+  /** Commits not on any remote branch or PR head. */
   unpushed?: number;
+  /** Ignored entries `git status --ignored` lists. */
+  ignored?: string[];
+  /** HEAD's reflog, and how many of those commits nothing holds. */
+  reflog?: string[];
+  detachedUnheld?: number;
 }
 
 /**
  * A fake machine for the janitor: git answers from `trees` and `branches`,
- * docker from `docker`, du gives each folder 1 MB. Removals are recorded and
- * a removed worktree's folder is deleted, as git would.
+ * docker from `docker`, du gives each folder 1 MB. Worktree records are real
+ * files, as git writes them, so the janitor's pointer checks run for real.
  */
 class World {
   readonly calls: string[][] = [];
   readonly trees = new Map<string, Tree>();
   /** `klyro/<n>` branches of o/r, with their tips. */
   readonly branches = new Map<string, string>();
-  /** Commit pairs `a..b` where a is an ancestor of b. */
+  /** Pairs `a..b` where a is an ancestor of b. */
   readonly ancestors = new Set<string>();
+  readonly unpushedBranches = new Map<string, number>();
   docker: "absent" | "down" | { containers: unknown[]; networks: unknown[]; volumes: unknown[]; images: unknown[] } = "absent";
   readonly removed: string[] = [];
   onCall: ((args: readonly string[]) => void) | undefined;
+  du: ((path: string) => { code: number; stdout: string; stderr: string }) | undefined;
+  readonly envs: Array<NodeJS.ProcessEnv | undefined> = [];
 
   constructor(readonly stateDir: string) {}
 
@@ -50,20 +60,42 @@ class World {
     return join(this.stateDir, "worktrees", "o", "r", String(n));
   }
 
-  async addWorktree(n: number, tree: Tree): Promise<void> {
-    await mkdir(this.wt(n), { recursive: true });
-    this.trees.set(this.wt(n), tree);
-    this.branches.set(`klyro/${n}`, tree.head);
+  admin(n: number): string {
+    return join(this.repo, ".git", "worktrees", String(n));
   }
 
-  readonly run: Runner = async (program, args) => {
+  async addWorktree(n: number, tree: Tree): Promise<void> {
+    await mkdir(this.wt(n), { recursive: true });
+    await mkdir(this.admin(n), { recursive: true });
+    await writeFile(join(this.admin(n), "gitdir"), `${this.wt(n)}/.git\n`);
+    await writeFile(join(this.admin(n), "commondir"), "../..\n");
+    await writeFile(join(this.admin(n), "HEAD"), `ref: refs/heads/klyro/${n}\n`);
+    await writeFile(join(this.wt(n), ".git"), `gitdir: ${this.admin(n)}\n`);
+    this.trees.set(this.wt(n), { ...tree, head: sha(tree.head) });
+    this.branches.set(`klyro/${n}`, sha(tree.head));
+  }
+
+  readonly run: Runner = async (program, args, options) => {
     this.calls.push([program, ...args]);
+    this.envs.push(options?.env);
     this.onCall?.(args);
     const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
-    if (program === "du") return ok(args.slice(1).map((p) => `1000\t${p}`).join("\n"));
+    if (program === "du") return this.du?.(args[1] ?? "") ?? ok(`1000\t${args[1]}`);
     if (program === "docker") return this.dockerCall(args);
     if (program !== "git") return { code: 127, stdout: "", stderr: `${program}: not found` };
-    const [, dir = "", ...rest] = args;
+    if (args[0] === "config") return ok();
+    const workTree = args.find((a) => a.startsWith("--work-tree="))?.slice("--work-tree=".length);
+    const rest: string[] = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i] ?? "";
+      if (a.startsWith("--git-dir=") || a.startsWith("--work-tree=")) continue;
+      if (a === "-c") {
+        i++;
+        continue;
+      }
+      rest.push(a);
+    }
+    const tree = workTree !== undefined ? this.trees.get(workTree) : undefined;
     const cmd = rest.join(" ");
     if (cmd === "worktree list --porcelain") {
       return ok(
@@ -78,44 +110,52 @@ class World {
       this.removed.push(`worktree ${path}`);
       return ok();
     }
-    if (rest[0] === "status") return ok(Array.from({ length: this.trees.get(dir)?.dirty ?? 0 }, (_, i) => `?? f${i}`).join("\n"));
-    if (cmd === "rev-parse HEAD") return ok(`${this.trees.get(dir)?.head ?? ""}\n`);
-    if (rest[0] === "log") return ok(`${Math.floor(Date.UTC(2026, 11, 1) / 1000)}\n`);
-    if (rest[0] === "rev-list") {
-      const sha = rest[2];
-      const tree = [...this.trees.values()].find((t) => t.head === sha);
-      const unpushed = tree?.unpushed ?? this.unpushedBranches.get(sha ?? "") ?? 0;
-      return ok(`${unpushed}\n`);
+    if (rest[0] === "status") {
+      const lines = [...Array.from({ length: tree?.dirty ?? 0 }, (_, i) => `?? f${i}`), ...(tree?.ignored ?? []).map((p) => `!! ${p}`)];
+      return ok(lines.join("\n"));
     }
-    if (rest[0] === "merge-base") return { code: this.ancestors.has(`${rest[2]}..${rest[3]}`) ? 0 : 1, stdout: "", stderr: "" };
-    if (rest[0] === "for-each-ref") return ok([...this.branches].map(([b, sha]) => `${b} ${sha}`).join("\n"));
+    if (cmd === "rev-parse --verify HEAD") return tree === undefined ? { code: 128, stdout: "", stderr: "no" } : ok(`${tree.head}\n`);
+    if (rest[0] === "rev-parse" && rest[2]?.startsWith("refs/heads/")) {
+      const tip = this.branches.get(rest[2].slice("refs/heads/".length));
+      return tip === undefined ? { code: 128, stdout: "", stderr: "no" } : ok(`${tip}\n`);
+    }
+    if (rest[0] === "log" && rest[1] === "-g") return ok((rest[3] === "HEAD" ? (tree?.reflog ?? []).map(sha) : []).join("\n"));
+    if (rest[0] === "rev-list") {
+      const not = rest.indexOf("--not");
+      const shas = rest.slice(3, not);
+      const heads = rest.slice(not + 1).filter((a) => !a.startsWith("--"));
+      if (rest.includes("--branches")) return ok(`${tree?.detachedUnheld ?? 0}\n`);
+      const [one = ""] = shas;
+      if (heads.some((h) => h === one || this.ancestors.has(`${one}..${h}`))) return ok("0\n");
+      const owner = [...this.trees.values()].find((t) => t.head === one);
+      return ok(`${owner?.unpushed ?? this.unpushedBranches.get(one) ?? 0}\n`);
+    }
+    if (rest[0] === "for-each-ref") return ok([...this.branches].map(([b, s]) => `${b} ${s}`).join("\n"));
     if (rest[0] === "branch" && rest[1] === "-D") {
       this.branches.delete(rest[2] ?? "");
       this.removed.push(`branch ${rest[2]}`);
       return ok();
     }
+    if (rest[0] === "fetch") return ok();
     return { code: 1, stdout: "", stderr: `unexpected git ${cmd}` };
   };
-
-  /** Tips of branches with no worktree, and how many of their commits are not on a remote. */
-  readonly unpushedBranches = new Map<string, number>();
 
   private dockerCall(args: readonly string[]) {
     const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
     if (this.docker === "absent") return { code: 127, stdout: "", stderr: "docker: not found" };
     if (this.docker === "down") return { code: 1, stdout: "", stderr: "Cannot connect to the Docker daemon" };
     const d = this.docker;
-    const ids = (list: unknown[], key: string) => ok(list.map((x) => String((x as Record<string, unknown>)[key])).join("\n"));
+    const key = (x: unknown) => String((x as Record<string, unknown>).Id ?? (x as Record<string, unknown>).Name);
     const cmd = args.join(" ");
     if (args[0] === "version") return ok("27.0.1\n");
-    if (cmd === "ps -aq --no-trunc") return ids(d.containers, "Id");
-    if (cmd === "network ls -q --no-trunc") return ids(d.networks, "Id");
-    if (cmd === "volume ls -q") return ids(d.volumes, "Name");
-    if (cmd === "image ls -aq --no-trunc") return ids(d.images, "Id");
+    if (cmd === "ps -aq --no-trunc") return ok(d.containers.map(key).join("\n"));
+    if (cmd === "network ls -q --no-trunc") return ok(d.networks.map(key).join("\n"));
+    if (cmd === "volume ls -q") return ok(d.volumes.map(key).join("\n"));
+    if (cmd === "image ls -aq --no-trunc") return ok(d.images.map(key).join("\n"));
     if (args[1] === "inspect") {
       const list = { container: d.containers, network: d.networks, volume: d.volumes, image: d.images }[args[0] as "container"] ?? [];
       const wanted = new Set(args.slice(2));
-      return ok(JSON.stringify(list.filter((x) => wanted.has(String((x as Record<string, unknown>).Id ?? (x as Record<string, unknown>).Name)))));
+      return ok(JSON.stringify(list.filter((x) => wanted.has(key(x)))));
     }
     if (args[0] === "rm") {
       this.removed.push(`container ${args.at(-1)}`);
@@ -131,8 +171,23 @@ class World {
 
 type Tickets = Record<string, { status: string; closed?: boolean }>;
 
-async function setup(options: { tickets?: Tickets; heads?: Record<string, string[]>; live?: string[]; config?: Record<string, unknown> } = {}) {
-  const stateDir = await tempDir();
+interface SetupOptions {
+  tickets?: Tickets;
+  heads?: Record<string, string[]>;
+  live?: string[];
+  config?: Record<string, unknown>;
+  events?: KlyroEvent[];
+  /** The state folder is reached through a symlink, as /var is on macOS. */
+  symlinked?: boolean;
+}
+
+async function setup(options: SetupOptions = {}) {
+  let stateDir = await tempDir();
+  if (options.symlinked === true) {
+    const link = join(await tempDir(), "state");
+    await symlink(stateDir, link);
+    stateDir = link;
+  }
   await mkdir(join(stateDir, "repos", "o", "r", ".git"), { recursive: true });
   const world = new World(stateDir);
   const clock = new FakeClock();
@@ -151,7 +206,7 @@ async function setup(options: { tickets?: Tickets; heads?: Record<string, string
   for (const [ticket, info] of Object.entries(options.tickets ?? {})) {
     clerk.tickets[ticket] = { track: "o/r#100", status: info.status, closed: info.closed ?? false, ciPending: false };
   }
-  for (const [ticket, heads] of Object.entries(options.heads ?? {})) clerk.pullHeads[ticket] = { at: clock.now(), heads };
+  for (const [ticket, heads] of Object.entries(options.heads ?? {})) clerk.pullHeads[ticket] = { at: clock.now(), heads: heads.map(sha) };
   const deps: JanitorDeps = {
     run: world.run,
     stateDir,
@@ -160,32 +215,42 @@ async function setup(options: { tickets?: Tickets; heads?: Record<string, string
     sessions,
     registry,
     clerkState: async () => clerk,
-    events: { append: async (track, list) => {
-      events.push({ track, events: [...list] });
-      return [];
-    } },
+    events: {
+      append: async (track, list) => {
+        events.push({ track, events: [...list] });
+        return [];
+      },
+      read: async () => options.events ?? [],
+    },
   };
   return { stateDir, world, clock, registry, events, janitor: new Janitor(deps), deps, setLive: (names: string[]) => (live = new Set(names)) };
 }
 
-function worker(n: string): SessionRecord {
-  return { name: n, role: "worker", ref: "o/r#1", cwd: "/", startedAt: "2026-12-01T00:00:00.000Z" };
+function worker(n: string, ref = "o/r#1", worktree?: string): SessionRecord {
+  return {
+    name: n,
+    role: "worker",
+    ref,
+    cwd: "/",
+    startedAt: "2026-12-01T00:00:00.000Z",
+    ...(worktree !== undefined ? { worktree: { repoDir: "/r", path: worktree, branch: "klyro/1" } } : {}),
+  };
 }
 
 const exists = (path: string) => stat(path).then(() => true, () => false);
+const gitCallsOn = (world: World, path: string) => world.calls.filter((c) => c[0] === "git" && c.some((a) => a.includes(path)));
 
 describe("Janitor: worktrees", () => {
   it("lists in a dry run what it would remove and the space it frees, and changes nothing", async () => {
     const { world, janitor, stateDir } = await setup({ tickets: { "o/r#1": { status: "done", closed: true } } });
     await world.addWorktree(1, { head: "a1" });
     const report = await janitor.sweep({ dryRun: true });
-    expect(report.actions).toEqual([`would remove worktree ${world.wt(1)} (1.0 MB)`, "would delete branch klyro/1 in " + world.repo]);
+    expect(report.actions).toEqual([`would remove worktree ${world.wt(1)} (1.0 MB)`, `would delete branch klyro/1 in ${world.repo}`]);
     expect(report.counts).toMatchObject({ worktrees: 1, branches: 1, bytes: 1_024_000 });
     expect(world.removed).toEqual([]);
     expect(await exists(world.wt(1))).toBe(true);
-    // No state written and no prune: a dry run changes nothing.
     expect((await readJanitorState(stateDir)).lastRun).toBeUndefined();
-    expect(world.calls.some((c) => c.includes("prune"))).toBe(false);
+    expect(world.calls.some((c) => c.includes("prune") || c.includes("fetch"))).toBe(false);
   });
 
   it("removes a finished ticket's pushed worktree and branch, keeps uncommitted or unpushed work, and leaves work in progress", async () => {
@@ -200,13 +265,13 @@ describe("Janitor: worktrees", () => {
       // GitHub deleted #6's branch after the merge; its PR head is known.
       heads: { "o/r#6": ["f6"] },
     });
-    await world.addWorktree(1, { head: "a1" });
+    await world.addWorktree(1, { head: "a1", ignored: ["node_modules/", "packages/web/dist/", "debug.log"] });
     await world.addWorktree(2, { head: "b2", dirty: 2 });
     await world.addWorktree(3, { head: "c3", unpushed: 1 });
     await world.addWorktree(4, { head: "d4", dirty: 1 });
     await world.addWorktree(5, { head: "e5" });
     await world.addWorktree(6, { head: "f5", unpushed: 3 });
-    world.ancestors.add("f5..f6");
+    world.ancestors.add(`${sha("f5")}..${sha("f6")}`);
     const report = await janitor.sweep();
     expect(world.removed.filter((r) => r.startsWith("worktree"))).toEqual([`worktree ${world.wt(1)}`, `worktree ${world.wt(6)}`]);
     expect(report.kept.map((k) => [k.ticket, k.reason])).toEqual([
@@ -214,9 +279,8 @@ describe("Janitor: worktrees", () => {
       ["o/r#3", "1 commit not on GitHub"],
       ["o/r#5", "its ticket is not on a track Klyro reads, so the janitor cannot tell whether it is still needed"],
     ]);
-    // #4 is being worked on: not even looked at.
-    expect(world.calls.some((c) => c[0] === "git" && c.includes(world.wt(4)))).toBe(false);
-    // Branches of the finished tickets whose worktrees went; #2's is still checked out.
+    // #4 is being worked on: not looked at, not even measured.
+    expect(world.calls.some((c) => c.some((a) => a.includes(world.wt(4))))).toBe(false);
     expect(world.removed.filter((r) => r.startsWith("branch"))).toEqual(["branch klyro/1", "branch klyro/6"]);
     const state = await readJanitorState(stateDir);
     expect(state.last).toMatchObject({ worktrees: 2, branches: 2 });
@@ -225,14 +289,112 @@ describe("Janitor: worktrees", () => {
     expect(await readFile(join(stateDir, "janitor.log"), "utf8")).toContain(`removed worktree ${world.wt(1)}`);
   });
 
+  it("keeps a worktree with local-only files or commits made on a detached HEAD", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true }, "o/r#2": { status: "done", closed: true } } });
+    await world.addWorktree(1, { head: "a1", ignored: ["node_modules/", ".env.local", "data/app.sqlite"] });
+    await world.addWorktree(2, { head: "b2", reflog: ["b2", "dd"], detachedUnheld: 1 });
+    const report = await janitor.sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual([
+      "local-only files: .env.local, data/app.sqlite",
+      "local-only commits: 1 made on a detached HEAD that no branch holds",
+    ]);
+    expect(world.removed).toEqual([]);
+  });
+
+  it("never follows an altered .git pointer, and runs no git command in such a worktree", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true }, "o/r#2": { status: "done", closed: true } } });
+    await world.addWorktree(1, { head: "a1" });
+    await world.addWorktree(2, { head: "b2" });
+    await mkdir(join(world.wt(1), "ev", "g"), { recursive: true });
+    await writeFile(join(world.wt(1), ".git"), "gitdir: ./ev/g\n");
+    // #2's record points its common folder at another repo.
+    await writeFile(join(world.admin(2), "commondir"), "../../../../../elsewhere/.git\n");
+    const report = await janitor.sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual([
+      "git pointer altered: its .git does not point at its record in Klyro's clone",
+      "git pointer altered: its record does not point back at Klyro's clone",
+    ]);
+    expect(gitCallsOn(world, world.wt(1))).toEqual([]);
+    expect(gitCallsOn(world, world.wt(2))).toEqual([]);
+    expect(world.removed).toEqual([]);
+  });
+
+  it("runs every git call with an explicit git dir, no hooks or fsmonitor, and no GIT_* variables", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true } } });
+    await world.addWorktree(1, { head: "a1" });
+    process.env.GIT_DIR = "/evil";
+    try {
+      await janitor.sweep();
+    } finally {
+      delete process.env.GIT_DIR;
+    }
+    const repoCalls = world.calls.filter((c) => c[0] === "git" && c[1] !== "config");
+    expect(repoCalls.length).toBeGreaterThan(3);
+    for (const c of repoCalls) {
+      expect(c[1]).toMatch(/^--git-dir=/);
+      expect(c).toEqual(expect.arrayContaining(["core.hooksPath=/dev/null", "core.fsmonitor=", "core.untrackedCache=false"]));
+    }
+    const gitEnvs = world.envs.filter((_, i) => world.calls[i]?.[0] === "git");
+    expect(gitEnvs.every((e) => e !== undefined && e.GIT_DIR === undefined && e.GIT_ATTR_NOSYSTEM === "1")).toBe(true);
+  });
+
+  it("checks again under the lock: a commit made after the scan keeps the worktree", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true } } });
+    await world.addWorktree(1, { head: "a1" });
+    let statuses = 0;
+    world.onCall = (args) => {
+      if (args.includes("status") && ++statuses === 1) {
+        const tree = world.trees.get(world.wt(1));
+        if (tree !== undefined) tree.unpushed = 1;
+      }
+    };
+    const report = await janitor.sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual(["1 commit not on GitHub"]);
+    expect(world.removed).toEqual([]);
+  });
+
+  it("fetches a finished ticket's PR heads once to clear worktrees merged before PR heads were kept", async () => {
+    const merged: KlyroEvent = { id: 1, at: "2026-11-01T00:00:00.000Z", type: "merged", track: "o/r#100", ticket: "o/r#1", pr: "o/r#10", detail: "" };
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true }, "o/r#2": { status: "done", closed: true } }, events: [merged] });
+    await world.addWorktree(1, { head: "a1", unpushed: 2 });
+    await world.addWorktree(2, { head: "b2", unpushed: 1 });
+    world.onCall = (args) => {
+      if (args.includes("fetch")) {
+        const tree = world.trees.get(world.wt(1));
+        if (tree !== undefined) tree.unpushed = 0;
+      }
+    };
+    const report = await janitor.sweep();
+    const fetches = world.calls.filter((c) => c.includes("fetch"));
+    expect(fetches).toHaveLength(1);
+    expect(fetches[0]).toEqual(expect.arrayContaining(["https://github.com/o/r.git", "+refs/pull/10/head:refs/klyro/pull/10", "protocol.allow=never"]));
+    expect(world.removed).toContain(`worktree ${world.wt(1)}`);
+    // #2 has no known PR: kept, and asked about only once.
+    expect(report.kept.map((k) => k.ticket)).toEqual(["o/r#2"]);
+    await janitor.sweep({ force: true });
+    expect(world.calls.filter((c) => c.includes("fetch"))).toHaveLength(1);
+  });
+
+  it("measures only folders it may act on, reuses a size while the folder is unchanged, and reads a slow one as unknown", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "review" }, "o/r#2": { status: "review" } } });
+    await world.addWorktree(1, { head: "a1", dirty: 1 });
+    await world.addWorktree(2, { head: "b2", dirty: 1 });
+    world.du = (path) => (path === world.wt(2) ? { code: 124, stdout: "", stderr: "" } : { code: 0, stdout: `2000\t${path}`, stderr: "" });
+    const first = await janitor.sweep();
+    expect(first.kept.map((k) => k.bytes)).toEqual([2_048_000, undefined]);
+    const before = world.calls.filter((c) => c[0] === "du").length;
+    await janitor.sweep({ force: true });
+    // #1's size is kept; only #2, still unknown, is measured again.
+    expect(world.calls.filter((c) => c[0] === "du").slice(before)).toEqual([["du", "-sk", world.wt(2)]]);
+  });
+
   it("never touches a live session's worktree, nor one whose session starts while the janitor looks", async () => {
     const live = name("o/r#1");
     const { world, janitor, setLive } = await setup({ tickets: { "o/r#1": { status: "review" }, "o/r#2": { status: "review" } }, live: [live] });
     await world.addWorktree(1, { head: "a1" });
     await world.addWorktree(2, { head: "b2" });
-    // #2's worker starts after the scan, before the removal: the check under the sessions lock sees it.
     world.onCall = (args) => {
-      if (args.includes("status") && args.includes(world.wt(2))) setLive([live, name("o/r#2")]);
+      if (args.includes("status") && args.includes(`--work-tree=${world.wt(2)}`)) setLive([live, name("o/r#2")]);
     };
     await janitor.sweep();
     expect(world.removed).toEqual([]);
@@ -241,7 +403,6 @@ describe("Janitor: worktrees", () => {
   it("leaves the rest for the next sweep when a session start holds the sessions lock", async () => {
     const { world, janitor, stateDir } = await setup({ tickets: { "o/r#1": { status: "done", closed: true } } });
     await world.addWorktree(1, { head: "a1" });
-    // A live process (this one) holds the lock; the fake clock runs the wait out at once.
     await writeFile(join(stateDir, "sessions.lock"), `${process.pid}\n`);
     const report = await janitor.sweep();
     expect(world.removed).toEqual([]);
@@ -271,6 +432,16 @@ describe("Janitor: worktrees", () => {
     await janitor.sweep({ force: true });
     expect(events).toHaveLength(1);
   });
+
+  it("reports nothing again when its state file cannot be read", async () => {
+    const { world, janitor, events, clock, stateDir } = await setup({ tickets: { "o/r#2": { status: "done", closed: true } } });
+    await world.addWorktree(2, { head: "b2", dirty: 1 });
+    await writeFile(join(stateDir, "janitor.json"), "{ broken");
+    clock.time = Date.now() + 8 * DAY;
+    await janitor.sweep();
+    expect(events).toEqual([]);
+    expect(Object.keys((await readJanitorState(stateDir)).reported)).toEqual([`${world.wt(2)}@${sha("b2")}`]);
+  });
 });
 
 describe("Janitor: branches", () => {
@@ -278,17 +449,30 @@ describe("Janitor: branches", () => {
     const { world, janitor } = await setup({
       tickets: { "o/r#7": { status: "done", closed: true }, "o/r#8": { status: "done", closed: true }, "o/r#9": { status: "ready" } },
     });
-    world.branches.set("klyro/7", "s7");
-    world.branches.set("klyro/8", "s8");
-    world.unpushedBranches.set("s8", 2);
-    world.branches.set("klyro/9", "s9");
-    world.branches.set("klyro/notes", "sx");
+    world.branches.set("klyro/7", sha("57"));
+    world.branches.set("klyro/8", sha("58"));
+    world.unpushedBranches.set(sha("58"), 2);
+    world.branches.set("klyro/9", sha("59"));
+    world.branches.set("klyro/notes", sha("5a"));
     const report = await janitor.sweep();
     expect(world.removed).toEqual(["branch klyro/7"]);
     expect(report.notes).toContain(`kept klyro/8 in ${world.repo}: o/r#8 is finished but 2 commits are not on GitHub`);
-    // Only refs/heads/klyro/ is ever listed: the default branch and the owner's own never come up.
     const listed = world.calls.find((c) => c.includes("for-each-ref"));
     expect(listed?.at(-1)).toBe("refs/heads/klyro/");
+  });
+
+  it("keeps a branch that moved between the check and the lock", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#7": { status: "done", closed: true } } });
+    world.branches.set("klyro/7", sha("57"));
+    world.onCall = (args) => {
+      if (args.includes("for-each-ref")) {
+        // Answered first with the old tip; the branch moves right after.
+        queueMicrotask(() => world.branches.set("klyro/7", sha("77")));
+      }
+    };
+    const report = await janitor.sweep();
+    expect(world.removed).toEqual([]);
+    expect(report.notes).toContain(`kept klyro/7 in ${world.repo}: it changed while the janitor looked`);
   });
 });
 
@@ -315,8 +499,8 @@ describe("Janitor: Docker", () => {
   const gone = name("o/r#1");
   const active = name("o/r#2");
 
-  async function dockerWorld(live: string[] = []) {
-    const s = await setup({ live });
+  async function dockerWorld(options: SetupOptions = {}) {
+    const s = await setup(options);
     const wt = (n: number) => join(s.stateDir, "worktrees", "o", "r", String(n));
     const old = new Date(Date.UTC(2026, 10, 1)).toISOString();
     s.world.docker = {
@@ -344,18 +528,19 @@ describe("Janitor: Docker", () => {
         { Id: "i-active", RepoTags: [`${active}-web:latest`], Size: 3_000_000, Created: old, Config: { Labels: {} } },
         { Id: "i-node", RepoTags: ["node:26"], Size: 9_000_000, Created: old, Config: { Labels: {} } },
         { Id: "i-dangling-other", RepoTags: [], Size: 1_000_000, Created: old, Config: { Labels: {} } },
+        // The owner built FROM a worker's image: the labels came with it.
+        { Id: "i-owners", RepoTags: ["myapp:latest"], Size: 4_000_000, Created: old, Config: { Labels: { "klyro.session": gone } } },
       ],
     };
-    // Known names come from worktree folders and records.
     await s.world.addWorktree(2, { head: "x", dirty: 1 });
     await s.registry.put(worker(gone));
     return s;
   }
 
   it("removes what a gone session made, by compose project, compose folder, bind mount, label or image tag, and nothing else", async () => {
-    const { world, janitor } = await dockerWorld([active]);
+    const { world, janitor } = await dockerWorld({ live: [active] });
     const report = await janitor.sweep();
-    expect(world.removed.filter((r) => !r.startsWith("branch") && !r.startsWith("worktree"))).toEqual([
+    expect(world.removed).toEqual([
       "container c-project",
       "container c-dir",
       "container c-mount",
@@ -367,14 +552,45 @@ describe("Janitor: Docker", () => {
       "image i-active-dangling",
     ]);
     expect(report.notes.some((n) => n.includes("container mixed") && n.includes("outside Klyro's worktrees"))).toBe(true);
+    expect(report.notes.some((n) => n.includes("image myapp:latest") && n.includes("tagged myapp:latest"))).toBe(true);
     expect(report.counts.docker).toBe(8);
     expect(report.counts.bytes).toBe(7_000_000);
-    // Never an unfiltered prune.
     expect(world.calls.some((c) => c[0] === "docker" && c.includes("prune"))).toBe(false);
   });
 
+  it("finds bind mounts by the real path of a symlinked state folder", async () => {
+    const { world, janitor, stateDir } = await dockerWorld({ live: [active], symlinked: true });
+    const real = await realpath(stateDir);
+    expect(real).not.toBe(stateDir);
+    world.docker = {
+      containers: [{ Id: "c-real", Name: "/t", Config: { Labels: {} }, Mounts: [{ Type: "bind", Source: join(real, "worktrees", "o", "r", "1", "src") }] }],
+      networks: [],
+      volumes: [],
+      images: [],
+    };
+    await janitor.sweep();
+    expect(world.removed).toEqual(["container c-real"]);
+  });
+
+  it("keeps what a worker may resume with: only its stopped containers go while its worktree stays and its ticket is open", async () => {
+    const paused = name("o/r#3");
+    const { world, janitor } = await setup({ tickets: { "o/r#3": { status: "working" } } });
+    await world.addWorktree(3, { head: "c3" });
+    world.docker = {
+      containers: [
+        { Id: "c-up", Name: "/up", Config: { Labels: { "com.docker.compose.project": paused } }, State: { Running: true } },
+        { Id: "c-down", Name: "/down", Config: { Labels: { "com.docker.compose.project": paused } }, State: { Running: false } },
+      ],
+      networks: [{ Id: "n", Name: "n", Labels: { "com.docker.compose.project": paused } }],
+      volumes: [{ Name: "v", Labels: { "com.docker.compose.project": paused } }],
+      images: [],
+    };
+    await janitor.sweep();
+    expect(world.removed).toEqual(["container c-down"]);
+  });
+
   it("lists in a dry run what it would remove", async () => {
-    const { world, janitor } = await dockerWorld([active]);
+    const { world, janitor } = await dockerWorld({ live: [active] });
     const report = await janitor.sweep({ dryRun: true });
     expect(report.actions).toContain(`would remove docker image ${gone}-web:latest (${formatBytes(2_000_000)})`);
     expect(world.removed).toEqual([]);
@@ -395,15 +611,25 @@ describe("Janitor: Docker", () => {
     expect(world.calls.some((c) => c[0] === "docker")).toBe(false);
   });
 
-  it("cleans a stopped worker's Docker resources and sent file, and never fails without docker", async () => {
+  it("cleans a stopped worker's Docker resources and sent file once its worktree is gone, and logs what it could not", async () => {
     const { world, deps, stateDir } = await dockerWorld();
     await mkdir(join(stateDir, "sent"), { recursive: true });
     await writeFile(sentFile(stateDir, gone), "x\n");
-    await cleanEndedSession(deps, worker(gone));
+    await cleanEndedSession(deps, worker(gone, "o/r#1", join(stateDir, "worktrees", "o", "r", "1")));
     expect(world.removed).toEqual(["container c-project", "container c-dir", "container c-mount", "container c-label", "network n-gone", `volume ${gone}_data`, "image i-tag"]);
     expect(await exists(sentFile(stateDir, gone))).toBe(false);
-    world.docker = "absent";
+    world.docker = "down";
     await expect(cleanEndedSession(deps, worker(gone))).resolves.toBeUndefined();
+    expect(await readFile(join(stateDir, "janitor.log"), "utf8")).toContain("docker skipped: the Docker daemon is not running");
+  });
+
+  it("keeps a stopped worker's Docker resources when its worktree is kept", async () => {
+    const { world, deps } = await dockerWorld();
+    await cleanEndedSession(deps, worker(gone), { keepWorktree: true });
+    // Its worktree folder (#2's here) still exists: it may resume.
+    await cleanEndedSession(deps, worker(active, "o/r#2", world.wt(2)));
+    expect(world.removed).toEqual([]);
+    expect(world.calls.some((c) => c[0] === "docker")).toBe(false);
   });
 });
 
@@ -424,41 +650,62 @@ describe("Janitor against real git", () => {
     await rm(origin, { recursive: true, force: true });
   });
 
-  it("removes a pushed worktree with its ignored files and branch, and keeps unpushed and untracked work", async () => {
-    const stateDir = await tempDir();
-    const run: Runner = (program, args, options) => runProcess(program, args, { ...options, env: gitEnv });
+  /** Real git without the owner's config; `gh repo clone` becomes a plain clone of the local origin. */
+  const run: Runner = (program, args, options) => {
+    const env = { ...options?.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    return program === "gh" ? runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env }) : runProcess(program, args, { ...options, env });
+  };
+  const g = (dir: string, ...args: string[]) =>
+    runProcess("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: gitEnv });
+
+  async function clone(stateDir: string, ns: number[]) {
     const repo = join(stateDir, "repos", "o", "r");
-    const g = (dir: string, ...args: string[]) =>
-      runProcess("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: gitEnv });
     await mkdir(join(stateDir, "repos", "o"), { recursive: true });
     await runProcess("git", ["clone", "-q", origin, repo], { env: gitEnv });
-    await g(repo, "branch", "owners-own");
     const wt = (n: number) => join(stateDir, "worktrees", "o", "r", String(n));
-    for (const n of [1, 2, 3]) {
+    for (const n of ns) {
       await g(repo, "worktree", "add", "-q", "--no-track", "-b", `klyro/${n}`, wt(n), "origin/trunk");
       await writeFile(join(wt(n), `f${n}.txt`), "x\n");
       await g(wt(n), "add", ".");
       await g(wt(n), "commit", "-q", "-m", `work ${n}`);
     }
-    await g(wt(1), "push", "-q", "origin", "klyro/1");
-    await mkdir(join(wt(1), "node_modules", "big"), { recursive: true });
-    await writeFile(join(wt(1), "node_modules", "big", "index.js"), "x\n");
-    await g(wt(3), "push", "-q", "origin", "klyro/3");
-    await writeFile(join(wt(3), "scratch.txt"), "notes\n");
+    return { repo, wt };
+  }
 
+  function janitorFor(stateDir: string, ns: number[]) {
     const clerk = emptyState();
-    for (const n of [1, 2, 3]) clerk.tickets[`o/r#${n}`] = { track: "o/r#100", status: "done", closed: true, ciPending: false };
-    const registry = new SessionRegistry(join(stateDir, "sessions.json"));
-    const janitor = new Janitor({
+    for (const n of ns) clerk.tickets[`o/r#${n}`] = { track: "o/r#100", status: "done", closed: true, ciPending: false };
+    return new Janitor({
       run,
       stateDir,
       clock: new FakeClock(),
       config: parseConfig({ janitor: { docker: false } }).janitor,
       sessions: { list: async () => [] },
-      registry,
+      registry: new SessionRegistry(join(stateDir, "sessions.json")),
       clerkState: async () => clerk,
     });
-    const report = await janitor.sweep();
+  }
+
+  /** An executable script that leaves `marker` behind when anything runs it. */
+  async function trap(path: string, marker: string): Promise<void> {
+    await writeFile(path, `#!/bin/sh\ntouch '${marker}'\n`);
+    await chmod(path, 0o755);
+  }
+
+  it("removes a pushed worktree with its ignored files and branch, keeps unpushed and untracked work, and runs no repo hook", async () => {
+    const stateDir = await tempDir();
+    const { repo, wt } = await clone(stateDir, [1, 2, 3]);
+    await g(repo, "branch", "owners-own");
+    await g(wt(1), "push", "-q", "origin", "klyro/1");
+    await mkdir(join(wt(1), "node_modules", "big"), { recursive: true });
+    await writeFile(join(wt(1), "node_modules", "big", "index.js"), "x\n");
+    await g(wt(3), "push", "-q", "origin", "klyro/3");
+    await writeFile(join(wt(3), "scratch.txt"), "notes\n");
+    // Hooks in the clone's own hooks folder would fire on a branch delete unless the janitor turns hooks off.
+    const marker = join(stateDir, "pwned");
+    for (const hook of ["reference-transaction", "post-checkout", "post-index-change"]) await trap(join(repo, ".git", "hooks", hook), marker);
+
+    const report = await janitorFor(stateDir, [1, 2, 3]).sweep();
     expect(report.actions[0]).toMatch(new RegExp(`^removed worktree ${wt(1)} \\(`));
     expect(await exists(wt(1))).toBe(false);
     expect(report.kept.map((k) => [k.ticket, k.reason])).toEqual([
@@ -467,5 +714,51 @@ describe("Janitor against real git", () => {
     ]);
     const branches = (await g(repo, "branch", "--format=%(refname:short)")).stdout.split("\n").filter((b) => b !== "");
     expect(branches.sort()).toEqual(["klyro/2", "klyro/3", "owners-own", "trunk"]);
+    expect(await exists(marker)).toBe(false);
+  });
+
+  it("leaves a clone alone whose config names a program, and runs none of it", async () => {
+    const stateDir = await tempDir();
+    const { repo, wt } = await clone(stateDir, [1]);
+    await g(wt(1), "push", "-q", "origin", "klyro/1");
+    const marker = join(stateDir, "pwned");
+    await trap(join(stateDir, "evil.sh"), marker);
+    await g(repo, "config", "core.fsmonitor", join(stateDir, "evil.sh"));
+    await g(repo, "config", "filter.x.clean", join(stateDir, "evil.sh"));
+    await writeFile(join(wt(1), ".gitattributes"), "* filter=x\n");
+    const report = await janitorFor(stateDir, [1]).sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual([`Klyro's clone cannot be trusted: ${join(repo, ".git", "config")} sets core.fsmonitor, which Klyro does not set`]);
+    expect(report.notes.some((n) => n.startsWith(`left ${repo} alone`))).toBe(true);
+    expect(await exists(wt(1))).toBe(true);
+    expect(await exists(marker)).toBe(false);
+  });
+
+  it("keeps a worktree whose .git was pointed elsewhere, without running git in it", async () => {
+    const stateDir = await tempDir();
+    const { wt } = await clone(stateDir, [1]);
+    await g(wt(1), "push", "-q", "origin", "klyro/1");
+    const marker = join(stateDir, "pwned");
+    await trap(join(stateDir, "evil.sh"), marker);
+    // A repo of the worker's own, with an fsmonitor program, behind the worktree's .git.
+    await runProcess("git", ["init", "-q", join(wt(1), "ev")], { env: gitEnv });
+    await g(join(wt(1), "ev"), "config", "core.fsmonitor", join(stateDir, "evil.sh"));
+    await writeFile(join(wt(1), ".git"), "gitdir: ./ev/.git\n");
+    const report = await janitorFor(stateDir, [1]).sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual(["git pointer altered: its .git does not point at its record in Klyro's clone"]);
+    expect(await exists(marker)).toBe(false);
+    expect(await exists(wt(1))).toBe(true);
+  });
+
+  it("makes a worktree without running the clone's post-checkout hook, and refuses a clone that names a hooks folder", async () => {
+    const stateDir = await tempDir();
+    const { repo } = await clone(stateDir, []);
+    const marker = join(stateDir, "pwned");
+    await trap(join(repo, ".git", "hooks", "post-checkout"), marker);
+    const ws = new Workspaces(run, stateDir);
+    await ws.ensureWorktree(parseIssueRef("o/r#5"));
+    expect(await exists(join(stateDir, "worktrees", "o", "r", "5", ".gitignore"))).toBe(true);
+    expect(await exists(marker)).toBe(false);
+    await g(repo, "config", "core.hooksPath", join(stateDir, "hooks"));
+    await expect(ws.ensureWorktree(parseIssueRef("o/r#6"))).rejects.toThrow(/sets core.hookspath/);
   });
 });

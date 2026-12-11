@@ -286,8 +286,8 @@ async function checkDisk(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
   if (!janitor.enabled) return { status: "ok", detail: `the janitor is off (janitor.enabled), so leftovers are not cleaned; ${docker}` };
   const state = await readJanitorState(deps.paths.stateDir);
   if (state.lastRun === undefined) return { status: "ok", detail: `no sweep yet (the clerk runs one; \`klyro janitor run\` now); ${docker}` };
-  const keptBytes = state.kept.reduce((sum, k) => sum + k.bytes, 0);
-  const swept = `${state.worktrees.count} worktrees, ${formatBytes(state.worktrees.bytes)} as of ${new Date(state.lastRun).toISOString()}; last sweep freed ${formatBytes(state.last.bytes)}; ${docker}`;
+  const keptBytes = state.kept.reduce((sum, k) => sum + (k.bytes ?? 0), 0);
+  const swept = `${state.worktrees.count} worktrees, those not in use ${formatBytes(state.worktrees.bytes)} as of ${new Date(state.lastRun).toISOString()}; last sweep freed ${formatBytes(state.last.bytes)}; ${docker}`;
   if (state.kept.length > 0 && keptBytes >= janitor.warnGb * 1e9) {
     return {
       status: "warn",

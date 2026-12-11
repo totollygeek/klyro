@@ -94,10 +94,10 @@ export interface SessionServiceDeps {
   readonly sandbox?: SandboxHost;
   /**
    * Runs once a worker is stopped, inside the sessions lock: the janitor's
-   * cleanup of what the session left (its Docker resources, its files). An
-   * error here never fails the stop.
+   * cleanup of what the session left (its files, and its Docker resources
+   * unless its worktree is kept). An error here never fails the stop.
    */
-  readonly ended?: (record: SessionRecord) => Promise<void>;
+  readonly ended?: (record: SessionRecord, options: { readonly keepWorktree: boolean }) => Promise<void>;
   /**
    * With it, each session gets the owner's additions for its role, and loads
    * a generated plugin when a helper agent has a model or additions of the
@@ -344,7 +344,9 @@ export class SessionService {
     } catch {
       // A leftover record is older than the next start, so it does not count.
     }
-    if (session.record.role === "worker") await this.deps.ended?.(session.record).catch(() => undefined);
+    if (session.record.role === "worker") {
+      await this.deps.ended?.(session.record, { keepWorktree: options.keepWorktree === true }).catch(() => undefined);
+    }
     return session;
   }
 

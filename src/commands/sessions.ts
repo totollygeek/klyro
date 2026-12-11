@@ -7,6 +7,7 @@ import { type Role, SessionRegistry } from "../sessions/registry.js";
 import type { SessionView } from "../sessions/service.js";
 import { formatIssueRef, type IssueRef, parseIssueRef } from "../tickets/ref.js";
 import { activityText } from "../web/shared.js";
+import { SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv } from "../sessions/safe-git.js";
 import type { CommandIo } from "./tracks.js";
 
 export interface SessionCommandIo extends CommandIo {
@@ -151,10 +152,8 @@ export function registerWorkerCommands(program: Command, deps: ContextDeps, io: 
  * write `.husky/`), no fsmonitor program, HTTPS only, and gh's credentials.
  */
 const SAFE_GIT = [
-  "-c", "core.hooksPath=/dev/null",
-  "-c", "core.fsmonitor=",
-  "-c", "protocol.allow=never",
-  "-c", "protocol.https.allow=always",
+  ...SAFE_GIT_CONFIG,
+  ...SAFE_GIT_NETWORK,
   "-c", "credential.helper=",
   "-c", "credential.helper=!gh auth git-credential",
 ];
@@ -169,9 +168,7 @@ type WorkerGitDeps = Pick<ContextDeps, "env" | "run">;
  */
 async function workerGit(deps: WorkerGitDeps, cwd: string) {
   if (deps.env.KLYRO_ROLE !== "worker") throw new Error("`klyro worker push` and `fetch` run only inside a Klyro worker session");
-  const env: NodeJS.ProcessEnv = { GIT_TERMINAL_PROMPT: "0" };
-  for (const [key, value] of Object.entries({ ...process.env, ...deps.env })) if (!key.startsWith("GIT_") && value !== undefined) env[key] = value;
-  env.GIT_TERMINAL_PROMPT = "0";
+  const env = safeGitEnv({ ...process.env, ...deps.env });
   const git = async (args: readonly string[]) => {
     const result = await deps.run("git", [...SAFE_GIT, ...args], { cwd, env, timeoutMs: 30_000 });
     if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`);

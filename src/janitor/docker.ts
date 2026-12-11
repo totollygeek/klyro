@@ -9,6 +9,9 @@ import { SessionService } from "../sessions/service.js";
  */
 export const WORKER_SESSION = /^klyro-worker-[a-z0-9_-]+-[0-9a-f]{6}$/;
 
+/** An image tag compose gives a worker's project: `<session>-<service>` or `<session>_<service>`. */
+const KLYRO_TAG = /^klyro-worker-[a-z0-9_-]+-[0-9a-f]{6}[-_]/;
+
 /** The label a worker puts on what it starts with plain `docker run` or `docker build`. */
 export const SESSION_LABEL = "klyro.session";
 const PROJECT_LABEL = "com.docker.compose.project";
@@ -99,7 +102,15 @@ export class DockerJanitor {
     }
     for (const i of await this.inspect("image", ["image", "ls", "-aq", "--no-trunc"])) {
       const tags = (Array.isArray(i.RepoTags) ? i.RepoTags : []).filter((t): t is string => typeof t === "string" && t !== "<none>:<none>");
-      const verdict = this.attribute(labelsOf(i, ["Config", "Labels"]), []);
+      let verdict = this.attribute(labelsOf(i, ["Config", "Labels"]), []);
+      // An image built FROM a worker's image inherits its labels: a label counts only on an image
+      // tagged for that session, or with no tag outside Klyro's.
+      const labelled = verdict.session;
+      if (labelled !== undefined) {
+        const own = tags.some((t) => t.startsWith(`${labelled}-`) || t.startsWith(`${labelled}_`));
+        const foreign = tags.filter((t) => !KLYRO_TAG.test(t));
+        if (!own && foreign.length > 0) verdict = { ambiguous: `labelled for ${labelled} but tagged ${foreign.join(", ")}` };
+      }
       const byTag = new Set(tags.flatMap((t) => [...known].filter((name) => t.startsWith(`${name}-`) || t.startsWith(`${name}_`))));
       const sessions = new Set([...(verdict.session !== undefined ? [verdict.session] : []), ...byTag]);
       const final: Verdict =

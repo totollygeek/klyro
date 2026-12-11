@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Runner } from "../exec.js";
 import { ensurePrivateDir } from "../fsutil.js";
 import type { IssueRef } from "../tickets/ref.js";
+import { cloneProblem, SAFE_GIT_CONFIG, safeGitEnv } from "./safe-git.js";
 
 export class GitError extends Error {
   constructor(action: string, stderr: string) {
@@ -45,7 +46,10 @@ export class Workspaces {
   async ensureClone(owner: string, repo: string): Promise<string> {
     const dir = this.repoDir(owner, repo);
     if (await exists(join(dir, ".git"))) {
-      const fetched = await this.git(dir, ["fetch", "--prune", "origin"], 120_000);
+      // A worker's sandbox can write the clone's shared .git; git runs here outside it.
+      const problem = await cloneProblem(this.run, dir);
+      if (problem !== undefined) throw new GitError(`use Klyro's clone of ${owner}/${repo} (look at it, or delete ${dir} to clone again)`, problem);
+      const fetched = await this.git(dir, ["-c", "protocol.ext.allow=never", "fetch", "--prune", "--no-recurse-submodules", "origin"], 120_000);
       if (fetched.code !== 0) throw new GitError(`fetch ${owner}/${repo}`, fetched.stderr);
       return dir;
     }
@@ -121,8 +125,9 @@ export class Workspaces {
       .map((line) => line.slice("worktree ".length));
   }
 
+  /** Every call runs outside the sandbox on a repo a worker can write to: no hooks, fsmonitor or GIT_* variables. */
   private git(dir: string, args: readonly string[], timeoutMs = 30_000) {
-    return this.run("git", ["-C", dir, ...args], { timeoutMs });
+    return this.run("git", ["-C", dir, ...SAFE_GIT_CONFIG, ...args], { timeoutMs, env: safeGitEnv() });
   }
 }
 

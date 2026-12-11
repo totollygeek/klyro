@@ -147,6 +147,19 @@ export const configSchema = z.strictObject({
       reportKeptAfterDays: z.number().int().min(1).max(365).default(7),
       /** The Now page warns when kept worktrees take more than this many GB. */
       warnGb: z.number().min(1).max(10_000).default(20),
+      /**
+       * Git-ignored folders and files a worktree may hold and still be removed:
+       * dependencies, builds and caches that come back from the repo. Names
+       * match a path segment; `*.ext` matches a file name's end. Any other
+       * ignored file (`.env`, `*.db`, `*.sqlite`...) keeps the worktree.
+       */
+      disposableIgnored: z
+        .array(z.string().min(1))
+        .default([
+          "node_modules", "dist", "build", "out", ".next", ".nuxt", "target", ".venv", "venv", "__pycache__", "coverage",
+          ".turbo", ".cache", ".parcel-cache", ".pytest_cache", ".mypy_cache", ".gradle", ".DS_Store", ".eslintcache",
+          "*.log", "*.tsbuildinfo", "*.pyc",
+        ]),
     })
     .prefault({}),
 });
