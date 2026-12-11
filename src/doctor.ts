@@ -26,6 +26,7 @@ import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triag
 import { backendUrl, checkServe, ServeRecordStore } from "./remote/serve.js";
 import { Tailscale } from "./remote/tailscale.js";
 import { RemoteKeyStore } from "./decisions/remote-keys.js";
+import { actionFix, type CheckFix } from "./web/shared-admin.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -33,6 +34,8 @@ export interface CheckResult {
   readonly name: string;
   readonly status: CheckStatus;
   readonly detail: string;
+  /** How to fix it: a Health page button, a page, or a command only the OS can run (see CheckFix). */
+  readonly fixes?: readonly CheckFix[];
 }
 
 export interface DoctorDeps {
@@ -120,10 +123,18 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       const missing = statuses.filter((s) => !s.installed || !s.loaded).map((s) => s.name);
       const failing = statuses.filter((s) => s.lastExitCode !== undefined && s.lastExitCode !== 0);
       const warnings: string[] = [];
-      if (missing.length > 0) warnings.push(`${missing.join(", ")} not scheduled; run \`klyro install\``);
-      else if (failing.length > 0) warnings.push(failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}`);
-      if (scheduler.survivesLogout !== undefined && !(await scheduler.survivesLogout())) warnings.push(LINGER_HINT.replace(/^warning: /, ""));
-      if (warnings.length > 0) return { status: "warn", detail: warnings.join(" ") };
+      const fixes: CheckFix[] = [];
+      if (missing.length > 0) {
+        warnings.push(`${missing.join(", ")} not scheduled`);
+        fixes.push(actionFix("install"));
+      } else if (failing.length > 0) {
+        warnings.push(failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}`);
+      }
+      if (scheduler.survivesLogout !== undefined && !(await scheduler.survivesLogout())) {
+        warnings.push(LINGER_HINT.replace(/^warning: /, ""));
+        fixes.push({ kind: "command", command: "loginctl enable-linger $USER", why: "systemd's own setting for your user; it may ask for your password, so only you can run it" });
+      }
+      if (warnings.length > 0) return { status: "warn", detail: warnings.join(" "), ...(fixes.length > 0 ? { fixes } : {}) };
       return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
     guard("scanners", () => checkScanners(deps)),
@@ -164,7 +175,9 @@ async function checkRemote(deps: DoctorDeps): Promise<Omit<CheckResult, "name">>
   // Every remote key can sign, so the owner sees how many there are.
   const keys = await new RemoteKeyStore(join(deps.paths.stateDir, "remote-keys.json"), systemClock).list().catch(() => []);
   const signers = keys.length === 0 ? "no remote passkeys" : `remote passkeys: ${keys.map((k) => k.label).join(", ")}`;
-  return health.ok ? { status: "ok", detail: `on for ${remote.login}: ${health.detail}; ${signers}` } : { status: "warn", detail: `${health.detail}; ${signers}` };
+  return health.ok
+    ? { status: "ok", detail: `on for ${remote.login}: ${health.detail}; ${signers}` }
+    : { status: "warn", detail: `${health.detail}; ${signers}`, fixes: [{ kind: "page", page: "/settings", label: "Set up remote access again in Settings", command: "klyro remote setup" }] };
 }
 
 /**
@@ -182,8 +195,9 @@ async function checkScanners(deps: DoctorDeps): Promise<Omit<CheckResult, "name"
   const probes = await Promise.all(SCANNERS.map(async (tool) => ({ tool, found: (await deps.run(tool, VERSION_ARGS[tool], { timeoutMs: 15_000 })).code !== 127 })));
   const missing = probes.filter((p) => !p.found);
   if (missing.length === 0) return { status: "ok", detail: `${SCANNERS.join(", ")} installed` };
-  const lines = missing.map((p) => `${p.tool} (${required.includes(p.tool) ? "required: klyro/security cannot pass without it" : "optional"}; ${INSTALL_HINTS[p.tool]})`);
-  return { status: "warn", detail: `not installed: ${lines.join(", ")}` };
+  const lines = missing.map((p) => `${p.tool} (${required.includes(p.tool) ? "required: klyro/security cannot pass without it" : "optional"})`);
+  const fixes: CheckFix[] = missing.map((p) => ({ kind: "command", command: INSTALL_HINTS[p.tool], why: "installs a program on your machine with your package manager, which Klyro does not run for you" }));
+  return { status: "warn", detail: `not installed: ${lines.join(", ")}`, fixes };
 }
 
 /** Warns when the newest daily snapshot is over 2 days old, or none exists on an install older than that. */
@@ -208,12 +222,12 @@ async function checkSnapshots(deps: DoctorDeps): Promise<Omit<CheckResult, "name
   if (newest === undefined) {
     const born = await stat(deps.paths.stateDir).then((s) => s.birthtimeMs || s.mtimeMs, () => now);
     return now - born > SNAPSHOT_STALE_MS
-      ? { status: "warn", detail: `no snapshot in ${dir}; run \`klyro snapshot\` and check the daily job` }
+      ? { status: "warn", detail: `no snapshot in ${dir}; take one and check the daily job`, fixes: [actionFix("snapshot")] }
       : { status: "ok", detail: `none yet in ${dir}; the daily job writes the first` };
   }
   const age = now - newest.mtimeMs;
   if (age > SNAPSHOT_STALE_MS) {
-    return { status: "warn", detail: `the newest, ${newest.name}, is ${Math.floor(age / (24 * 60 * 60_000))} days old; check the daily job's log` };
+    return { status: "warn", detail: `the newest, ${newest.name}, is ${Math.floor(age / (24 * 60 * 60_000))} days old; check the daily job's log`, fixes: [actionFix("snapshot")] };
   }
   return { status: "ok", detail: `${newest.name} in ${dir}` };
 }
@@ -237,13 +251,13 @@ async function checkFreshness(deps: DoctorDeps, root: string): Promise<Omit<Chec
     const behind = await git("rev-list", "--count", "HEAD..@{u}");
     const count = Number(behind.stdout.trim());
     const stale = fetched.code === 0 ? "" : " as last fetched (could not fetch it now)";
-    if (behind.code === 0 && count > 0) warnings.push(`${count} ${count === 1 ? "commit" : "commits"} behind ${name}${stale}; run \`klyro update\``);
+    if (behind.code === 0 && count > 0) warnings.push(`${count} ${count === 1 ? "commit" : "commits"} behind ${name}${stale}`);
     tracking = `, tracking ${name}${fetched.code === 0 ? "" : " (could not fetch it)"}`;
   }
   const stamp = await readBuildStamp(root);
-  if (stamp === undefined) warnings.push("dist/ has no build stamp; run `klyro update`");
-  else if (stamp.commit !== commit) warnings.push(`dist/ was built from ${short(stamp.commit)} but the checkout is at ${short(commit)}; run \`klyro update\``);
-  if (warnings.length > 0) return { status: "warn", detail: warnings.join("; ") };
+  if (stamp === undefined) warnings.push("dist/ has no build stamp");
+  else if (stamp.commit !== commit) warnings.push(`dist/ was built from ${short(stamp.commit)} but the checkout is at ${short(commit)}`);
+  if (warnings.length > 0) return { status: "warn", detail: warnings.join("; "), fixes: [{ kind: "page", page: "/updates", label: "Update on the Updates page", command: "klyro update" }] };
   return { status: "ok", detail: `${short(commit)} in ${root}${tracking}${stamp?.dirty === true ? ", built with local changes" : ""}` };
 }
 
@@ -266,7 +280,7 @@ async function checkTriage(deps: DoctorDeps): Promise<Omit<CheckResult, "name">>
   const inFlight = (await deps.run("tmux", ["has-session", "-t", `=${TRIAGE_SESSION}`], { timeoutMs: 10_000 })).code === 0;
   const state = triagePause(runs, config.selfImprovement.triageStopAfter, await readResumedAt(deps.paths.stateDir), inFlight);
   if (state.paused) {
-    return { status: "warn", detail: `paused: the last ${state.idleRuns} runs fixed nothing and opened no PR or issue; run \`klyro triage --resume\`` };
+    return { status: "warn", detail: `paused: the last ${state.idleRuns} runs fixed nothing and opened no PR or issue`, fixes: [actionFix("triage-resume")] };
   }
   return { status: "ok", detail: runs.length === 0 ? "no runs yet" : `${runs.length} run${runs.length === 1 ? "" : "s"} recorded` };
 }
@@ -276,7 +290,12 @@ async function checkGitHub(deps: DoctorDeps): Promise<CheckResult> {
   try {
     token = await resolveToken(deps.env, deps.run);
   } catch (error) {
-    return { name: "github", status: "fail", detail: (error as Error).message };
+    return {
+      name: "github",
+      status: "fail",
+      detail: (error as Error).message,
+      fixes: [{ kind: "command", command: "gh auth login", why: "signs you in to GitHub in a browser; only you can do that" }],
+    };
   }
   return guard("github", async () => {
     const client = createGitHubClient({
@@ -331,13 +350,14 @@ async function checkDisk(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
   const docker = (await new DockerJanitor(deps.run, []).probe()).detail;
   if (!janitor.enabled) return { status: "ok", detail: `the janitor is off (janitor.enabled), so leftovers are not cleaned; ${docker}` };
   const state = await readJanitorState(deps.paths.stateDir);
-  if (state.lastRun === undefined) return { status: "ok", detail: `no sweep yet (the clerk runs one; \`klyro janitor run\` now); ${docker}` };
+  if (state.lastRun === undefined) return { status: "ok", detail: `no sweep yet (the clerk runs one); ${docker}`, fixes: [actionFix("janitor-dry-run"), actionFix("janitor-run")] };
   const keptBytes = state.kept.reduce((sum, k) => sum + (k.bytes ?? 0), 0);
   const swept = `${state.worktrees.count} worktrees, those not in use ${formatBytes(state.worktrees.bytes)} as of ${new Date(state.lastRun).toISOString()}; last sweep freed ${formatBytes(state.last.bytes)}; ${docker}`;
   if (state.kept.length > 0 && keptBytes >= janitor.warnGb * 1e9) {
     return {
       status: "warn",
-      detail: `${state.kept.length} leftover worktree${state.kept.length === 1 ? "" : "s"} with work not on GitHub hold ${formatBytes(keptBytes)} (over janitor.warnGb); \`klyro janitor status\` lists them. ${swept}`,
+      detail: `${state.kept.length} leftover worktree${state.kept.length === 1 ? "" : "s"} with work not on GitHub hold ${formatBytes(keptBytes)} (over janitor.warnGb). ${swept}`,
+      fixes: [actionFix("janitor-status", "List the kept worktrees")],
     };
   }
   return { status: "ok", detail: `${swept}${state.kept.length > 0 ? `; ${state.kept.length} kept with work not on GitHub (${formatBytes(keptBytes)})` : ""}` };
@@ -466,5 +486,11 @@ function firstLine(text: string): string {
 export function formatReport(results: readonly CheckResult[]): string {
   const mark: Record<CheckStatus, string> = { ok: "ok  ", warn: "warn", fail: "FAIL" };
   const width = Math.max(...results.map((r) => r.name.length));
-  return results.map((r) => `${mark[r.status]}  ${r.name.padEnd(width)}  ${r.detail}`).join("\n");
+  return results.map((r) => `${mark[r.status]}  ${r.name.padEnd(width)}  ${r.detail}${fixText(r.fixes)}`).join("\n");
+}
+
+/** A check's fixes as the terminal shows them: the commands to run. */
+export function fixText(fixes: readonly CheckFix[] | undefined): string {
+  if (fixes === undefined || fixes.length === 0) return "";
+  return `; run ${fixes.map((f) => `\`${f.command}\``).join(" or ")}`;
 }

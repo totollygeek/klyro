@@ -270,7 +270,7 @@ function remoteHandlers(deps: RemoteServerDeps, signer: Signer): Handlers {
     postSignChallenge: async ({ body }) => signer.actionOptions((body as z.infer<typeof signChallengeBody>).action as SignedAction),
     postPasskeyOptions: async ({ body }) => {
       const code = (body as z.infer<typeof passkeyOptionsBody>).code;
-      if (code === undefined) throw new EnrollmentError("registering a passkey over Tailscale needs a code: run `klyro remote enroll` on Klyro's machine");
+      if (code === undefined) throw new EnrollmentError("registering a passkey over Tailscale needs a code: generate one on Klyro's local Settings page");
       await deps.enrollment.take(code);
       return signer.registrationOptions();
     },

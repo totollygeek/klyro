@@ -12,6 +12,7 @@ import { optionLabel } from "../decisions/model.js";
 import { startInboxServer } from "../web/server.js";
 import { awayControl, portalActions } from "../web/actions.js";
 import type { BriefIo } from "./briefs.js";
+import { createAdminService } from "./admin.js";
 
 export interface DecisionIo extends BriefIo {
   /** Keeps `klyro inbox serve` running until the process is stopped; tests resolve it at once. */
@@ -145,7 +146,8 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, log: print });
       const terminal = sessionTerminals(deps, print);
       const away = awayControl(deps);
-      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed, actions: portalActions(deps), away, terminal });
+      const admin = createAdminService(deps, views, passkeys);
+      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed, actions: portalActions(deps), away, terminal, admin });
       print(`Serving Klyro's web app at ${running.url}`);
       // The remote settings and the serve record are read again on every tick, so
       // `klyro remote setup` and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.

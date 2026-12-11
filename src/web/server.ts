@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { z } from "zod";
 import type { Clock } from "../clock.js";
 import type { Inbox } from "../decisions/inbox.js";
-import { type PasskeyStore, SignatureError, Signer } from "../decisions/passkey.js";
+import { type PasskeyStore, SignatureError, type SignedAction, Signer } from "../decisions/passkey.js";
 import { DecisionError } from "../decisions/store.js";
 import { ConfigError } from "../config.js";
 import { isNotFound } from "../fsutil.js";
@@ -39,12 +39,15 @@ import type {
   withdrawBody,
 } from "./schemas-actions.js";
 import { actionCommand } from "./shared-actions.js";
+import { AdminError, type AdminService } from "./admin.js";
+import { adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody } from "./schemas-admin.js";
+import { adminCommand, configChangeSigned, switchChangeSigned } from "./shared-admin.js";
 
 /** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
 export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
 
 /** Paths the web app handles itself; each serves its index.html. */
-export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox", "/sessions"]);
+export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox", "/sessions", "/health", "/improve"]);
 
 const TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -86,6 +89,8 @@ export interface InboxServerDeps {
   readonly actions?: PortalActions;
   /** Away mode; absent, its routes answer 404. */
   readonly away?: AwayControl;
+  /** Health, Improve and the admin sections of Settings; absent, their routes answer 404. */
+  readonly admin?: AdminService;
   /** 0 picks a free port (tests). */
   readonly port: number;
   /** The built web app; tests pass their own. */
@@ -233,7 +238,8 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
     if (
       error instanceof DecisionError ||
       error instanceof UpdateRefused ||
-      error instanceof Refusal
+      error instanceof Refusal ||
+      error instanceof AdminError
     ) {
       return fail(409, error.message);
     }
@@ -248,6 +254,11 @@ function localHandlers(deps: Handling): Handlers {
   const roles = deps.roles;
   const none: RouteHandler = async () => {
     throw new HttpError(404, "not found");
+  };
+  const signed: SignedCheck = async (action, assertion, what) => {
+    if (!(await deps.signer.registered())) return;
+    if (assertion === undefined) throw new SignatureError(`${what} needs your passkey`);
+    await deps.signer.verifyAction(action, assertion as never);
   };
   const handlers: Handlers = {
     getNow: async ({ query }) => deps.views.now({ refresh: query.get("refresh") === "1" }),
@@ -297,7 +308,11 @@ function localHandlers(deps: Handling): Handlers {
       return { ...result.view, told: result.told };
     },
     postSettings: async ({ body }) => {
-      const change = body as z.infer<typeof settingsBody>;
+      const { assertion, ...change } = body as z.infer<typeof settingsBody>;
+      // Turning a track's passkey requirement or quality gate off is signed once a passkey is registered.
+      if (change.kind === "switch" && switchChangeSigned(change.name, change.value)) {
+        await signed({ kind: "settings", change }, assertion, `turning ${change.name} off`);
+      }
       const result =
         change.kind === "config"
           ? await deps.settings.setConfig(change.key, change.value, "page")
@@ -362,6 +377,7 @@ function localHandlers(deps: Handling): Handlers {
       await deps.signer.register((body as z.infer<typeof registerBody>).response as never);
       return { registered: true };
     },
+    ...adminHandlers(deps, signed),
   };
   return handlers;
 }
@@ -410,12 +426,93 @@ export async function withdraw(inbox: Pick<Inbox, "store">, id: string, reason: 
   return { command: actionCommand({ kind: "decision-withdraw", id, reason }), text: `Withdrew ${id}.` };
 }
 
+/** Checks, once a passkey is registered, that `assertion` signs exactly `action`; with none registered, nothing is needed. */
+type SignedCheck = (action: SignedAction, assertion: unknown, what: string) => Promise<void>;
+
+/**
+ * The admin routes: Health, Improve, and the All settings, Passkey and
+ * Remote access sections of Settings. All are local-only. Each change that
+ * weakens a safety check is signed with the passkey once one is registered.
+ */
+function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
+  const admin = deps.admin;
+  if (admin === undefined) {
+    const none: RouteHandler = async () => {
+      throw new HttpError(404, "not found");
+    };
+    return Object.fromEntries(
+      ["getHealth", "postHealthAction", "getHealthJobs", "getImprove", "getConfig", "postConfig", "getRemote", "postAdminChallenge", "postAdminAction", "postPasskeyReplace", "postRemoteEnroll"].map((id) => [id, none]),
+    );
+  }
+  const localUrl = `http://localhost:${deps.port}/now`;
+  // A tailscale or remote-key refusal is the owner's to read, not a server error.
+  const refused = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      if (error instanceof SignatureError || error instanceof HttpError || error instanceof AdminError || error instanceof ConfigError) throw error;
+      throw new AdminError((error as Error).message);
+    }
+  };
+  return {
+    getHealth: async ({ query }) => admin.health(query.get("refresh") === "1"),
+    postHealthAction: async ({ body }) => admin.run((body as z.infer<typeof healthActionBody>).action),
+    getHealthJobs: async () => {
+      const run = await admin.jobs();
+      return run !== undefined ? { run } : {};
+    },
+    getImprove: async () => admin.improve(),
+    getConfig: async () => admin.config(await deps.signer.registered()),
+    postConfig: async ({ body }) => {
+      const { key, value, assertion } = body as z.infer<typeof configSetBody>;
+      if (configChangeSigned(key)) await signed({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
+      const result = await deps.settings.setConfig(key, value, "page");
+      return { command: result.command, config: await admin.config(await deps.signer.registered()) };
+    },
+    getRemote: async () => admin.remote(localUrl),
+    postAdminChallenge: async ({ body }) => {
+      const { action } = body as z.infer<typeof adminChallengeBody>;
+      if (action.kind === "admin") return deps.signer.actionOptions({ kind: "admin", action: action.action });
+      const { kind: _kind, ...rest } = action;
+      return deps.signer.actionOptions({ kind: "settings", change: { kind: action.kind, ...rest } });
+    },
+    postAdminAction: async ({ body }) => {
+      const { action, assertion } = body as z.infer<typeof adminActionBody>;
+      if (action.id === "passkey-replace" || action.id === "remote-enroll") throw new HttpError(400, `${action.id} has its own route`);
+      const command = adminCommand(action);
+      await signed({ kind: "admin", action }, assertion, command);
+      let lines: string[];
+      if (action.id === "passkey-remove") lines = await admin.removePasskey();
+      else if (action.id === "remote-setup") lines = await refused(() => admin.remoteSetup(action.httpsPort));
+      else if (action.id === "remote-off") lines = await refused(() => admin.remoteOff());
+      else lines = await refused(() => admin.removeRemoteKey(action.key));
+      return { command, lines, remote: await admin.remote(localUrl) };
+    },
+    // Sign with the current passkey, then register the new one with the options this returns.
+    postPasskeyReplace: async ({ body }) => {
+      const { assertion } = body as z.infer<typeof signedBody>;
+      if (!(await deps.signer.registered())) throw new AdminError("no passkey is registered; register one on the Decisions page");
+      await signed({ kind: "admin", action: { id: "passkey-replace" } }, assertion, "replacing the passkey");
+      return { command: adminCommand({ id: "passkey-replace" }), options: await deps.signer.replaceOptions() };
+    },
+    // A code lets a device sign as the owner, so it is always signed: a session that reaches this page cannot make one.
+    postRemoteEnroll: async ({ body }) => {
+      const { assertion } = body as z.infer<typeof signedBody>;
+      if (!(await deps.signer.registered())) throw new SignatureError("register this page's passkey first, on the Decisions page: an enrollment code needs your passkey");
+      await signed({ kind: "admin", action: { id: "remote-enroll" } }, assertion, "an enrollment code");
+      const enrolled = await refused(() => admin.enroll());
+      return { command: adminCommand({ id: "remote-enroll" }), ...enrolled, remote: await admin.remote(localUrl) };
+    },
+  };
+}
+
 // Fails at startup, not on a request, if the table and the handlers ever disagree.
 assertHandlers(
   Object.fromEntries(API_ROUTES.filter((r) => r.remote !== "remote-only").map((r) => [r.id, async () => undefined])),
   "local",
 );
 void emptyBody;
+void [adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody];
 
 export function parse<T>(schema: z.ZodType<T>, body: unknown): T {
   const parsed = schema.safeParse(body);

@@ -126,12 +126,12 @@ describe("the triage stop rule", () => {
     const { paths, clock, cli, tmux } = await setup();
 
     expect(await cli(["triage", "--if-due"])).toBe(
-      "triage: paused: the last 2 runs fixed nothing and opened no PR or issue. Run `klyro triage --resume` to turn it back on.\n",
+      "triage: paused: the last 2 runs fixed nothing and opened no PR or issue. Resume it on the Health page, or run `klyro triage --resume`.\n",
     );
     expect(tmux.some((a) => a.includes("new-session"))).toBe(false);
 
     const doctor = await runDoctor({ env: { CLAUDE_CONFIG_DIR: paths.stateDir }, paths, run: fakeRunner(() => undefined).run, platform: "darwin", nodeVersion: "v26.0.0" });
-    expect(doctor.find((c) => c.name === "triage")).toMatchObject({ status: "warn", detail: expect.stringContaining("klyro triage --resume") });
+    expect(doctor.find((c) => c.name === "triage")).toMatchObject({ status: "warn", detail: expect.stringContaining("paused"), fixes: [{ kind: "action", action: "triage-resume", command: "klyro triage --resume" }] });
 
     const scorecard = await cli(["scorecard"]);
     expect(scorecard).toContain("## Triage cost");

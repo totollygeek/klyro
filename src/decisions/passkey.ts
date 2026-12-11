@@ -103,7 +103,9 @@ export function promptChallenge(nonce: Uint8Array, role: string, text: string): 
 export type SignedAction =
   | { readonly kind: "settings"; readonly change: Readonly<Record<string, unknown>> }
   | { readonly kind: "update" }
-  | { readonly kind: "away"; readonly on: boolean };
+  | { readonly kind: "away"; readonly on: boolean }
+  /** An admin action on the localhost page, such as removing the passkey or turning remote access off (src/web/shared-admin.ts). */
+  | { readonly kind: "admin"; readonly action: Readonly<Record<string, unknown>> };
 
 /** One JSON text per action, whatever order its keys came in. */
 export function canonicalAction(action: SignedAction): string {
@@ -132,7 +134,8 @@ export function actionChallenge(nonce: Uint8Array, origin: string, action: Signe
 }
 
 type Issued =
-  | { readonly kind: "register"; readonly expires: number }
+  /** `replace`: issued after the current passkey signed its own replacement. */
+  | { readonly kind: "register"; readonly expires: number; readonly replace?: true }
   | { readonly kind: "prompt"; readonly expires: number; readonly role: string; readonly text: string }
   | {
       readonly kind: "answer";
@@ -229,9 +232,9 @@ export class Signer {
    */
   async registrationOptions(): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const existing = await this.keys();
-    if (this.local && existing.length > 0) throw new SignatureError("a passkey is already registered; remove it with `klyro passkey remove` first");
+    if (this.local && existing.length > 0) throw new SignatureError("a passkey is already registered; replace or remove it in Settings first");
     if (!this.local && (await this.deps.remoteKeys?.list() ?? []).length >= MAX_REMOTE_KEYS) {
-      throw new SignatureError(`at most ${MAX_REMOTE_KEYS} remote passkeys; remove one with \`klyro remote keys remove <id>\` first`);
+      throw new SignatureError(`at most ${MAX_REMOTE_KEYS} remote passkeys; remove one on Klyro's local Settings page first`);
     }
     const options = await generateRegistrationOptions({
       rpName: "Klyro",
@@ -245,10 +248,30 @@ export class Signer {
     return options;
   }
 
+  /**
+   * Options for registering a new local passkey in place of the current one.
+   * The caller first checks that the current passkey signed this replacement;
+   * the new one replaces it only through these options.
+   */
+  async replaceOptions(): Promise<PublicKeyCredentialCreationOptionsJSON> {
+    if (!this.local) throw new SignatureError("the passkey is replaced only on the localhost page");
+    if (!(await this.registered())) throw new SignatureError("no passkey is registered; register one instead");
+    const options = await generateRegistrationOptions({
+      rpName: "Klyro",
+      rpID: this.rpId,
+      userName: "owner",
+      attestationType: "none",
+      authenticatorSelection: { residentKey: "preferred", userVerification: "required" },
+    });
+    this.remember(options.challenge, { kind: "register", expires: this.deps.clock.now() + CHALLENGE_TTL_MS, replace: true });
+    return options;
+  }
+
   async register(response: RegistrationResponseJSON, label = "remote passkey"): Promise<{ id: string }> {
-    if (this.local && (await this.registered())) throw new SignatureError("a passkey is already registered");
     const challenge = clientChallenge(response.response.clientDataJSON);
-    this.take(challenge, "register");
+    const issued = this.take(challenge, "register");
+    const replacing = issued.kind === "register" && issued.replace === true;
+    if (this.local && !replacing && (await this.registered())) throw new SignatureError("a passkey is already registered");
     let verification;
     try {
       verification = await verifyRegistrationResponse({

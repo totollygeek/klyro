@@ -3,6 +3,7 @@
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionViewJson, NowView, RolesView, SettingsView, UpdatesView } from "../../src/web/shared";
+import type { ConfigView, HealthView, RemoteView } from "../../src/web/shared-admin";
 import { App, isRemote, viewFor } from "./App";
 
 interface Call {
@@ -447,5 +448,96 @@ describe("Updates when offline", () => {
     const check = await screen.findByRole("button", { name: "Check now" });
     await act(async () => fireEvent.click(check));
     expect(await screen.findByText("Could not reach origin/main; this list is from the last check that worked.")).toBeTruthy();
+  });
+});
+
+describe("Health", () => {
+  const health: HealthView = {
+    at: new Date().toISOString(),
+    checks: [
+      { name: "config", status: "ok", detail: "valid" },
+      { name: "jobs", status: "warn", detail: "runner not scheduled", fixes: [{ kind: "action", action: "install", label: "Install the scheduled jobs", command: "klyro install" }] },
+      { name: "github", status: "fail", detail: "no token", fixes: [{ kind: "command", command: "gh auth login", why: "signs you in to GitHub in a browser; only you can do that" }] },
+    ],
+  };
+
+  it("shows every check, runs a fix with a button and shows the command it ran", async () => {
+    at("/health");
+    routes["GET /api/health"] = health;
+    routes["GET /api/health?refresh=1"] = health;
+    routes["GET /api/health/jobs"] = {};
+    routes["POST /api/health/run"] = { command: "klyro triage", ok: true, lines: ["triage: started klyro-triage for 2 entries"] };
+    render(<App />);
+    expect(await screen.findByText("runner not scheduled")).toBeTruthy();
+    // What only the owner can do is a command to copy, with why.
+    expect(screen.getByText("gh auth login")).toBeTruthy();
+    expect(screen.getByText(/only you can do that/)).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Start the triage now" })));
+    expect(calls.find((c) => c.path === "/api/health/run")?.body).toEqual({ action: "triage" });
+    expect(await screen.findByText("triage: started klyro-triage for 2 entries")).toBeTruthy();
+  });
+
+  it("asks before uninstalling the jobs, and sends nothing when the owner declines", async () => {
+    at("/health");
+    routes["GET /api/health"] = health;
+    routes["GET /api/health/jobs"] = {};
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    render(<App />);
+    const button = await screen.findByRole("button", { name: "Uninstall the scheduled jobs" });
+    fireEvent.click(button);
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.path === "/api/health/run")).toBe(false);
+  });
+});
+
+describe("Settings admin", () => {
+  const remote: RemoteView = {
+    enabled: true,
+    login: "owner@example.com",
+    localUrl: "http://localhost:6767/now",
+    remoteUrl: "https://mac.tail1234.ts.net:8443/decisions",
+    route: { ok: true, detail: "The route is in place." },
+    httpsPort: 8443,
+    keys: [{ id: "phonekey123456", label: "phone", origin: "https://mac.tail1234.ts.net:8443", registeredAt: new Date().toISOString() }],
+    passkey: { registered: false },
+  };
+  const config: ConfigView = {
+    configFile: "/h/.config/klyro/config.json",
+    stateDir: "/h/.local/state/klyro",
+    passkey: false,
+    fields: [{ key: "janitor.intervalMinutes", group: "janitor", type: "integer", nullable: false, min: 10, max: 1440, value: "60", default: "60", set: false, signed: false }],
+  };
+
+  it("shows both addresses, the config paths, and changes any key with the command it runs", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["GET /api/admin/remote"] = remote;
+    routes["GET /api/admin/config"] = config;
+    routes["POST /api/admin/config"] = { command: "klyro config set janitor.intervalMinutes 120", config };
+    render(<App />);
+    expect(await screen.findByText("https://mac.tail1234.ts.net:8443/decisions")).toBeTruthy();
+    expect(screen.getByText("http://localhost:6767/now")).toBeTruthy();
+    expect(await screen.findByText("/h/.config/klyro/config.json")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(/janitor\.intervalMinutes/), { target: { value: "120" } });
+    expect(screen.getByText("klyro config set janitor.intervalMinutes 120")).toBeTruthy();
+    const row = (screen.getByLabelText(/janitor\.intervalMinutes/) as HTMLElement).closest(".row") as HTMLElement;
+    await act(async () => fireEvent.click(within(row).getByRole("button", { name: "Save" })));
+    expect(calls.find((c) => c.path === "/api/admin/config" && c.body !== undefined)?.body).toEqual({ key: "janitor.intervalMinutes", value: "120" });
+    expect(await screen.findByText("Ran: klyro config set janitor.intervalMinutes 120")).toBeTruthy();
+  });
+
+  it("needs the passkey to remove a device key once one is registered, and sends nothing without it", async () => {
+    at("/settings");
+    routes["GET /api/settings"] = settingsView;
+    routes["GET /api/admin/remote"] = { ...remote, passkey: { registered: true, registeredAt: new Date().toISOString() } };
+    routes["GET /api/admin/config"] = config;
+    routes["POST /api/admin/sign"] = { challenge: "abc" };
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<App />);
+    const button = await screen.findByTitle("klyro remote keys remove phonekey1234");
+    await act(async () => fireEvent.click(button));
+    // This browser has no passkeys: the action is never sent unsigned.
+    expect(calls.some((c) => c.path === "/api/admin/action")).toBe(false);
   });
 });

@@ -158,13 +158,29 @@ describe("the Updates page's service", () => {
     await expect(busy.start()).rejects.toThrow(UpdateRefused);
   });
 
-  it("says when an update the page asked for never started", async () => {
+  it("says when an update the page asked for never started, with what its process printed", async () => {
     const stateDir = await tempDir();
     const clock = new FakeClock();
-    const svc = await service([], stateDir, () => false, clock);
+    const logs: string[] = [];
+    const svc = new UpdatesService({
+      now: () => clock.now(),
+      root,
+      stateDir,
+      run: runProcess,
+      node: "/usr/bin/node",
+      launch: async (_argv, { log }) => {
+        logs.push(log);
+        await writeFile(log, "Error: Cannot find module dist/bin.js\n", { flag: "a" });
+      },
+      alive: () => false,
+    });
     await svc.start();
+    expect(logs).toEqual([join(stateDir, "update", "launch.log")]);
     clock.advance(STARTING_MS);
-    expect((await svc.view()).update).toMatchObject({ state: "interrupted", message: expect.stringMatching(/did not start/) });
+    const view = await svc.view();
+    expect(view.update).toMatchObject({ state: "interrupted", message: "the update did not start; its output is below" });
+    // The page shows the reason; the owner is not sent to a terminal.
+    expect(view.log).toEqual(["Error: Cannot find module dist/bin.js"]);
   });
 
   it("does not fetch while an update runs, and says when a fetch fails", async () => {
@@ -271,6 +287,17 @@ describe("helpers", () => {
       "/n",
       "bin.js",
       "update",
+    ]);
+    // With a log, systemd appends the run's output there, so the page can show why it failed.
+    expect(systemdRunArgs(["/n"], {}, 5, "/s/update/launch.log")).toEqual([
+      "--user",
+      "--collect",
+      "--quiet",
+      "--unit=klyro-detached-5",
+      "--property=StandardOutput=append:/s/update/launch.log",
+      "--property=StandardError=append:/s/update/launch.log",
+      "--",
+      "/n",
     ]);
   });
 });

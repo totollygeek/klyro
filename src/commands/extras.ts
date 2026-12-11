@@ -73,8 +73,19 @@ export async function triageIfDue(deps: ContextDeps, ifDue: boolean): Promise<st
   return `triage: started ${started.record.name} for ${pending.length} entr${pending.length === 1 ? "y" : "ies"}`;
 }
 
+/** `klyro triage [--resume]`, for the CLI and the Health page: resumes the stop rule when asked, then starts the triage if entries wait. */
+export async function triageNow(deps: ContextDeps, options: { resume: boolean; ifDue: boolean }): Promise<string[]> {
+  const lines: string[] = [];
+  if (options.resume) {
+    await resumeTriage(deps.paths.stateDir, (deps.clock ?? systemClock).now());
+    lines.push("triage: resumed; the stop rule counts runs from now");
+  }
+  lines.push(await triageIfDue(deps, options.ifDue));
+  return lines;
+}
+
 export const PAUSED = (runs: number) =>
-  `paused: the last ${runs} runs fixed nothing and opened no PR or issue. Run \`klyro triage --resume\` to turn it back on.`;
+  `paused: the last ${runs} runs fixed nothing and opened no PR or issue. Resume it on the Health page, or run \`klyro triage --resume\`.`;
 
 export async function scorecardIfDue(deps: ContextDeps, ifDue: boolean, days = 7): Promise<{ line: string; text?: string }> {
   const { config } = await loadConfig(deps.paths.configFile);
@@ -174,11 +185,7 @@ export function registerExtraCommands(program: Command, deps: ContextDeps, io: C
     .option("--if-due", "only once a day")
     .option("--resume", "turn the triage back on after its stop rule paused it, then start it now (with --if-due, only if it has not run today)")
     .action(async (options: { ifDue?: boolean; resume?: boolean }) => {
-      if (options.resume === true) {
-        await resumeTriage(deps.paths.stateDir, (deps.clock ?? systemClock).now());
-        print("triage: resumed; the stop rule counts runs from now");
-      }
-      print(await triageIfDue(deps, options.ifDue === true));
+      for (const line of await triageNow(deps, { resume: options.resume === true, ifDue: options.ifDue === true })) print(line);
     });
 
   program

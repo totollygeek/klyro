@@ -101,7 +101,7 @@ export async function readUpdateStatus(stateDir: string, options: StatusReadOpti
     const waited = (options.now ?? Date.now()) - Date.parse(requested.at);
     return waited < STARTING_MS
       ? { state: "running", startedAt: requested.at, by: "page", pid: 0, message: "starting" }
-      : { state: "interrupted", startedAt: requested.at, by: "page", pid: 0, message: "the update did not start; run `klyro update` in a terminal to see why" };
+      : { state: "interrupted", startedAt: requested.at, by: "page", pid: 0, message: "the update did not start; its output is below" };
   }
   if (status?.state === "running" && (await lockHolder(stateDir) !== status.pid || !alive(status.pid))) {
     return { ...status, state: "interrupted", message: "the update stopped before it finished; see its output" };
@@ -135,10 +135,13 @@ async function readJson<T>(file: string): Promise<T | undefined> {
 }
 
 /** The last lines of the last update's output. */
-export async function readUpdateLog(stateDir: string, lines = 200): Promise<string[]> {
-  const text = await readFile(join(updateDir(stateDir), "update.log"), "utf8").catch(() => "");
+export async function readUpdateLog(stateDir: string, lines = 200, name = "update.log"): Promise<string[]> {
+  const text = await readFile(join(updateDir(stateDir), name), "utf8").catch(() => "");
   return text.split("\n").filter((line) => line !== "").slice(-lines);
 }
+
+/** What the process the page started printed, kept so an update that never recorded itself still says why. */
+export const LAUNCH_LOG = "launch.log";
 
 
 export interface UpdatesDeps {
@@ -146,8 +149,8 @@ export interface UpdatesDeps {
   readonly root: string;
   readonly stateDir: string;
   readonly run: Runner;
-  /** Starts `argv` so it outlives this process and the job it runs in. */
-  readonly launch: (argv: readonly string[]) => Promise<void>;
+  /** Starts `argv` so it outlives this process and the job it runs in; its output is appended to `log`. */
+  readonly launch: (argv: readonly string[], options: { readonly log: string }) => Promise<void>;
   /** The Node that runs Klyro. */
   readonly node: string;
   readonly alive?: IsAlive;
@@ -170,7 +173,9 @@ export class UpdatesService {
 
   async view(): Promise<UpdatesView> {
     const git = (...args: string[]) => this.git(args);
-    const [update, log] = await Promise.all([this.status(), readUpdateLog(this.deps.stateDir)]);
+    const update = await this.status();
+    // A run the page asked for that never recorded itself left only what its process printed.
+    const log = await readUpdateLog(this.deps.stateDir, 200, update?.state === "interrupted" && update.pid === 0 ? LAUNCH_LOG : "update.log");
     const base = { available: [], installed: [], behind: 0, unlisted: 0, log, ...(update !== undefined ? { update } : {}) };
     const top = await git("rev-parse", "--show-toplevel");
     if (top.code !== 0) return { ...base, blocked: `${this.deps.root} is not a git checkout; update it by hand` };
@@ -223,7 +228,9 @@ export class UpdatesService {
     if (before.behind === 0 && before.built === before.commit) throw new UpdateRefused(`already up to date at ${short(before.commit ?? "")}`);
     // Recorded first, so the page shows the update starting before the new process has recorded itself.
     await recordRequested(this.deps.stateDir, this.now());
-    await this.deps.launch([this.deps.node, join(this.deps.root, "dist", "bin.js"), "update", "--from-page"]);
+    const log = join(updateDir(this.deps.stateDir), LAUNCH_LOG);
+    await writeFile(log, "", { mode: 0o600 });
+    await this.deps.launch([this.deps.node, join(this.deps.root, "dist", "bin.js"), "update", "--from-page"], { log });
     return before;
   }
 

@@ -93,15 +93,32 @@ export function Now() {
 
           <section aria-labelledby="health">
             <h2 id="health">Health</h2>
-            <ul className="health">
-              {data.health.map((h) => (
-                <Health key={h.name} item={h} />
-              ))}
-            </ul>
+            <HealthSummary items={data.health} />
           </section>
         </>
       )}
     </section>
+  );
+}
+
+/** A compact summary: what is not ok, one line each; the Health page has every check and its fixes. */
+function HealthSummary({ items }: { items: NowView["health"] }) {
+  const problems = items.filter((h) => h.status !== "ok");
+  return (
+    <>
+      {problems.length === 0 ? (
+        <p className="empty">All {items.length} checks are ok.</p>
+      ) : (
+        <ul className="health">
+          {problems.map((h) => (
+            <Health key={h.name} item={h} />
+          ))}
+        </ul>
+      )}
+      <p className="muted small">
+        <a href="/health">Every check, and the buttons that fix them, on the Health page</a>
+      </p>
+    </>
   );
 }
 

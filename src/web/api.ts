@@ -46,6 +46,23 @@ import {
   trackIssueBody,
   withdrawBody,
 } from "./schemas-actions.js";
+import {
+  adminActionBody,
+  adminChallengeBody,
+  adminResultSchema,
+  configSetBody,
+  configSetResult,
+  configViewSchema,
+  enrollResultSchema,
+  healthActionResultSchema,
+  healthActionBody,
+  healthSchema,
+  improveSchema,
+  jobsRunSchema,
+  passkeyReplaceResult,
+  remoteViewSchema,
+  signedBody,
+} from "./schemas-admin.js";
 
 /**
  * Klyro's JSON API, version 1 (SPEC "API"). This table is the one list of
@@ -105,7 +122,7 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { id: "postUpdatesCheck", method: "POST", path: "/updates/check", summary: "Fetch the tracked branch now", body: emptyBody, response: updatesSchema, remote: "local-only" },
   { id: "postUpdatesRun", method: "POST", path: "/updates/run", summary: "Start `klyro update`; over Tailscale it must be signed", body: updateRunBody, response: updatesSchema, status: 202, remote: "signed" },
   { id: "postSignChallenge", method: "POST", path: "/sign/challenge", summary: "Passkey options to sign a settings change or an update", body: signChallengeBody, response: webauthnOptionsSchema, remote: "remote-only" },
-  { id: "postPasskeyOptions", method: "POST", path: "/passkey/options", summary: "Options to register a passkey on this page; over Tailscale it needs a code from `klyro remote enroll`", body: passkeyOptionsBody, response: webauthnOptionsSchema, remote: "allowed" },
+  { id: "postPasskeyOptions", method: "POST", path: "/passkey/options", summary: "Options to register a passkey on this page; over Tailscale it needs a one-time code from the local Settings page", body: passkeyOptionsBody, response: webauthnOptionsSchema, remote: "allowed" },
   { id: "postPasskeyRegister", method: "POST", path: "/passkey/register", summary: "Register the passkey the options were made for", body: registerBody, response: registeredSchema, remote: "allowed" },
   // The web terminal (src/web/terminal.ts).
   { id: "getSessionScreen", method: "GET", path: "/sessions/{name}/screen", summary: "A session's visible screen, read-only", query: { ansi: "1 keeps colours and styles as ANSI escapes" }, response: screenSchema, remote: "read" },
@@ -126,6 +143,18 @@ export const API_ROUTES: readonly ApiRoute[] = [
   { id: "postClerk", method: "POST", path: "/jobs/clerk", summary: "Run the clerk now, or with dryRun show what it would do (`klyro clerk`)", body: clerkBody, response: actionResultSchema, remote: "local-only" },
   { id: "getAway", method: "GET", path: "/away", summary: "Whether away mode is on, and the away hours", response: awaySchema, remote: "read" },
   { id: "postAway", method: "POST", path: "/away", summary: "Turn away mode on or off (`klyro away on|off`); over Tailscale it must be signed", body: awayBody, response: awayResultSchema, remote: "signed" },
+  // ---- admin: Health, Improve, and the All settings, Passkey and Remote access sections of Settings; all local-only ----
+  { id: "getHealth", method: "GET", path: "/health", summary: "Every setup check with its status, detail and fixes", query: { refresh: "1 runs the checks again now" }, response: healthSchema, remote: "local-only" },
+  { id: "postHealthAction", method: "POST", path: "/health/run", summary: "Run one maintenance action: the same code as its klyro command", body: healthActionBody, response: healthActionResultSchema, remote: "local-only" },
+  { id: "getHealthJobs", method: "GET", path: "/health/jobs", summary: "The last `klyro install` or `uninstall` the page started, and its output", response: jobsRunSchema, remote: "local-only" },
+  { id: "getImprove", method: "GET", path: "/improve", summary: "The friction log, the triage's runs and cost, and the newest scorecard", response: improveSchema, remote: "local-only" },
+  { id: "getConfig", method: "GET", path: "/admin/config", summary: "Every config key with its type, value and default, and where the config and state live", response: configViewSchema, remote: "local-only" },
+  { id: "postConfig", method: "POST", path: "/admin/config", summary: "Set one config key; a key that weakens a safety check is signed once a passkey is registered", body: configSetBody, response: configSetResult, remote: "local-only" },
+  { id: "getRemote", method: "GET", path: "/admin/remote", summary: "Remote access, its addresses, the remote passkeys and the local passkey", response: remoteViewSchema, remote: "local-only" },
+  { id: "postAdminChallenge", method: "POST", path: "/admin/sign", summary: "Passkey options to sign one admin action, config key or track switch on this page", body: adminChallengeBody, response: webauthnOptionsSchema, remote: "local-only" },
+  { id: "postAdminAction", method: "POST", path: "/admin/action", summary: "Remove the passkey, set up or turn off remote access, or remove a remote passkey; signed once a passkey is registered", body: adminActionBody, response: adminResultSchema, remote: "local-only" },
+  { id: "postPasskeyReplace", method: "POST", path: "/admin/passkey/replace", summary: "Options to register a new passkey in place of the current one, which signs this first", body: signedBody, response: passkeyReplaceResult, remote: "local-only" },
+  { id: "postRemoteEnroll", method: "POST", path: "/admin/remote/enroll", summary: "A one-time code that lets one device register a passkey on the Tailscale page; signed with the passkey", body: signedBody, response: enrollResultSchema, remote: "local-only" },
 ];
 
 export type RouteParams = Readonly<Record<string, string>>;
