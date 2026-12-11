@@ -106,11 +106,14 @@ export const configSchema = z.strictObject({
     .prefault({}),
   remote: z
     .strictObject({
-      /** Serve the inbox and session list on this machine's Tailscale address too. */
+      /** Serve Klyro to the owner's other devices over Tailscale, through `tailscale serve`. */
       enabled: z.boolean().default(false),
       /** The only Tailscale login let in, recorded by `klyro remote setup`. */
       login: z.string().min(1).nullable().default(null),
+      /** The loopback port `tailscale serve` proxies to; nothing else reaches it. */
       port: z.number().int().min(1024).max(65535).default(6780),
+      /** The HTTPS port `klyro remote setup` uses when 443 is taken in the owner's own serve config. */
+      httpsPort: z.number().int().min(1).max(65535).default(8443),
     })
     .prefault({}),
   qualityGate: z

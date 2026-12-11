@@ -73,6 +73,16 @@ class KlyroBuild extends Build {
       await assertFileExists("dist/ui/index.html");
     });
 
+  /**
+   * The API's OpenAPI 3.1 document, generated from the server's route table
+   * and zod schemas, for clients such as the Flutter app to generate code
+   * from. The test suite fails while the committed file is stale.
+   */
+  openapi = target()
+    .description("Write api/openapi.json from the server's API routes and schemas")
+    .dependsOn(this.compile)
+    .executes(() => NodeTasks.run((s) => s.script("dist/bin.js").scriptArgs("api", "openapi", "--out", "api/openapi.json")));
+
   smoke = target()
     .description("Run the compiled CLI to prove dist/ starts")
     .dependsOn(this.compile, this.ui)

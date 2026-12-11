@@ -23,6 +23,8 @@ import { INSTALL_HINTS, SCANNERS, VERSION_ARGS } from "./quality/scan.js";
 import { DockerJanitor } from "./janitor/docker.js";
 import { formatBytes, readJanitorState } from "./janitor/janitor.js";
 import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triagePause } from "./triage-cost.js";
+import { backendUrl, checkServe, ServeRecordStore } from "./remote/serve.js";
+import { Tailscale } from "./remote/tailscale.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 
@@ -115,10 +117,36 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
     guard("triage", () => checkTriage(deps)),
     guard("sandbox", () => checkSandbox(deps)),
     guard("disk", () => checkDisk(deps)),
+    guard("remote", () => checkRemote(deps)),
     checkGitHub(deps),
     guard("branch protection", () => checkBranchProtection(deps)),
   ];
   return Promise.all(checks);
+}
+
+/**
+ * Remote access (SPEC "Remote access"): with it on, Klyro's route must be in
+ * tailscale serve as setup added it, pointing at Klyro, with funnel off.
+ * Nothing runs while remote access is off.
+ */
+async function checkRemote(deps: DoctorDeps): Promise<Omit<CheckResult, "name">> {
+  let remote;
+  try {
+    remote = (await loadConfig(deps.paths.configFile)).config.remote;
+  } catch {
+    return { status: "ok", detail: "see the config check" };
+  }
+  if (!remote.enabled || remote.login === null) return { status: "ok", detail: "off" };
+  const record = await new ServeRecordStore(join(deps.paths.stateDir, "remote-serve.json")).read();
+  const tailscale = new Tailscale(deps.run);
+  let health;
+  try {
+    const [self, status] = await Promise.all([tailscale.self(), tailscale.serveStatus()]);
+    health = checkServe(status, record, self.dnsName, backendUrl(remote.port));
+  } catch (error) {
+    return { status: "warn", detail: `remote access is on, but Tailscale could not be read: ${(error as Error).message}` };
+  }
+  return health.ok ? { status: "ok", detail: `on for ${remote.login}: ${health.detail}` } : { status: "warn", detail: health.detail };
 }
 
 /**

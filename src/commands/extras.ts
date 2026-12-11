@@ -10,7 +10,6 @@ import { TRIAGE_SESSION } from "../sessions/service.js";
 import { claudeProjectsDir, readResumedAt, readTriageRuns, recordTriageStart, resumeTriage, triagePause } from "../triage-cost.js";
 import { localDate, takeSnapshot } from "../snapshot.js";
 import { pluginDir } from "../plugin/hooks.js";
-import { Tailscale } from "../remote/tailscale.js";
 import type { CommandIo } from "./tracks.js";
 
 function friction(deps: ContextDeps): FrictionLog {
@@ -96,7 +95,7 @@ export async function scorecardIfDue(deps: ContextDeps, ifDue: boolean, days = 7
   return { line: result.file !== undefined ? `scorecard: wrote ${result.file}` : `scorecard: ${result.skipped ?? "skipped"}`, ...(result.text !== undefined ? { text: result.text } : {}) };
 }
 
-/** Away mode, snapshots, the friction log, triage, the scorecard and remote access. */
+/** Away mode, snapshots, the friction log, triage and the scorecard. */
 export function registerExtraCommands(program: Command, deps: ContextDeps, io: CommandIo): void {
   const print = (text: string) => io.out(`${text}\n`);
 
@@ -209,36 +208,5 @@ export function registerExtraCommands(program: Command, deps: ContextDeps, io: C
         }
       }
       if (failed) io.fail();
-    });
-
-  const remote = program.command("remote").description("Reach the decision inbox and session list from your other devices over Tailscale");
-  remote
-    .command("setup")
-    .description("Record this machine's Tailscale login as the only one let in, and turn remote access on")
-    .action(async () => {
-      const self = await new Tailscale(deps.run).self();
-      if (self.login === "") throw new Error("Tailscale did not say which login this machine uses; run `tailscale status` and sign in");
-      const settings = settingsService(deps);
-      await settings.setConfig("remote.login", self.login, "cli");
-      await settings.setConfig("remote.enabled", "true", "cli");
-      const { config } = await loadConfig(deps.paths.configFile);
-      const host = self.dnsName !== "" ? self.dnsName : self.ipv4;
-      print(`Remote access is on for ${self.login}. Within 30 seconds the running inbox serves it; open http://${host}:${config.remote.port}/decisions on a device signed in to Tailscale as ${self.login}.`);
-      print("Only that login gets in, only over Tailscale. Answers that need your passkey are given on this machine's localhost page.");
-    });
-  remote
-    .command("off")
-    .description("Turn remote access off")
-    .action(async () => {
-      await settingsService(deps).setConfig("remote.enabled", "false", "cli");
-      print("Remote access is off; the running inbox stops serving it within 30 seconds.");
-    });
-  remote
-    .command("status")
-    .description("Say whether remote access is on, and for whom")
-    .action(async () => {
-      const { remote: r } = (await loadConfig(deps.paths.configFile)).config;
-      if (!r.enabled || r.login === null) return print("Remote access is off. `klyro remote setup` turns it on.");
-      print(`Remote access is on for ${r.login}, on port ${r.port} of this machine's Tailscale address.`);
     });
 }

@@ -4,6 +4,8 @@ import { type Clock, systemClock } from "./clock.js";
 import { type KlyroConfig, loadConfig } from "./config.js";
 import { runBlindPick } from "./decisions/blind.js";
 import { Inbox } from "./decisions/inbox.js";
+import { EnrollmentStore, RemoteKeyStore } from "./decisions/remote-keys.js";
+import { ServeRecordStore } from "./remote/serve.js";
 import { PasskeyStore } from "./decisions/passkey.js";
 import { DecisionStore } from "./decisions/store.js";
 import type { Runner } from "./exec.js";
@@ -199,13 +201,15 @@ function withKeepAwake(deps: ContextDeps): { keepAwake?: (argv: readonly string[
 }
 
 /** The decision inbox, with its store, passkey, events and blind pick. */
-export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; passkeys: PasskeyStore; config: KlyroConfig }> {
+export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; passkeys: PasskeyStore; remoteKeys: RemoteKeyStore; config: KlyroConfig }> {
   const clock = deps.clock ?? systemClock;
   const { config } = await loadConfig(deps.paths.configFile);
   const passkeys = new PasskeyStore(join(deps.paths.stateDir, "passkey.json"));
+  const remoteKeys = remoteKeyStore(deps);
   const inbox = new Inbox({
     store: new DecisionStore({ dir: join(deps.paths.stateDir, "decisions"), clock }),
     passkeys,
+    remoteKeys,
     registry: trackRegistry(deps.paths),
     events: eventBus(deps),
     blindPick: (decision) =>
@@ -213,7 +217,22 @@ export async function createInbox(deps: ContextDeps): Promise<{ inbox: Inbox; pa
     url: inboxUrl(config),
     now: () => clock.now(),
   });
-  return { inbox, passkeys, config };
+  return { inbox, passkeys, remoteKeys, config };
+}
+
+/** Passkeys registered from the owner's other devices over Tailscale. */
+export function remoteKeyStore(deps: Pick<ContextDeps, "paths" | "clock">): RemoteKeyStore {
+  return new RemoteKeyStore(join(deps.paths.stateDir, "remote-keys.json"), deps.clock ?? systemClock);
+}
+
+/** One-time codes from `klyro remote enroll`. */
+export function enrollmentStore(deps: Pick<ContextDeps, "paths" | "clock">): EnrollmentStore {
+  return new EnrollmentStore(join(deps.paths.stateDir, "remote-enroll.json"), deps.clock ?? systemClock);
+}
+
+/** What `klyro remote setup` added to `tailscale serve`. */
+export function serveRecordStore(deps: Pick<ContextDeps, "paths">): ServeRecordStore {
+  return new ServeRecordStore(join(deps.paths.stateDir, "remote-serve.json"));
 }
 
 export function inboxUrl(config: KlyroConfig): string {

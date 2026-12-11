@@ -107,12 +107,30 @@ describe("over Tailscale", () => {
     const nav = screen.getByRole("navigation", { name: "Views" });
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Decisions", "Sessions"]);
     const deploy = await screen.findByRole("article", { name: "Question deploy?" });
-    expect(within(deploy).getByText("This answer needs your passkey. Give it on the localhost page of the machine Klyro runs on.")).toBeTruthy();
+    expect(within(deploy).getByText("This answer needs your passkey. Register one for this page (above), or give it on the localhost page of the machine Klyro runs on.")).toBeTruthy();
     expect(within(deploy).queryAllByRole("button")).toEqual([]);
     expect(within(screen.getByRole("article", { name: "Question plain?" })).getAllByRole("button").length).toBe(2);
     expect(screen.queryByText(/No passkey yet/)).toBeNull();
     fireEvent.click(within(nav).getByRole("link", { name: "Sessions" }));
     expect(await screen.findByText("klyro-worker-x")).toBeTruthy();
+  });
+});
+
+describe("over Tailscale with a passkey for the Tailscale page", () => {
+  it("offers to sign there, and asks for the enrollment code before registering", async () => {
+    routes["GET /api/decisions"] = { decisions: [decision("deploy", { askFirst: "production", needsSignature: true })], passkey: true, remote: true };
+    at("/decisions");
+    const { unmount } = render(<App remote />);
+    const deploy = await screen.findByRole("article", { name: "Question deploy?" });
+    expect(within(deploy).getAllByRole("button").map((b) => b.textContent?.startsWith("Sign: "))).toContain(true);
+    unmount();
+
+    routes["GET /api/decisions"] = { decisions: [], passkey: false, remote: true };
+    render(<App remote />);
+    const register = await screen.findByRole("button", { name: "Register a passkey" });
+    expect((register as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.change(screen.getByRole("textbox", { name: "Enrollment code" }), { target: { value: "ABCDE-FGHJK" } });
+    expect((register as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

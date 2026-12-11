@@ -1,3 +1,4 @@
+import { writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -15,6 +16,8 @@ import { type ContextDeps, settingsService } from "./context.js";
 import { registerExtraCommands } from "./commands/extras.js";
 import { registerJanitorCommands } from "./commands/janitor.js";
 import { registerRoleCommands } from "./commands/roles.js";
+import { registerRemoteCommands } from "./commands/remote.js";
+import { openApiText } from "./web/api.js";
 import { runProcess } from "./exec.js";
 import { resolvePaths } from "./paths.js";
 import { detectPlatform } from "./platform/index.js";
@@ -186,6 +189,17 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     });
   registerBriefCommands(program, deps, { out: deps.out, fail: deps.fail, stdin: deps.stdin ?? readStdin });
   registerExtraCommands(program, deps, { out: deps.out, fail: deps.fail });
+  registerRemoteCommands(program, deps, { out: deps.out, fail: deps.fail });
+  program
+    .command("api")
+    .description("Klyro's HTTP API")
+    .command("openapi")
+    .description("Print the API's OpenAPI 3.1 document (also served at /api/v1/openapi.json), or write it to a file")
+    .option("--out <file>", "write it here instead")
+    .action(async (options: { out?: string }) => {
+      if (options.out === undefined) return deps.out(openApiText());
+      await writeFile(options.out, openApiText());
+    });
   registerCheckCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerRoleCommands(program, deps, { out: deps.out, fail: deps.fail });
   registerDecisionCommands(program, deps, {

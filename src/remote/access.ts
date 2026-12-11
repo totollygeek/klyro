@@ -1,5 +1,5 @@
 import type { RunningRemoteServer } from "../web/remote.js";
-import type { Tailscale, TailscaleSelf } from "./tailscale.js";
+import type { ServeRecord } from "./serve.js";
 
 export const REBIND_EVERY_MS = 30_000;
 
@@ -8,13 +8,15 @@ export interface RemoteSettings {
   readonly enabled: boolean;
   readonly login: string | null;
   readonly port: number;
+  readonly httpsPort: number;
 }
 
 /**
- * Keeps the remote listener in line with the `remote` settings and this
- * machine's current Tailscale address: started once remote access is on and
- * Tailscale is up, moved when the address, login or port changes, and stopped
- * when remote access is turned off or Tailscale goes down.
+ * Keeps the remote listener in line with the `remote` settings and the route
+ * `klyro remote setup` added to tailscale serve: started once remote access
+ * is on and the route is recorded, moved when the name, port or login
+ * changes, and stopped when remote access is turned off or the route is
+ * forgotten.
  */
 export class RemoteAccess {
   private running: { readonly server: RunningRemoteServer; readonly key: string } | undefined;
@@ -23,8 +25,9 @@ export class RemoteAccess {
   constructor(
     private readonly deps: {
       readonly settings: () => Promise<RemoteSettings>;
-      readonly tailscale: Pick<Tailscale, "self">;
-      readonly start: (self: TailscaleSelf, settings: RemoteSettings & { readonly login: string }) => Promise<RunningRemoteServer>;
+      /** What `klyro remote setup` recorded; absent until it ran. */
+      readonly record: () => Promise<ServeRecord | undefined>;
+      readonly start: (record: ServeRecord, login: string) => Promise<RunningRemoteServer>;
       readonly log: (line: string) => void;
     },
   ) {}
@@ -32,10 +35,12 @@ export class RemoteAccess {
   /** One check; the serve command runs it every REBIND_EVERY_MS. */
   async tick(): Promise<void> {
     let settings: RemoteSettings;
+    let record: ServeRecord | undefined;
     try {
       settings = await this.deps.settings();
+      record = await this.deps.record();
     } catch (error) {
-      // A config being edited by hand: keep what runs, and say so once.
+      // A file being edited by hand: keep what runs, and say so once.
       this.problem(`remote access keeps its last settings: ${(error as Error).message}`);
       return;
     }
@@ -46,24 +51,21 @@ export class RemoteAccess {
       this.lastProblem = undefined;
       return;
     }
-    let self: TailscaleSelf;
-    try {
-      self = await this.deps.tailscale.self();
-    } catch (error) {
+    if (record === undefined) {
       await this.stopServing();
-      this.problem(`remote access waits for Tailscale: ${(error as Error).message}`);
+      this.problem("remote access is on but has no HTTPS route yet; run `klyro remote setup`");
       return;
     }
-    const key = `${self.ipv4}|${self.dnsName}|${login.toLowerCase()}|${settings.port}`;
+    const key = `${record.host}|${record.port}|${record.backend}|${login.toLowerCase()}`;
     if (this.running?.key === key) return;
     await this.stopServing();
     try {
-      const server = await this.deps.start(self, { ...settings, login });
+      const server = await this.deps.start(record, login);
       this.running = { server, key };
       this.lastProblem = undefined;
-      this.deps.log(`Serving the inbox and sessions over Tailscale at ${server.url}`);
+      this.deps.log(`Serving Klyro over Tailscale at ${server.url}`);
     } catch (error) {
-      this.problem(`remote access could not start on ${self.ipv4}: ${(error as Error).message}`);
+      this.problem(`remote access could not start on ${record.backend}: ${(error as Error).message}`);
     }
   }
 
