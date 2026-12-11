@@ -209,6 +209,7 @@ export const WORKER_DENY: readonly string[] = [
   "Bash(klyro runner*)",
   "Bash(klyro clerk*)",
   "Bash(klyro role *)",
+  "Bash(klyro janitor*)",
 ];
 
 export interface SessionSettingsInput {

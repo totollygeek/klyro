@@ -131,6 +131,24 @@ export const configSchema = z.strictObject({
       searchSpacingMs: z.number().int().min(0).max(60_000).default(2_000),
     })
     .prefault({}),
+  janitor: z
+    .strictObject({
+      /**
+       * Clean up after workers: worktrees, `klyro/*` branches of merged or
+       * closed tickets, per-session files and the Docker resources workers
+       * made. Uncommitted or unpushed work is never removed, only reported.
+       */
+      enabled: z.boolean().default(true),
+      /** The clerk's run sweeps at most this often; `klyro janitor run` sweeps at once. */
+      intervalMinutes: z.number().int().min(10).max(24 * 60).default(60),
+      /** Remove the Docker containers, networks, volumes and images Klyro's workers made. */
+      docker: z.boolean().default(true),
+      /** A kept worktree (uncommitted or unpushed work) untouched this many days is reported to its track's manager. */
+      reportKeptAfterDays: z.number().int().min(1).max(365).default(7),
+      /** The Now page warns when kept worktrees take more than this many GB. */
+      warnGb: z.number().min(1).max(10_000).default(20),
+    })
+    .prefault({}),
 });
 
 export type KlyroConfig = z.infer<typeof configSchema>;

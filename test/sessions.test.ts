@@ -136,7 +136,7 @@ class FakeWorkspaces implements WorkspaceHost {
   }
 }
 
-async function service(config: Record<string, unknown> = {}, extra: Pick<SessionServiceDeps, "keepAwake" | "sandbox"> = {}) {
+async function service(config: Record<string, unknown> = {}, extra: Pick<SessionServiceDeps, "keepAwake" | "sandbox" | "ended"> = {}) {
   const stateDir = await tempDir();
   const tmux = new FakeTmux();
   const workspaces = new FakeWorkspaces();
@@ -188,7 +188,8 @@ describe("SessionService", () => {
       "claude", "--name", W, "--model", "opus", "--effort", "high",
       "--permission-mode", "acceptEdits", "--", "-starts with a dash",
     ]);
-    expect(options?.env).toEqual({ KLYRO_SESSION: W, KLYRO_ROLE: "worker", KLYRO_REF: "Octo/App#12", KLYRO_ROOT: "/wt/App/12" });
+    // The compose project is named for the session, so the janitor can find what its Docker work made.
+    expect(options?.env).toEqual({ KLYRO_SESSION: W, KLYRO_ROLE: "worker", KLYRO_REF: "Octo/App#12", KLYRO_ROOT: "/wt/App/12", COMPOSE_PROJECT_NAME: W });
     expect((await svc.list()).map((v) => v.state)).toEqual(["running"]);
   });
 
@@ -213,6 +214,21 @@ describe("SessionService", () => {
     // Stopping the session removes its settings with its other files.
     await svc.stop(W);
     await expect(readFile(file, "utf8")).rejects.toThrow();
+  });
+
+  it("runs the janitor's cleanup when a worker stops, and a cleanup that fails never fails the stop", async () => {
+    const ended: string[] = [];
+    const { svc } = await service({}, { ended: async (record) => {
+      ended.push(record.name);
+      throw new Error("docker hung");
+    } });
+    await svc.startWorker(ticket);
+    await svc.startManager(parseIssueRef("o/r#1"));
+    await svc.stop(W);
+    await svc.stop(M1);
+    // Only a worker has a worktree and Docker work to clean.
+    expect(ended).toEqual([W]);
+    expect(await svc.list()).toEqual([]);
   });
 
   it("refuses a worker where the sandbox cannot run, unless guard-only is chosen", async () => {

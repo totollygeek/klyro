@@ -13,6 +13,7 @@ import { registerSessionCommands, registerWorkerCommands } from "./commands/sess
 import { registerTrackCommands } from "./commands/tracks.js";
 import { type ContextDeps, settingsService } from "./context.js";
 import { registerExtraCommands } from "./commands/extras.js";
+import { registerJanitorCommands } from "./commands/janitor.js";
 import { registerRoleCommands } from "./commands/roles.js";
 import { runProcess } from "./exec.js";
 import { resolvePaths } from "./paths.js";
@@ -134,6 +135,7 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     bin: fileURLToPath(new URL("./bin.js", import.meta.url)),
   };
   registerPipelineCommands(program, deps, { out: deps.out, fail: deps.fail, install });
+  registerJanitorCommands(program, deps, { out: deps.out, fail: deps.fail });
 
   program
     .command("update")

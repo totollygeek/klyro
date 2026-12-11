@@ -59,6 +59,12 @@ const stateSchema = z.strictObject({
     .default({}),
   /** Per PR: the dependencies its head adds or changes, read once per push. */
   dependencies: z.record(z.string(), z.strictObject({ head: z.string(), at: z.number(), changes: z.array(z.string()) })).default({}),
+  /**
+   * Per ticket, keyed by its lowercased ref: the head commits of the owner's
+   * PRs for it as last read. The janitor counts a branch as pushed when its
+   * tip is one of them, after GitHub deleted the merged branch.
+   */
+  pullHeads: z.record(z.string(), z.strictObject({ at: z.number(), heads: z.array(z.string()) })).default({}),
 });
 
 export type ClerkState = z.infer<typeof stateSchema>;
@@ -67,7 +73,7 @@ export type ClerkState = z.infer<typeof stateSchema>;
 const SENT_RETENTION_MS = 30 * 24 * 60 * 60_000;
 
 export function emptyState(): ClerkState {
-  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, gateMissingSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {}, dependencies: {} };
+  return { version: 1, sent: {}, readySince: {}, blockedSince: {}, gateMissingSince: {}, heldForMerge: {}, workerMissing: {}, outbox: [], approvals: {}, escalated: {}, tickets: {}, dependencies: {}, pullHeads: {} };
 }
 
 /**
@@ -108,6 +114,7 @@ export class ClerkStateStore {
       for (const [key, entry] of Object.entries(map)) if (now - entry.since > SENT_RETENTION_MS) delete map[key];
     }
     for (const [key, entry] of Object.entries(state.dependencies)) if (now - entry.at > SENT_RETENTION_MS) delete state.dependencies[key];
+    for (const [key, entry] of Object.entries(state.pullHeads)) if (now - entry.at > SENT_RETENTION_MS) delete state.pullHeads[key];
     await writeFileAtomic(this.file, `${JSON.stringify(state, null, 2)}\n`);
   }
 }

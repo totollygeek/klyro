@@ -1,5 +1,7 @@
 import type { Command } from "commander";
-import { type ContextDeps, createClerk, createRunner, createTrackService, eventBus } from "../context.js";
+import { type ContextDeps, createClerk, createJanitor, createRunner, createTrackService, eventBus } from "../context.js";
+import type { JanitorReport } from "../janitor/janitor.js";
+import { formatJanitorReport } from "./janitor.js";
 import type { KlyroEvent } from "../events/bus.js";
 import { installJobs, uninstallJobs, type InstallDeps } from "../install.js";
 import { formatIssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
@@ -61,11 +63,22 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .action(async (options: { dryRun?: boolean; json?: boolean }) => {
       const clerk = await createClerk(deps, { dryRun: options.dryRun === true });
       const report = await clerk.run();
-      if (options.json) return print(JSON.stringify(report, null, 2));
+      // The janitor sweeps after the clerk, on the ticket states it just read, at most every janitor.intervalMinutes.
+      let janitor: JanitorReport | undefined;
+      if (!report.busy && options.dryRun !== true) {
+        try {
+          const { janitor: j, config } = await createJanitor(deps);
+          if (config.janitor.enabled) janitor = await j.sweep();
+        } catch (error) {
+          report.notes.push(`the janitor failed: ${(error as Error).message}`);
+        }
+      }
+      if (options.json) return print(JSON.stringify(janitor !== undefined ? { ...report, janitor } : report, null, 2));
       if (report.busy) return print("Another clerk is running; nothing to do.");
       for (const line of report.actions) print(safeText(line));
       for (const note of report.notes) print(`  ${safeText(note)}`);
       print(`${report.events} event${report.events === 1 ? "" : "s"}${options.dryRun ? " would be" : ""} written.`);
+      if (janitor !== undefined) for (const line of formatJanitorReport(janitor, false)) print(line);
     });
 
   const events = program.command("events").description("Read a track's events; managers wait on them");
