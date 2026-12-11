@@ -22,7 +22,10 @@ export function Roles({ settings, apply }: { settings: WebSettings; apply: Apply
   const [view, setView] = useState<RolesView>();
   const error = polled.error;
   const [result, setResult] = useState<Result>();
-  useEffect(() => setView(polled.data), [polled.data]);
+  // A failed reload keeps the last view, as the other Settings sections do.
+  useEffect(() => {
+    if (polled.data !== undefined) setView(polled.data);
+  }, [polled.data]);
 
   const setModel = async (change: Extract<RoleChange, { kind: "set" }>) => {
     try {
