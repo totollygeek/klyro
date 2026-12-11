@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { Command } from "commander";
+import { Command, Option } from "commander";
 import { getConfigValue, loadConfig, parseConfig, saveConfig, setConfigValue } from "./config.js";
 import { formatReport, runDoctor } from "./doctor.js";
 import { registerBriefCommands } from "./commands/briefs.js";
@@ -18,7 +18,9 @@ import { detectPlatform } from "./platform/index.js";
 import { type InstallDeps, JOBS } from "./install.js";
 import { LockTimeoutError, withLock } from "./lock.js";
 import { systemClock } from "./clock.js";
-import { runUpdate, UpdateError } from "./update.js";
+import { runUpdate, short, UpdateError, type UpdateResult } from "./update.js";
+import { UpdateRecorder } from "./updates.js";
+import { CLONE_ROOT } from "./root.js";
 
 function packageVersion(): string {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
@@ -35,8 +37,6 @@ export interface ProgramDeps extends ContextDeps {
   readonly install?: InstallDeps;
   /** Reads standard input; tests pass the text. */
   readonly stdin?: () => Promise<string>;
-  /** The clone Klyro runs from; tests pass a temporary one. */
-  readonly root?: string;
   /** Keeps `klyro inbox serve` running; tests resolve it at once. */
   readonly untilStopped?: () => Promise<void>;
 }
@@ -62,8 +62,6 @@ function defaultDeps(): ProgramDeps {
   };
 }
 
-/** The clone Klyro runs from, two folders up from dist/cli.js. */
-const CLONE_ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 
 export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   const { paths } = deps;
@@ -138,14 +136,21 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
     .command("update")
     .description("Pull the branch this clone tracks, build it, swap it in and re-install the jobs")
     .option("--force", "rebuild even when the clone and its build are current")
-    .action(async (options: { force?: boolean }) => {
+    .addOption(new Option("--from-page", "started by the web page's Update button").hideHelp())
+    .action(async (options: { force?: boolean; fromPage?: boolean }) => {
       const klyro = (args: readonly string[]) => deps.run(install.node, [join(root, "dist", "bin.js"), ...args], { timeoutMs: 120_000 });
+      const clock = deps.clock ?? systemClock;
       try {
-        const result = await withLock(join(paths.stateDir, "update.lock"), { clock: systemClock, waitMs: 0 }, () =>
-          runUpdate({
+        const result = await withLock(join(paths.stateDir, "update.lock"), { clock: systemClock, waitMs: 0 }, async () => {
+          // Recorded only once the lock is held, so a refused second run never overwrites the running one's status.
+          const record = await UpdateRecorder.start(paths.stateDir, options.fromPage === true ? "page" : "cli", clock);
+          const updated = await runUpdate({
             root,
             run: deps.run,
-            out: (line) => deps.out(`${line}\n`),
+            out: (line) => {
+              deps.out(`${line}\n`);
+              void record.line(line);
+            },
             build: (dir) => deps.run(join(dir, "zuke"), ["smoke"], { cwd: dir, timeoutMs: 30 * 60_000 }),
             klyro,
             // The runner and clerk skip a run while these are held, and an update waits for a run in progress.
@@ -159,8 +164,14 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
               return statuses.some((status) => status.installed);
             },
             ...(options.force === true ? { force: true } : {}),
-          }),
-        );
+          }).catch(async (error: unknown) => {
+            // Recorded while the lock is held, so a run that starts next never has its status overwritten.
+            await record.finish("failed", { message: (error as Error).message });
+            throw error;
+          });
+          await record.finish("succeeded", { ...pick(updated), message: describeUpdate(updated) });
+          return updated;
+        });
         if (result.doctorFailed) deps.fail();
       } catch (error) {
         if (!(error instanceof UpdateError) && !(error instanceof LockTimeoutError)) throw error;
@@ -178,6 +189,16 @@ export function buildProgram(deps: ProgramDeps = defaultDeps()): Command {
   });
 
   return program;
+}
+
+function pick(result: UpdateResult): { from?: string; to?: string } {
+  return { ...(result.from !== undefined ? { from: result.from } : {}), ...(result.to !== undefined ? { to: result.to } : {}) };
+}
+
+function describeUpdate(result: UpdateResult): string {
+  if (result.doctorFailed) return "done, but `klyro doctor` found a failure afterwards; see the output";
+  if (!result.updated) return "already up to date";
+  return result.from !== result.to ? `updated ${short(result.from ?? "")} to ${short(result.to ?? "")}` : `rebuilt ${short(result.to ?? "")}`;
 }
 
 async function readStdin(): Promise<string> {

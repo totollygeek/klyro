@@ -2,7 +2,7 @@
 // @vitest-environment-options {"url": "http://localhost:6767/"}
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DecisionViewJson, NowView, SettingsView } from "../../src/web/shared";
+import type { DecisionViewJson, NowView, SettingsView, UpdatesView } from "../../src/web/shared";
 import { App, isRemote, viewFor } from "./App";
 
 interface Call {
@@ -278,5 +278,65 @@ describe("Now", () => {
       .map((a) => a.textContent ?? "");
     expect(titles.slice(0, 5).map((t) => /T\d+/.exec(t)?.[0])).toEqual(["T16", "T15", "T14", "T10", "T11"]);
     expect(titles[5]).toBe("and 2 more");
+  });
+});
+
+describe("Updates", () => {
+  const updatesView: UpdatesView = {
+    commit: "aaaaaaa1111111",
+    built: "aaaaaaa1111111",
+    upstream: "origin/main",
+    behind: 2,
+    fetchedAt: "2026-12-10T11:00:00Z",
+    available: [
+      { type: "fix", text: "Drafts survive a slow load.", file: "changes/flake.md", commit: "c2", date: "2026-12-10T10:00:00Z", pr: 18 },
+      { type: "feature", text: "A new Updates page.", file: "changes/updates.md", commit: "c1", date: "2026-12-09T10:00:00Z", pr: 17 },
+    ],
+    installed: [{ type: "change", text: "Older work.", file: "changes/old.md", commit: "c0", date: "2026-12-01T10:00:00Z" }],
+    unlisted: 0,
+    repoUrl: "https://github.com/o/r",
+    log: [],
+  };
+
+  it("lists what an update brings with links to each PR, and updates once the owner agrees", async () => {
+    at("/updates");
+    const running: UpdatesView = { ...updatesView, update: { state: "running", startedAt: "2026-12-10T12:00:00Z", by: "page", pid: 1 }, log: ["fetching origin/main"] };
+    let started = false;
+    routes["GET /api/updates"] = () => (started ? running : updatesView);
+    routes["POST /api/updates/run"] = () => {
+      started = true;
+      return running;
+    };
+    const confirm = vi.fn(() => true);
+    vi.stubGlobal("confirm", confirm);
+    render(<App />);
+    expect(await screen.findByText("Drafts survive a slow load.")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "PR 18" }).getAttribute("href")).toBe("https://github.com/o/r/pull/18");
+    expect(screen.getByText("Older work.")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Update (2 changes)" })));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.path === "/api/updates/run" && c.body !== undefined)).toBe(true);
+    expect(await screen.findByText("Updating… this takes a few minutes.")).toBeTruthy();
+    expect(screen.getByText("fetching origin/main")).toBeTruthy();
+  });
+
+  it("says why it cannot update, and offers no button", async () => {
+    at("/updates");
+    routes["GET /api/updates"] = { ...updatesView, blocked: "/k has local changes; commit or discard them first" };
+    render(<App />);
+    expect(await screen.findByText("Cannot update from here: /k has local changes; commit or discard them first.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /^Update/ })).toBeNull();
+  });
+});
+
+describe("Updates when offline", () => {
+  it("says the list may be old when the check could not fetch", async () => {
+    at("/updates");
+    routes["GET /api/updates"] = { behind: 0, available: [], installed: [], unlisted: 0, log: [], upstream: "origin/main", commit: "a", built: "a" };
+    routes["POST /api/updates/check"] = { behind: 0, available: [], installed: [], unlisted: 0, log: [], upstream: "origin/main", commit: "a", built: "a", fetchFailed: true };
+    render(<App />);
+    const check = await screen.findByRole("button", { name: "Check now" });
+    await act(async () => fireEvent.click(check));
+    expect(await screen.findByText("Could not reach origin/main; this list is from the last check that worked.")).toBeTruthy();
   });
 });

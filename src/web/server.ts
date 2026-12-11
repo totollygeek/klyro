@@ -14,12 +14,13 @@ import { RegistryError } from "../tracks/registry.js";
 import { IssueRefError } from "../tickets/ref.js";
 import { SWITCHES, WEB_CONFIG_KEYS } from "./shared.js";
 import type { WebViews } from "./views.js";
+import { UpdateRefused, type UpdatesService } from "../updates.js";
 
 /** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
 export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
 
 /** Paths the web app handles itself; each serves its index.html. */
-export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/inbox"]);
+export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox"]);
 
 const TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -50,6 +51,7 @@ const answerBody = z.strictObject({
   assertion: z.record(z.string(), z.unknown()).optional(),
 });
 const challengeBody = z.strictObject({ chosen: z.string().min(1).max(40), note: z.string().max(4000).default("") });
+const emptyBody = z.strictObject({});
 const registerBody = z.strictObject({ response: z.record(z.string(), z.unknown()) });
 const settingsBody = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("config"), key: z.enum(WEB_CONFIG_KEYS), value: z.string().max(200) }),
@@ -62,6 +64,8 @@ export interface InboxServerDeps {
   readonly clock: Clock;
   readonly views: WebViews;
   readonly settings: SettingsService;
+  /** The Updates view; absent, its routes answer 404. */
+  readonly updates?: UpdatesService;
   /** 0 picks a free port (tests). */
   readonly port: number;
   /** The built web app; tests pass their own. */
@@ -170,6 +174,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
     if (method === "GET" && url.pathname === "/api/now") return send(res, 200, await deps.views.now({ refresh: url.searchParams.get("refresh") === "1" }));
     if (method === "GET" && url.pathname === "/api/shipped") return send(res, 200, await deps.views.shipped());
     if (method === "GET" && url.pathname === "/api/settings") return send(res, 200, await deps.views.settings());
+    if (method === "GET" && url.pathname === "/api/updates" && deps.updates !== undefined) return send(res, 200, await deps.updates.view());
     if (method === "GET" && url.pathname === "/api/decisions") {
       const all = url.searchParams.get("all") === "1";
       const decisions = await deps.inbox.store.list();
@@ -212,6 +217,15 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
           : await deps.settings.setSwitch(change.track, change.name, change.value, "page");
       return send(res, 200, { command: result.command, settings: await deps.views.settings() });
     }
+    if (url.pathname === "/api/updates/check" && deps.updates !== undefined) {
+      parse(emptyBody, body);
+      return send(res, 200, await deps.updates.check());
+    }
+    if (url.pathname === "/api/updates/run" && deps.updates !== undefined) {
+      parse(emptyBody, body);
+      await deps.updates.start();
+      return send(res, 202, await deps.updates.view());
+    }
     if (url.pathname === "/api/passkey/options") return send(res, 200, await deps.signer.registrationOptions());
     if (url.pathname === "/api/passkey/register") {
       const input = parse(registerBody, body);
@@ -222,7 +236,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
   } catch (error) {
     if (error instanceof HttpError) return send(res, error.status, { error: error.message });
     if (error instanceof SignatureError) return send(res, 403, { error: error.message });
-    if (error instanceof DecisionError) return send(res, 409, { error: error.message });
+    if (error instanceof DecisionError || error instanceof UpdateRefused) return send(res, 409, { error: error.message });
     if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError) return send(res, 400, { error: error.message.replace(/^[^:]*config: /, "") });
     throw error;
   }

@@ -3,7 +3,8 @@ import { isAbsolute } from "node:path";
 import { isNotFound } from "../fsutil.js";
 import { assertJobName, type JobSpec } from "./types.js";
 
-const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL/i;
+/** Variable names that look like secrets: never put into a job file or onto a command line. */
+export const SECRET_NAME = /TOKEN|SECRET|PASSWORD|PASSWD|KEY|CREDENTIAL/i;
 const VAR_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**

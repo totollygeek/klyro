@@ -1,7 +1,9 @@
+import { spawn } from "node:child_process";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { Runner } from "../exec.js";
 import type { Env, KlyroPaths } from "../paths.js";
+import { SECRET_NAME } from "./common.js";
 import { createLaunchdScheduler } from "./launchd.js";
 import { createSystemdScheduler } from "./systemd.js";
 import { type Platform, UnsupportedPlatformError } from "./types.js";
@@ -34,6 +36,8 @@ export function detectPlatform(deps: PlatformDeps): Platform {
         uid: deps.uid ?? userInfo().uid,
       }),
       keepAwake: { wrap: (argv) => ["/usr/bin/caffeinate", "-i", ...argv] },
+      // launchd stops a job's own process group; a new session is outside it.
+      detach: async (argv) => spawnDetached(argv),
     };
   }
   if (deps.platform === "linux") {
@@ -50,7 +54,40 @@ export function detectPlatform(deps: PlatformDeps): Platform {
         // A server may not let a user take the sleep lock; a session then runs without it.
         available: async () => (await deps.run(INHIBIT[0], [...INHIBIT.slice(1), "true"], { timeoutMs: 10_000 })).code === 0,
       },
+      // systemd stops everything in a unit's control group, a new session too: run it as a unit of its own.
+      detach: async (argv) => {
+        const result = await deps.run("systemd-run", systemdRunArgs(argv, deps.env ?? process.env, Date.now()), { timeoutMs: 30_000 });
+        if (result.code !== 0) throw new Error(`systemd-run failed: ${(result.stderr || result.stdout).trim()}`);
+      },
     };
   }
   throw new UnsupportedPlatformError(deps.platform);
+}
+
+/** Starts `argv` in a session of its own, with no terminal and no pipes back to this process. */
+function spawnDetached(argv: readonly string[]): Promise<void> {
+  const [program, ...args] = argv;
+  if (program === undefined) return Promise.reject(new Error("nothing to start"));
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { detached: true, stdio: "ignore" });
+    child.once("error", reject);
+    child.once("spawn", () => {
+      child.unref();
+      resolve();
+    });
+  });
+}
+
+/**
+ * The environment a detached run needs from this one: the tools on PATH and
+ * Klyro's own directories. Never a token: systemd-run's arguments are visible
+ * to every process on the machine, and gh finds its own sign-in.
+ */
+const PASSED_ENV = /^(PATH|HOME|LANG|LC_[A-Z]+|KLYRO_[A-Z_]+|XDG_[A-Z_]+|CLAUDE_CONFIG_DIR)$/;
+
+export function systemdRunArgs(argv: readonly string[], env: Env, now: number): string[] {
+  const passed = Object.entries(env)
+    .filter((entry): entry is [string, string] => PASSED_ENV.test(entry[0]) && !SECRET_NAME.test(entry[0]) && entry[1] !== undefined)
+    .map(([name, value]) => `--setenv=${name}=${value}`);
+  return ["--user", "--collect", "--quiet", `--unit=klyro-detached-${now}`, ...passed, "--", ...argv];
 }

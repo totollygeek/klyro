@@ -38,6 +38,12 @@ export interface Platform {
   readonly name: "macos" | "linux";
   readonly scheduler: Scheduler;
   readonly keepAwake: KeepAwake;
+  /**
+   * Starts `argv` so it keeps running after the process that started it, and
+   * the job that process runs in, stop: the web page's update re-installs the
+   * jobs, which restarts the server it was started from.
+   */
+  detach(argv: readonly string[]): Promise<void>;
 }
 
 export class UnsupportedPlatformError extends Error {

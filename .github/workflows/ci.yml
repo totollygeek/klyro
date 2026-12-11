@@ -28,5 +28,6 @@ jobs:
         with:
           egress-policy: audit
           persist-credentials: "false"
+          fetch-depth: "2"
       - name: Build
         run: ./zuke

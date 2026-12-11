@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { runProcess, type RunResult } from "../src/exec.js";
 import { PREVIOUS_DIR, readBuildStamp, runUpdate, STAGING_DIR, UpdateError, type UpdateDeps } from "../src/update.js";
 import { buildProgram } from "../src/cli.js";
+import { readUpdateStatus } from "../src/updates.js";
 import { tempDir, tempPaths } from "./helpers.js";
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
@@ -89,7 +90,7 @@ describe("klyro update", () => {
 
     const result = await runUpdate(deps());
 
-    expect(result).toEqual({ updated: true, doctorFailed: false });
+    expect(result).toMatchObject({ updated: true, doctorFailed: false, from: before, to: target });
     expect(await git(root, "rev-parse", "HEAD")).toBe(target);
     expect(await readFile(join(root, "file.txt"), "utf8")).toBe("two\n");
     expect((await readBuildStamp(root))?.commit).toBe(target);
@@ -266,6 +267,24 @@ describe("klyro update command", () => {
     const result = await runCli(await tempDir());
     expect(result.failed).toBe(true);
     expect(result.out).toMatch(/^klyro update: .* is not a git checkout; update it by hand\n$/);
+  });
+
+  it("records the run's status and output for the Updates page", async () => {
+    let stateDir = "";
+    await runCli(await tempDir(), async (dir) => {
+      stateDir = dir;
+    });
+    expect(await readUpdateStatus(stateDir)).toMatchObject({ state: "failed", by: "cli", message: expect.stringMatching(/is not a git checkout/) });
+  });
+
+  it("leaves a running update's status alone when the lock refuses a second one", async () => {
+    let stateDir = "";
+    await runCli(await tempDir(), async (dir) => {
+      stateDir = dir;
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "update.lock"), `${process.pid}\n`);
+    });
+    expect(await readUpdateStatus(stateDir)).toBeUndefined();
   });
 
   it("refuses while another update holds the lock", async () => {

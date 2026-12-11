@@ -1,5 +1,5 @@
-import { assertFileExists, Build, cicd, FileTasks, run, target } from "@zuke/core";
-import { gitInfo } from "@zuke/git";
+import { assertFileExists, Build, cicd, EnvTasks, FileTasks, run, target } from "@zuke/core";
+import { GitTasks, gitInfo } from "@zuke/git";
 import { NodeTasks } from "@zuke/node";
 import { NpmTasks } from "@zuke/npm";
 import { TscTasks } from "@zuke/tsc";
@@ -27,6 +27,9 @@ class KlyroBuild extends Build {
       // Pull requests into any branch, so stacked PRs get checks too.
       triggers: { push: ["main"], pullRequest: ["**"] },
       concurrency: { group: "ci-${{ github.ref }}", cancelInProgress: true },
+      // A pull request is checked out as its merge commit; one parent back is the
+      // base branch, which the changelog target compares against.
+      checkout: { fetchDepth: 2 },
       jobs: [
         {
           id: "check",
@@ -78,10 +81,29 @@ class KlyroBuild extends Build {
       await NodeTasks.run((s) => s.script("dist/bin.js").scriptArgs("config", "path"));
     });
 
+  /**
+   * Every PR leaves a line for the owner in changes/, which the web app's
+   * Updates page lists before they update. The test suite checks each entry's
+   * format; this checks that a pull request adds one.
+   */
+  changelog = target()
+    .description("On a pull request, fail unless it adds a changelog entry under changes/")
+    .executes(async () => {
+      if ((EnvTasks.get("GITHUB_BASE_REF") ?? "") === "") return;
+      // CI checks out the PR's merge commit, whose first parent is the base branch.
+      const added = await GitTasks.diffNames((s) => s.commits("HEAD^1", "HEAD").diffFilter("A").paths("changes/"));
+      // The same rule as isEntryFile in src/changelog.ts: a Markdown file directly in changes/, not its README.
+      if (!added.some((file) => /^changes\/[^/]+\.md$/.test(file) && file !== "changes/README.md")) {
+        throw new Error(
+          "this pull request adds no changelog entry: add changes/<branch-name>.md with a `---`/`type: feature | fix | change`/`---` header and a sentence or two for the owner",
+        );
+      }
+    });
+
   /** The full check: what CI runs on every push and pull request. */
   default = target()
-    .description("Full check: audit, typecheck, test, compile, build the web app and smoke-test")
-    .dependsOn(this.audit, this.typecheck, this.test, this.smoke)
+    .description("Full check: audit, typecheck, test, compile, build the web app, smoke-test and, on a PR, the changelog entry")
+    .dependsOn(this.audit, this.typecheck, this.test, this.smoke, this.changelog)
     .executes(() => {});
 }
 

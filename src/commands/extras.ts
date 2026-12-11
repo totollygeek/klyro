@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Command } from "commander";
 import { systemClock } from "../clock.js";
 import { loadConfig } from "../config.js";
-import { awayMode, type ContextDeps, createSessionService, decisionStore, eventBus, settingsService, trackRegistry } from "../context.js";
+import { awayMode, type ContextDeps, createSessionService, decisionStore, eventBus, settingsService, trackRegistry, updatesService } from "../context.js";
 import { FRICTION_STATUSES, type FrictionStatus, FrictionLog, OUTCOMES, type Outcome } from "../friction.js";
 import { writeScorecard } from "../scorecard.js";
 import { TRIAGE_SESSION } from "../sessions/service.js";
@@ -18,6 +18,15 @@ function friction(deps: ContextDeps): FrictionLog {
 }
 
 /** Takes today's snapshot unless one exists; returns what it did, for the log. */
+/** Fetches the clone's branch, so the Updates page lists what an update brings. Code only: no model runs. */
+export async function checkForUpdates(deps: ContextDeps): Promise<string> {
+  const view = await updatesService(deps).check();
+  if (view.upstream === undefined) return `updates: not checked (${view.blocked ?? "no tracked branch"})`;
+  if (view.fetchFailed === true) return `updates: could not fetch ${view.upstream}; ${view.behind} change${view.behind === 1 ? "" : "s"} as last fetched`;
+  if (view.behind === 0) return `updates: up to date with ${view.upstream}`;
+  return `updates: ${view.behind} change${view.behind === 1 ? "" : "s"} on ${view.upstream}; see the Updates page`;
+}
+
 export async function snapshotIfDue(deps: ContextDeps, ifDue: boolean): Promise<string> {
   const { config } = await loadConfig(deps.paths.configFile);
   const result = await takeSnapshot(
@@ -191,7 +200,7 @@ export function registerExtraCommands(program: Command, deps: ContextDeps, io: C
     .description("What the hourly job runs: today's snapshot, the triage and the weekly scorecard, each only when due")
     .action(async () => {
       let failed = false;
-      for (const step of [() => snapshotIfDue(deps, true), () => triageIfDue(deps, true), async () => (await scorecardIfDue(deps, true)).line]) {
+      for (const step of [() => snapshotIfDue(deps, true), () => triageIfDue(deps, true), async () => (await scorecardIfDue(deps, true)).line, () => checkForUpdates(deps)]) {
         try {
           print(await step());
         } catch (error) {
