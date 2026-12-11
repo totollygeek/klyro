@@ -1,4 +1,5 @@
 import type { Clock } from "../clock.js";
+import { InvalidRequest, Refusal } from "../refusal.js";
 import type { KlyroConfig } from "../config.js";
 import type { RemoteKey } from "../decisions/remote-keys.js";
 import type { ChangeSource, SettingsService } from "../settings.js";
@@ -28,7 +29,7 @@ export async function remoteSetup(deps: RemoteAdminDeps, options: { httpsPort?: 
   const config = await deps.config();
   let ports: number[];
   if (options.httpsPort !== undefined) {
-    if (!Number.isInteger(options.httpsPort) || options.httpsPort < 1 || options.httpsPort > 65535) throw new TailscaleError("--https-port must be a port number");
+    if (!Number.isInteger(options.httpsPort) || options.httpsPort < 1 || options.httpsPort > 65535) throw new InvalidRequest("--https-port must be a port number");
     ports = [options.httpsPort];
   } else {
     ports = [...new Set([PREFERRED_HTTPS_PORT, config.remote.httpsPort])];
@@ -37,7 +38,7 @@ export async function remoteSetup(deps: RemoteAdminDeps, options: { httpsPort?: 
   const before = await ts.serveStatus();
   const record = await deps.records.read();
   const plan = planServe(before, { host: self.dnsName, backend, ports, ...(record !== undefined ? { record } : {}) });
-  if (plan.action === "refuse") throw new TailscaleError(plan.reason);
+  if (plan.action === "refuse") throw new Refusal(plan.reason);
   const addedAt = new Date(deps.clock.now()).toISOString();
   if (plan.action === "add") {
     await ts.serveAdd(plan.port, backend);
