@@ -174,31 +174,31 @@ function ActionDialog({ spec, remote, onClose }: { spec: ActionSpec; remote: boo
         }
       }}
     >
-        <h2 id={`${id}-title`}>{spec.title}</h2>
-        {spec.text !== undefined && <p>{spec.text}</p>}
-        {preview !== undefined && <Shown outcome={preview} label="Preview" />}
-        {outcome === undefined && (spec.auto !== true || request === undefined) && (
-          <>
-            {(spec.fields ?? []).map((field) => (
-              <FieldInput key={field.name} id={`${id}-${field.name}`} field={field} value={values[field.name]} onChange={(v) => setValues({ ...values, [field.name]: v })} />
-            ))}
-            <p className="small">
-              Runs: <code>{request !== undefined ? actionCommand(request) : "…"}</code>
-            </p>
-          </>
-        )}
-        {outcome !== undefined && <Shown outcome={outcome} label="Result" />}
-        {outcome?.result !== undefined && spec.after?.(outcome.result)}
-        <div className="dialog-buttons">
-          {(outcome === undefined || request?.kind === "session-peek") && (
-            <button type="button" disabled={busy || request === undefined} onClick={() => void go()}>
-              {busy ? "Running…" : outcome === undefined ? spec.runLabel : "Again"}
-            </button>
-          )}
-          <button type="button" className="secondary" onClick={onClose}>
-            {outcome === undefined ? "Cancel" : "Close"}
+      <h2 id={`${id}-title`}>{spec.title}</h2>
+      {spec.text !== undefined && <p>{spec.text}</p>}
+      {preview !== undefined && <Shown outcome={preview} label="Preview" />}
+      {outcome === undefined && (spec.auto !== true || request === undefined) && (
+        <>
+          {(spec.fields ?? []).map((field) => (
+            <FieldInput key={field.name} id={`${id}-${field.name}`} field={field} value={values[field.name]} onChange={(v) => setValues({ ...values, [field.name]: v })} />
+          ))}
+          <p className="small">
+            Runs: <code>{request !== undefined ? actionCommand(request) : "…"}</code>
+          </p>
+        </>
+      )}
+      {outcome !== undefined && <Shown outcome={outcome} label="Result" />}
+      {outcome?.result !== undefined && spec.after?.(outcome.result)}
+      <div className="dialog-buttons">
+        {(outcome === undefined || request?.kind === "session-peek") && (
+          <button type="button" disabled={busy || request === undefined} onClick={() => void go()}>
+            {busy ? "Running…" : outcome === undefined ? spec.runLabel : "Again"}
           </button>
-        </div>
+        )}
+        <button type="button" className="secondary" onClick={onClose}>
+          {outcome === undefined ? "Cancel" : "Close"}
+        </button>
+      </div>
     </dialog>
   );
 }

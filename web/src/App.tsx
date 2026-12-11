@@ -64,27 +64,27 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
 
   return (
     <ActionHost remote={remote}>
-    <div className="shell">
-      <header className="top">
-        <span className="brand">Klyro</span>
-        <nav aria-label="Views">
-          {views.map((v) => (
-            <a key={v.path} href={v.path} aria-current={v.path === path ? "page" : undefined} onClick={(e) => go(e, v.path)}>
-              {v.label}
-            </a>
-          ))}
-        </nav>
-        <AwayChip />
-      </header>
-      <main>
-        {path === "/now" && <Now />}
-        {path === "/decisions" && <Decisions />}
-        {path === "/shipped" && <Shipped />}
-        {path === "/settings" && <Settings />}
-        {path === "/updates" && <Updates />}
-        {path === "/sessions" && <SessionsWorkspace remote={remote} />}
-      </main>
-    </div>
+      <div className="shell">
+        <header className="top">
+          <span className="brand">Klyro</span>
+          <nav aria-label="Views">
+            {views.map((v) => (
+              <a key={v.path} href={v.path} aria-current={v.path === path ? "page" : undefined} onClick={(e) => go(e, v.path)}>
+                {v.label}
+              </a>
+            ))}
+          </nav>
+          <AwayChip />
+        </header>
+        <main>
+          {path === "/now" && <Now />}
+          {path === "/decisions" && <Decisions />}
+          {path === "/shipped" && <Shipped />}
+          {path === "/settings" && <Settings />}
+          {path === "/updates" && <Updates />}
+          {path === "/sessions" && <SessionsWorkspace remote={remote} />}
+        </main>
+      </div>
     </ActionHost>
   );
 }

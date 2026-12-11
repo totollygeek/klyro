@@ -352,20 +352,20 @@ function Board({ board, sessions, now }: { board: TrackBoard; sessions: readonly
               </h3>
               {shown.map((c) => (
                 <div key={c.ref} className="ticket-wrap">
-                <a className="ticket" href={c.url} target="_blank" rel="noreferrer">
-                  <span className="ticket-ref">{c.ref.replace(/^.*#/, "#")}</span> {c.title}
-                  {(c.blocked || c.askBeforeMerge || c.problem !== undefined || c.activity !== undefined) && (
-                    <span className="ticket-flags">
-                      {c.activity !== undefined && (
-                        <span className={`flag activity${stuck(c) ? " warn" : ""}`}>{activityText(c.activity, now)}</span>
-                      )}
-                      {c.blocked && <span className="flag">blocked</span>}
-                      {c.askBeforeMerge && <span className="flag">asks before merge</span>}
-                      {c.problem !== undefined && <span className="flag warn">{c.problem}</span>}
-                    </span>
-                  )}
-                </a>
-                <TicketMenu card={c} status={status} board={board} />
+                  <a className="ticket" href={c.url} target="_blank" rel="noreferrer">
+                    <span className="ticket-ref">{c.ref.replace(/^.*#/, "#")}</span> {c.title}
+                    {(c.blocked || c.askBeforeMerge || c.problem !== undefined || c.activity !== undefined) && (
+                      <span className="ticket-flags">
+                        {c.activity !== undefined && (
+                          <span className={`flag activity${stuck(c) ? " warn" : ""}`}>{activityText(c.activity, now)}</span>
+                        )}
+                        {c.blocked && <span className="flag">blocked</span>}
+                        {c.askBeforeMerge && <span className="flag">asks before merge</span>}
+                        {c.problem !== undefined && <span className="flag warn">{c.problem}</span>}
+                      </span>
+                    )}
+                  </a>
+                  <TicketMenu card={c} status={status} board={board} />
                 </div>
               ))}
               {cards.length > shown.length && (
