@@ -31,20 +31,14 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
           OPENAI_API_KEY: "${{ secrets.OPENAI_API_KEY }}"
           GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}"
-          TOTOLLYBOT_APP_ID: "${{ secrets.TOTOLLYBOT_APP_ID }}"
-          TOTOLLYBOT_APP_KEY: "${{ secrets.TOTOLLYBOT_APP_KEY }}"
-  commandPreflight:
-    name: "AI review on command: check and re-run"
+  commandReview:
+    name: AI review on command
     runs-on: ubuntu-latest
     permissions:
-      actions: write
       contents: read
       pull-requests: write
     if: "${{ github.event_name == 'issue_comment' && github.event.issue.pull_request && github.event.comment.user.type != 'Bot' && (startsWith(github.event.comment.body, '@totollybot review') || startsWith(github.event.comment.body, '@totollybot accept')) }}"
     timeout-minutes: 15
-    outputs:
-      allowed: "${{ steps.callers.outcome == 'success' }}"
-      rerun: "${{ steps.callers.outputs.rerun }}"
     concurrency:
       group: "ai-review-${{ github.workflow }}-${{ github.event.issue.number }}"
       cancel-in-progress: false
@@ -64,29 +58,9 @@ jobs:
           ZUKE_REVIEW_COMMENT: "${{ github.event.comment.id }}"
           ZUKE_REVIEW_ACTOR: "${{ github.event.comment.user.login }}"
           ZUKE_REVIEW_ROLE: write
-          ZUKE_REVIEW_RERUN: "true"
         continue-on-error: true
-  commandReview:
-    name: AI review on command
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-    needs:
-      - commandPreflight
-    if: "${{ needs.commandPreflight.outputs.allowed == 'true' && needs.commandPreflight.outputs.rerun != 'true' }}"
-    timeout-minutes: 15
-    concurrency:
-      group: "ai-review-${{ github.workflow }}-${{ github.event.issue.number }}"
-      cancel-in-progress: false
-    steps:
-      - name: Harden and check out with Zuke
-        uses: zuke-build/zuke@7a62523bb4569e4d90e972dee74bf9cf09cd436f # v1.0.1
-        with:
-          egress-policy: block
-          persist-credentials: "false"
-          allowed-endpoints: "nodejs.org:443 registry.npmjs.org:443 github.com:443 api.github.com:443 codeload.github.com:443 objects.githubusercontent.com:443 release-assets.githubusercontent.com:443 api.anthropic.com:443 api.openai.com:443 downloads.claude.ai:443"
       - name: AI review with Zuke
+        if: "steps.callers.outcome == 'success'"
         run: ./zuke review
         env:
           CLAUDE_CODE_OAUTH_TOKEN: "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
