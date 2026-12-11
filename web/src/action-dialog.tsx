@@ -2,6 +2,7 @@ import { createContext, type ReactNode, useContext, useEffect, useId, useRef, us
 import { type ActionRequest, type ActionResult, actionCommand } from "../../src/web/shared-actions";
 import { changed } from "./live";
 import { runAction } from "./run-action";
+import { released } from "./usePoll";
 
 /** One input of an action's dialog. */
 export type Field =
@@ -44,6 +45,10 @@ export function useActions(): Host {
 export function ActionHost({ remote, children }: { remote: boolean; children: ReactNode }) {
   const [spec, setSpec] = useState<ActionSpec>();
   const [opened, setOpened] = useState(0);
+  // A view that put off a reload while the dialog was open shows the newest data once it is gone.
+  useEffect(() => {
+    if (spec === undefined) released();
+  }, [spec]);
   const host: Host = {
     remote,
     ask: (next) => {

@@ -12,7 +12,7 @@ export function Updates() {
   const [offline, setOffline] = useState(false);
   // While an update runs, poll often: the server restarts near the end and the page picks it up again.
   const [fast, setFast] = useState(false);
-  const polled = usePoll(() => api<UpdatesView>("/api/updates"), fast ? 3_000 : 60_000, fast ? "fast" : "slow");
+  const polled = usePoll(() => api<UpdatesView>("/api/updates"), fast ? 3_000 : 60_000, { key: fast ? "fast" : "slow", on: ["updates"], always: fast });
   const [shown, setShown] = useState<UpdatesView>();
   const data = polled.data ?? shown;
   const running = data?.update?.state === "running";

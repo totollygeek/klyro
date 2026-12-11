@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { RoleChange, RoleView, RolesView, WebSettings } from "../../../src/web/shared";
 import { AGENT_MODEL_CHOICES, effectivePrompt, roleCommand } from "../../../src/web/shared";
 import { api } from "../api";
 import { signWithPasskey } from "../passkey";
+import { usePoll } from "../usePoll";
 import { type Apply, RoleSettings, Row, useDraft } from "./Settings";
 
 interface Result {
@@ -16,18 +17,12 @@ interface Result {
  * the repo and never change here; only the additions do.
  */
 export function Roles({ settings, apply }: { settings: WebSettings; apply: Apply }) {
+  // Read again when the config or a prompt file changes.
+  const polled = usePoll(() => api<RolesView>("/api/roles"), 60_000, { on: ["config"] });
   const [view, setView] = useState<RolesView>();
-  const [error, setError] = useState<string>();
+  const error = polled.error;
   const [result, setResult] = useState<Result>();
-  const load = useCallback(async () => {
-    try {
-      setView(await api<RolesView>("/api/roles"));
-      setError(undefined);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-  useEffect(() => void load(), [load]);
+  useEffect(() => setView(polled.data), [polled.data]);
 
   const setModel = async (change: Extract<RoleChange, { kind: "set" }>) => {
     try {

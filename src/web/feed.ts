@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Clock } from "../clock.js";
 import type { Decision } from "../decisions/model.js";
@@ -5,6 +6,7 @@ import type { DecisionStore } from "../decisions/store.js";
 import type { EventBus, KlyroEvent } from "../events/bus.js";
 import type { TrackRegistry } from "../tracks/registry.js";
 import type { FeedEvent } from "./schemas.js";
+import type { FeedChange } from "./shared.js";
 import { SECURITY_HEADERS } from "./server.js";
 
 /** How often the feed looks at the files while someone listens. Code only: no model runs. */
@@ -23,6 +25,14 @@ export interface LiveFeedDeps {
   readonly registry: Pick<TrackRegistry, "list">;
   readonly events: Pick<EventBus, "read">;
   readonly clock: Clock;
+  /**
+   * Files and folders a view shows with no event of their own; a change to any
+   * of a group's paths sends one `changed` event naming the group. Only their
+   * stamps are read (one stat each), in the same look as the rest.
+   */
+  readonly watch?: ReadonlyArray<{ readonly what: FeedChange; readonly paths: readonly string[] }>;
+  /** A path's change stamp, "" when it is missing; tests pass their own. */
+  readonly stamp?: (path: string) => Promise<string>;
   /** Starts the poll timer; tests pass their own and call poll() themselves. */
   readonly every?: (ms: number, fn: () => void) => () => void;
   readonly log?: (line: string) => void;
@@ -36,9 +46,10 @@ interface Listener {
 /**
  * Live updates for the API's /events stream (SPEC "API"): a new or changed
  * decision, a worker the session watch reported as asking, waiting, idle or
- * quiet, and a merge. It reads the decision files and the tracks' event logs
- * the clerk and the inbox already write, only while a client listens, so an
- * app needs no polling and an idle server reads nothing.
+ * quiet, a merge, and a change to a file a view shows (`changed`). It reads
+ * the decision files and the tracks' event logs the clerk and the inbox
+ * already write, and stats the watched files, only while a client listens, so
+ * an app needs no polling and an idle server reads nothing.
  */
 export class LiveFeed {
   private readonly listeners = new Set<Listener>();
@@ -46,6 +57,7 @@ export class LiveFeed {
   private nextId = 1;
   private seen: Map<string, string> | undefined;
   private readonly cursors = new Map<string, number>();
+  private readonly stamps = new Map<string, string>();
   private stopTimer: (() => void) | undefined;
   private polling: Promise<void> = Promise.resolve();
   private sincePing = 0;
@@ -107,12 +119,14 @@ export class LiveFeed {
     this.stopTimer = undefined;
     this.seen = undefined;
     this.cursors.clear();
+    this.stamps.clear();
   }
 
   private async pollNow(): Promise<void> {
     if (this.listeners.size === 0) return;
     const first = this.seen === undefined;
     const out: FeedEvent[] = [];
+    const changes = new Set<FeedChange>();
 
     const decisions = await this.deps.store.list();
     const seen = new Map<string, string>();
@@ -142,9 +156,23 @@ export class LiveFeed {
       if (!known) continue;
       for (const e of events) {
         const event = trackEvent(e);
+        // Any other event of a track (a claim, a PR opened, a failed check) changes its board.
         if (event !== undefined) out.push(event);
+        else changes.add("tracks");
       }
     }
+
+    const stamp = this.deps.stamp ?? fileStamp;
+    for (const group of this.deps.watch ?? []) {
+      for (const path of group.paths) {
+        const now = await stamp(path);
+        const before = this.stamps.get(path);
+        this.stamps.set(path, now);
+        if (before !== undefined && before !== now) changes.add(group.what);
+      }
+    }
+    const at = new Date(this.deps.clock.now()).toISOString();
+    for (const what of changes) out.push({ type: "changed", what, at });
 
     for (const event of out) {
       const id = this.nextId++;
@@ -179,6 +207,12 @@ function trackEvent(e: KlyroEvent): FeedEvent | undefined {
     return { type: "session", change: e.type as "worker-question", ...where, ...(e.session !== undefined ? { session: e.session } : {}), detail: e.detail, at: e.at };
   }
   return undefined;
+}
+
+/** What changes when a file or folder is written, renamed over or removed. */
+async function fileStamp(path: string): Promise<string> {
+  const info = await stat(path).catch(() => undefined);
+  return info === undefined ? "" : `${info.ino}:${info.size}:${info.mtimeMs}`;
 }
 
 function frame(id: number, event: FeedEvent): string {

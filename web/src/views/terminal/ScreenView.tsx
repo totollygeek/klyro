@@ -9,7 +9,7 @@ import { SCREEN_POLL_MS, screenPath } from "./protocol";
  * the strict Content-Security-Policy.
  */
 export function ScreenView({ name }: { name: string }) {
-  const polled = usePoll(() => api<SessionScreen>(screenPath(name, false)), SCREEN_POLL_MS, name);
+  const polled = usePoll(() => api<SessionScreen>(screenPath(name, false)), SCREEN_POLL_MS, { key: name, on: [], always: true });
   return (
     <div className="terminal">
       <pre className="terminal-screen terminal-plain" aria-label={`Screen of ${name}`}>

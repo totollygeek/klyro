@@ -1,7 +1,8 @@
-import { type MouseEvent, useEffect, useState } from "react";
+import { type MouseEvent, useEffect, useState, useSyncExternalStore } from "react";
 import type { AwayView } from "../../src/web/shared-actions";
 import { ActionHost, useActions } from "./action-dialog";
 import { api } from "./api";
+import { liveState, onLiveState } from "./live";
 import { usePoll } from "./usePoll";
 import { Decisions } from "./views/Decisions";
 import { Health } from "./views/Health";
@@ -79,6 +80,7 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
             ))}
           </nav>
           <AwayChip />
+          <LiveIndicator />
         </header>
         <main>
           {path === "/now" && <Now />}
@@ -95,11 +97,25 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
   );
 }
 
+/** Whether the page is following the server's event stream; while it is not, every view polls. */
+function LiveIndicator() {
+  const state = useSyncExternalStore(onLiveState, liveState);
+  const label = state === "live" ? "Live" : state === "reconnecting" ? "Reconnecting…" : "Connecting…";
+  const title =
+    state === "live" ? "Every view updates as things change." : "The live stream is not open; every view reads again on a timer until it is back.";
+  return (
+    <span className={`live live-${state}`} role="status" title={title}>
+      <span className="live-dot" aria-hidden="true" />
+      {label}
+    </span>
+  );
+}
+
 /** Away mode in the header: on or off, why, the away hours, and a button to switch the owner's flag. */
 function AwayChip() {
   const { ask } = useActions();
   // Away mode also turns on by the clock, which no stream event reports: keep polling.
-  const polled = usePoll(() => api<AwayView>("/api/away"), 60_000, "", true);
+  const polled = usePoll(() => api<AwayView>("/api/away"), 60_000, { on: ["away", "config"], always: true });
   const view = polled.data;
   // A server without the away routes shows no chip.
   if (view === undefined) return null;

@@ -5,7 +5,7 @@ import { Tailscale } from "../remote/tailscale.js";
 import { startRemoteServer } from "../web/remote.js";
 import { systemClock } from "../clock.js";
 import { loadConfig } from "../config.js";
-import { type ContextDeps, createInbox, createWebViews, enrollmentStore, eventBus, rolesSource, serveRecordStore, sessionTerminals, settingsService, trackRegistry, updatesService } from "../context.js";
+import { type ContextDeps, createInbox, createWebViews, enrollmentStore, eventBus, feedWatch, rolesSource, serveRecordStore, sessionTerminals, settingsService, trackRegistry, updatesService } from "../context.js";
 import { LiveFeed } from "../web/feed.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
@@ -143,7 +143,7 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       const updates = updatesService(deps);
       const settings = settingsService(deps);
       // One feed for both pages: it reads the files only while a client listens.
-      const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, log: print });
+      const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, watch: feedWatch(deps), log: print });
       const terminal = sessionTerminals(deps, print);
       const away = awayControl(deps);
       const admin = createAdminService(deps, views, passkeys);

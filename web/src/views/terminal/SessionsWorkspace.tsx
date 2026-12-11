@@ -23,7 +23,7 @@ function stored(): string | null {
  * next visit.
  */
 export function SessionsWorkspace({ remote }: { remote: boolean }) {
-  const polled = usePoll(() => api<SessionsResponse>("/api/sessions"), 15_000);
+  const polled = usePoll(() => api<SessionsResponse>("/api/sessions"), 15_000, { on: ["session", "sessions"], always: true });
   const data = polled.data;
   // Chosen once the list is in: a ?session= or remembered name that is not listed is not opened.
   const [selected, setSelected] = useState<string | undefined>();

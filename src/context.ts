@@ -31,10 +31,11 @@ import { AwayMode } from "./away.js";
 import { detectPlatform, type Platform } from "./platform/index.js";
 import { SettingsService } from "./settings.js";
 import { rolesView } from "./roles.js";
-import type { RolesView } from "./web/shared.js";
+import type { FeedChange, RolesView } from "./web/shared.js";
 import { WebViews } from "./web/views.js";
 import { SessionTerminals } from "./web/terminal.js";
-import { UpdatesService } from "./updates.js";
+import { UpdatesService, updateDir } from "./updates.js";
+import { frictionFile } from "./friction.js";
 import { CLONE_ROOT } from "./root.js";
 import { cleanEndedSession, Janitor } from "./janitor/janitor.js";
 
@@ -110,6 +111,23 @@ export function updatesService(deps: ContextDeps): UpdatesService {
     node: process.execPath,
     launch: (argv, options) => detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths, env: deps.env }).detach(argv, options),
   });
+}
+
+/**
+ * The files the live feed watches for the views whose data has no event of
+ * its own (SPEC "Live updates"). One stat per path while a client listens.
+ */
+export function feedWatch(deps: ContextDeps): Array<{ readonly what: FeedChange; readonly paths: readonly string[] }> {
+  const { configDir, configFile, stateDir } = deps.paths;
+  const update = updateDir(stateDir);
+  return [
+    { what: "tracks", paths: [join(configDir, "tracks.json"), join(stateDir, "clerk.json")] },
+    { what: "sessions", paths: [join(stateDir, "sessions.json")] },
+    { what: "config", paths: [configFile, join(configDir, "prompts"), join(stateDir, "passkey.json"), join(stateDir, "remote-keys.json"), join(stateDir, "remote-serve.json")] },
+    { what: "away", paths: [join(stateDir, "away")] },
+    { what: "updates", paths: [join(update, "status.json"), join(update, "requested.json"), join(update, "update.log"), join(deps.root ?? CLONE_ROOT, ".git", "FETCH_HEAD")] },
+    { what: "improve", paths: [frictionFile(stateDir), join(stateDir, "triage-runs.jsonl"), join(stateDir, "triage.resumed"), join(stateDir, "reports")] },
+  ];
 }
 
 /** What the web app's Now, Shipped and Settings views read. GitHub is signed in to on first use. */

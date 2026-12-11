@@ -3,7 +3,7 @@ import { api } from "../api";
 import { usePoll } from "../usePoll";
 
 export function Shipped() {
-  const polled = usePoll(() => api<ShippedView>("/api/shipped"), 60_000);
+  const polled = usePoll(() => api<ShippedView>("/api/shipped"), 60_000, { on: ["merged"] });
   const data = polled.data;
   return (
     <section className="view">

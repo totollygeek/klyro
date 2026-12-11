@@ -10,8 +10,8 @@ import { usePoll } from "../usePoll";
  * scorecard.
  */
 export function Improve() {
-  // Reading what the triage spent walks its transcripts, so this view is read again only every few minutes.
-  const polled = usePoll(() => api<ImproveView>("/api/improve"), 300_000);
+  // Reading what the triage spent walks its transcripts, so this view is read again when its files change, and polled only while the stream is down.
+  const polled = usePoll(() => api<ImproveView>("/api/improve"), 300_000, { on: ["improve", "config"] });
   const [result, setResult] = useState<ActionResult>();
   const [busy, setBusy] = useState(false);
   const [showHandled, setShowHandled] = useState(false);

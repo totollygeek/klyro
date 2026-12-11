@@ -3124,6 +3124,36 @@
               "at"
             ],
             "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "changed"
+              },
+              "what": {
+                "type": "string",
+                "enum": [
+                  "tracks",
+                  "sessions",
+                  "config",
+                  "away",
+                  "updates",
+                  "improve"
+                ]
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              }
+            },
+            "required": [
+              "type",
+              "what",
+              "at"
+            ],
+            "additionalProperties": false
           }
         ]
       },
