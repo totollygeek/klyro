@@ -76,6 +76,7 @@ flowchart LR
 | `src/remote/` | Tailscale: `tailscale serve` routes Klyro added, request checks, `whois`. |
 | `src/web/` | The HTTP server, the API route table and zod schemas (`api.ts`, `schemas.ts`), the views' data (`views.ts`), the event stream (`feed.ts`), the remote listener (`remote.ts`). |
 | `src/platform/` | Everything OS-specific: launchd, systemd, keep-awake, detached starts. Nothing outside it calls an OS tool directly. |
+| `src/setup/` | The `./zuke setup` wizard: its steps (`wizard.ts`), the terminal hand-over to the programs it runs (`terminal.ts`), and its entry point (`main.ts`). It is a build target, not a `klyro` command. |
 | `src/install.ts`, `src/update.ts`, `src/updates.ts`, `src/doctor.ts` | Scheduled jobs, the self-update, the Updates page data, and the health checks. |
 | `src/away.ts`, `src/friction.ts`, `src/scorecard.ts`, `src/snapshot.ts`, `src/triage-cost.ts`, `src/roles.ts` | Away mode, the friction log, the weekly scorecard, daily snapshots, triage cost, and per-role settings and prompt additions. |
 | `web/` | The React and Vite app (Now, Decisions, Shipped, Settings with its Roles section, Updates; Sessions over Tailscale), built into `dist/ui`. |
