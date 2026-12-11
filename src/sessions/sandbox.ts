@@ -260,7 +260,7 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
   const both = (dir: string) => unique([dir, input.realPaths?.[dir] ?? dir]).map(trimSlash);
   const states = both(input.stateDir);
   const klyroSecrets = [
-    ...states.flatMap((d) => [`//${d}/decisions/**`, `//${d}/passkey.json`, `//${d}/clerk.json`]),
+    ...states.flatMap((d) => [`//${d}/decisions/**`, `//${d}/passkey.json`, `//${d}/remote-keys.json`, `//${d}/remote-enroll.json`, `//${d}/remote-serve.json`, `//${d}/clerk.json`]),
     ...both(input.configDir).map((d) => `//${d}/**`),
   ];
   const credentials = CREDENTIAL_PATHS.flatMap((p) => [p, `${p}/**`]);

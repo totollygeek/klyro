@@ -13,11 +13,13 @@ export function Decisions() {
   const [all, setAll] = useState(false);
   const [status, setStatus] = useState<Status>();
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState("");
   const polled = usePoll(() => api<DecisionsResponse>(`/api/decisions${all ? "?all=1" : ""}`), 15_000, String(all));
 
   const registerPasskey = async () => {
     try {
-      const options = await api("/api/passkey/options", {});
+      // Over Tailscale a passkey is registered with a one-time code from `klyro remote enroll`.
+      const options = await api("/api/passkey/options", data?.remote === true ? { code } : {});
       await api("/api/passkey/register", { response: await createPasskey(options) });
       setStatus({ text: "Passkey registered.", error: false });
       await polled.reload();
@@ -74,6 +76,15 @@ export function Decisions() {
           </button>
         </div>
       )}
+      {data !== undefined && !data.passkey && data.remote === true && (
+        <div className="notice">
+          To sign answers from this device, run <code>klyro remote enroll</code> on Klyro's machine and enter the code.{" "}
+          <input aria-label="Enrollment code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="ABCDE-FGHJK" />{" "}
+          <button type="button" disabled={code.trim() === ""} onClick={() => void registerPasskey()}>
+            Register a passkey
+          </button>
+        </div>
+      )}
       {polled.error !== undefined && <p className="status error">Could not load decisions: {polled.error}</p>}
       {data === undefined && polled.error === undefined && <p className="muted">Loading…</p>}
       {data !== undefined && data.decisions.length === 0 && <p className="empty">Nothing waits for you.</p>}
@@ -82,7 +93,7 @@ export function Decisions() {
           key={view.decision.posted.id}
           view={view}
           busy={busy}
-          remote={data.remote === true}
+          remote={data.remote === true && !data.passkey}
           onAnswer={(chosen, note) => void answer(view, chosen, note)}
         />
       ))}
@@ -105,7 +116,7 @@ function DecisionCard({
   const p = d.posted;
   const [note, setNote] = useState(d.answer?.note ?? "");
   const open = d.status !== "withdrawn" && d.acted === undefined;
-  // The passkey is bound to the localhost page; signed answers are given there.
+  // Over Tailscale with no passkey registered for this page, signed answers are given on the localhost page.
   const localhostOnly = remote && view.needsSignature;
   const chosen = d.answer?.chosen;
   const blind = d.blindPick;
@@ -177,7 +188,7 @@ function DecisionCard({
           )}
         </div>
       ))}
-      {open && localhostOnly && <p className="notice">This answer needs your passkey. Give it on the localhost page of the machine Klyro runs on.</p>}
+      {open && localhostOnly && <p className="notice">This answer needs your passkey. Register one for this page (above), or give it on the localhost page of the machine Klyro runs on.</p>}
       {open && !localhostOnly ? (
         <textarea aria-label="Note for the session" placeholder="Note for the session (optional)" value={note} onChange={(e) => setNote(e.target.value)} />
       ) : (

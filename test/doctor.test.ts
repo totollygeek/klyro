@@ -36,7 +36,7 @@ describe("runDoctor", () => {
     for (const job of ["runner", "clerk", "inbox", "daily"]) await writeFile(join(home, "Library", "LaunchAgents", `dev.klyro.${job}.plist`), "");
     const results = await runDoctor({ ...d, home });
     expect(results.filter((r) => r.status !== "ok")).toEqual([]);
-    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "scanners", "snapshots", "triage", "sandbox", "disk", "github", "branch protection"]);
+    expect(results.map((r) => r.name)).toEqual(["node", "platform", "git", "gh", "tmux", "claude", "config", "state dir", "jobs", "scanners", "snapshots", "triage", "sandbox", "disk", "remote", "github", "branch protection"]);
     expect(results.find((r) => r.name === "github")?.detail).toBe(
       "signed in as octo (token from GITHUB_TOKEN); 4900/5000 API points left",
     );
@@ -83,6 +83,28 @@ describe("runDoctor", () => {
     const d = await deps();
     const results = await runDoctor({ ...d, home: dirname(d.paths.configDir) });
     expect(results.find((r) => r.name === "jobs")).toMatchObject({ status: "warn", detail: "runner, clerk, inbox, daily not scheduled; run `klyro install`" });
+  });
+
+  it("checks Klyro's tailscale serve route only while remote access is on", async () => {
+    const host = "mac.tail1234.ts.net";
+    let serve: unknown = {};
+    const run = fakeRunner((program, args) => {
+      if (program !== "tailscale") return allToolsWork(program);
+      if (args[0] === "status") return { stdout: JSON.stringify({ BackendState: "Running", Self: { TailscaleIPs: ["100.64.0.2"], DNSName: `${host}.`, UserID: 1 }, User: { "1": { LoginName: "o@x" } } }) };
+      return { stdout: JSON.stringify(serve) };
+    });
+    const d = await deps({ run: run.run });
+    expect((await runDoctor(d)).find((r) => r.name === "remote")).toEqual({ name: "remote", status: "ok", detail: "off" });
+    expect(run.calls.some((c) => c.program === "tailscale")).toBe(false);
+    await mkdir(d.paths.configDir, { recursive: true });
+    await writeFile(d.paths.configFile, JSON.stringify({ remote: { enabled: true, login: "o@x" } }));
+    await mkdir(d.paths.stateDir, { recursive: true });
+    await writeFile(join(d.paths.stateDir, "remote-serve.json"), JSON.stringify({ host, port: 8443, backend: "http://127.0.0.1:6780", adopted: false, addedAt: "2026-12-10T12:00:00.000Z" }));
+    expect((await runDoctor(d)).find((r) => r.name === "remote")).toMatchObject({ status: "warn", detail: expect.stringContaining("missing") });
+    serve = { TCP: { "8443": { HTTPS: true } }, Web: { [`${host}:8443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:6780" } } } } };
+    expect((await runDoctor(d)).find((r) => r.name === "remote")).toMatchObject({ status: "ok", detail: `on for o@x: https://${host}:8443 → http://127.0.0.1:6780; no remote passkeys` });
+    serve = { TCP: { "8443": { HTTPS: true } }, Web: { [`${host}:8443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:9000" } } } } };
+    expect((await runDoctor(d)).find((r) => r.name === "remote")).toMatchObject({ status: "warn", detail: expect.stringContaining("points elsewhere") });
   });
 
   it("warns which quality gate scanners are missing, with install hints, and which one is required", async () => {

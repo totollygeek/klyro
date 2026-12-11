@@ -302,7 +302,7 @@ export interface DecisionViewJson {
 export interface DecisionsResponse {
   readonly decisions: readonly DecisionViewJson[];
   readonly passkey: boolean;
-  /** Served over Tailscale: answers that need a passkey are given on the localhost page. */
+  /** Served over Tailscale: `passkey` then says whether a passkey is registered for the Tailscale page. */
   readonly remote?: boolean;
 }
 

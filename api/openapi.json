@@ -1,0 +1,2492 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Klyro API",
+    "version": "1",
+    "description": "The API of Klyro's web server, on http://localhost:<inbox.port> and, with remote access on, on https://<machine>.ts.net[:port] through tailscale serve. Every request sends `X-Klyro: 1`; every POST sends JSON and the page's own Origin. Over Tailscale only the owner's Tailscale login gets in. `x-klyro-remote` on each operation says what it does over Tailscale."
+  },
+  "servers": [
+    {
+      "url": "/api/v1"
+    }
+  ],
+  "security": [
+    {
+      "klyroHeader": []
+    }
+  ],
+  "paths": {
+    "/now": {
+      "get": {
+        "operationId": "getNow",
+        "summary": "What needs the owner, the tracks' boards, sessions and health checks",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "description": "1 reads GitHub and the setup checks again now",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NowView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/shipped": {
+      "get": {
+        "operationId": "getShipped",
+        "summary": "Tickets merged in the last 7 days, by day",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShippedView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/settings": {
+      "get": {
+        "operationId": "getSettings",
+        "summary": "Settings, track switches and the recent changes",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postSettings",
+        "summary": "Change one setting or track switch; over Tailscale it must be signed",
+        "description": "Over Tailscale, refused unless `assertion` signs exactly this action (see postSignChallenge).",
+        "x-klyro-remote": "signed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SettingsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingsResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/updates": {
+      "get": {
+        "operationId": "getUpdates",
+        "summary": "What an update would bring, and the last update's status",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatesView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decisions": {
+      "get": {
+        "operationId": "getDecisions",
+        "summary": "Open decisions and answers not acted on yet",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "parameters": [
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "description": "1 lists the last 100 decisions",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecisionsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions": {
+      "get": {
+        "operationId": "getSessions",
+        "summary": "Manager and worker sessions with what each is doing",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/events": {
+      "get": {
+        "operationId": "getEvents",
+        "summary": "Live updates as server-sent events (FeedEvent): new or changed decisions, stuck or waiting workers, merges",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "A stream of server-sent events; each `data:` line is one FeedEvent as JSON, `id:` resumes with Last-Event-ID",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeedEvent"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/openapi.json": {
+      "get": {
+        "operationId": "getOpenApi",
+        "summary": "This document",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decisions/{id}/challenge": {
+      "post": {
+        "operationId": "postDecisionChallenge",
+        "summary": "Passkey options to sign one answer",
+        "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
+        "x-klyro-remote": "allowed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerChallengeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decisions/{id}/answer": {
+      "post": {
+        "operationId": "postDecisionAnswer",
+        "summary": "Answer a decision; one that needs a signature carries the passkey assertion",
+        "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
+        "x-klyro-remote": "allowed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AnswerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnsweredDecision"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/roles": {
+      "get": {
+        "operationId": "getRoles",
+        "summary": "Each role's model, effort, shipped prompt and the owner's additions",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RolesView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postRoleSet",
+        "summary": "Set a role's model or effort",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RoleSetResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/roles/prompt/challenge": {
+      "post": {
+        "operationId": "postPromptChallenge",
+        "summary": "Passkey options to sign one change of a role's prompt additions",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptChallengeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/roles/prompt": {
+      "post": {
+        "operationId": "postPrompt",
+        "summary": "Set a role's prompt additions; once a passkey is registered it must be signed",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromptRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PromptResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/updates/check": {
+      "post": {
+        "operationId": "postUpdatesCheck",
+        "summary": "Fetch the tracked branch now",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Empty"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatesView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/updates/run": {
+      "post": {
+        "operationId": "postUpdatesRun",
+        "summary": "Start `klyro update`; over Tailscale it must be signed",
+        "description": "Over Tailscale, refused unless `assertion` signs exactly this action (see postSignChallenge).",
+        "x-klyro-remote": "signed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRunRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UpdatesView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sign/challenge": {
+      "post": {
+        "operationId": "postSignChallenge",
+        "summary": "Passkey options to sign a settings change or an update",
+        "description": "Served only over Tailscale.",
+        "x-klyro-remote": "remote-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignChallengeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/passkey/options": {
+      "post": {
+        "operationId": "postPasskeyOptions",
+        "summary": "Options to register a passkey on this page; over Tailscale it needs a code from `klyro remote enroll`",
+        "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
+        "x-klyro-remote": "allowed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyOptionsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/passkey/register": {
+      "post": {
+        "operationId": "postPasskeyRegister",
+        "summary": "Register the passkey the options were made for",
+        "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
+        "x-klyro-remote": "allowed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PasskeyRegisterRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyRegistered"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "klyroHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Klyro",
+        "description": "Always `1`; a plain link or form cannot send it."
+      }
+    },
+    "schemas": {
+      "Activity": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "since": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "additionalProperties": false
+      },
+      "AnswerChallengeRequest": {
+        "type": "object",
+        "properties": {
+          "chosen": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "note": {
+            "default": "",
+            "type": "string",
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "chosen"
+        ],
+        "additionalProperties": false
+      },
+      "AnswerRequest": {
+        "type": "object",
+        "properties": {
+          "chosen": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40
+          },
+          "note": {
+            "default": "",
+            "type": "string",
+            "maxLength": 4000
+          },
+          "digest": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "assertion": {
+            "$ref": "#/components/schemas/WebAuthnResponse"
+          }
+        },
+        "required": [
+          "chosen",
+          "digest"
+        ],
+        "additionalProperties": false
+      },
+      "AnsweredDecision": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "needsSignature": {
+            "type": "boolean"
+          },
+          "signature": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "signed",
+                  "unsigned",
+                  "invalid"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false
+          },
+          "settled": {
+            "type": "boolean"
+          },
+          "told": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision",
+          "needsSignature",
+          "signature",
+          "settled",
+          "told"
+        ],
+        "additionalProperties": false
+      },
+      "ChangeEntry": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "feature",
+              "fix",
+              "change"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "pr": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "type",
+          "text",
+          "file",
+          "commit",
+          "date"
+        ],
+        "additionalProperties": false
+      },
+      "Decision": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "answered",
+              "withdrawn"
+            ]
+          },
+          "postedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "digest": {
+            "type": "string"
+          },
+          "posted": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "track": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": "string"
+              },
+              "pr": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              },
+              "evidence": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "fact": {
+                      "type": "string"
+                    },
+                    "source": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "fact",
+                    "source"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "options": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "effect": {
+                      "type": "string"
+                    },
+                    "example": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "label",
+                    "effect",
+                    "example"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "recommended": {
+                "type": "string"
+              },
+              "recommendedBecause": {
+                "type": "string"
+              },
+              "meanwhile": {
+                "type": "string"
+              },
+              "askFirst": {
+                "type": "string",
+                "enum": [
+                  "merge",
+                  "production",
+                  "delete-data",
+                  "message-people",
+                  "loosen-access",
+                  "breaking-changes"
+                ]
+              },
+              "important": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "id",
+              "track",
+              "session",
+              "question",
+              "why",
+              "evidence",
+              "options",
+              "recommended",
+              "recommendedBecause",
+              "meanwhile",
+              "important"
+            ],
+            "additionalProperties": {}
+          },
+          "blindPick": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "const": "pending"
+                  }
+                },
+                "required": [
+                  "state"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "const": "done"
+                  },
+                  "picked": {
+                    "type": "string"
+                  },
+                  "reason": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "picked",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "const": "failed"
+                  },
+                  "error": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "state",
+                  "error"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "answer": {
+            "type": "object",
+            "properties": {
+              "chosen": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              },
+              "by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "chosen",
+              "note",
+              "at",
+              "by"
+            ],
+            "additionalProperties": {}
+          },
+          "acted": {
+            "type": "object",
+            "properties": {
+              "chosen": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              }
+            },
+            "required": [
+              "chosen",
+              "at"
+            ],
+            "additionalProperties": false
+          },
+          "withdrawn": {
+            "type": "object",
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              }
+            },
+            "required": [
+              "reason",
+              "at"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "status",
+          "postedAt",
+          "digest",
+          "posted"
+        ],
+        "additionalProperties": {}
+      },
+      "DecisionView": {
+        "type": "object",
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "needsSignature": {
+            "type": "boolean"
+          },
+          "signature": {
+            "type": "object",
+            "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "signed",
+                  "unsigned",
+                  "invalid"
+                ]
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "additionalProperties": false
+          },
+          "settled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decision",
+          "needsSignature",
+          "signature",
+          "settled"
+        ],
+        "additionalProperties": false
+      },
+      "DecisionsResponse": {
+        "type": "object",
+        "properties": {
+          "decisions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DecisionView"
+            }
+          },
+          "passkey": {
+            "type": "boolean"
+          },
+          "remote": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "decisions",
+          "passkey"
+        ],
+        "additionalProperties": false
+      },
+      "Empty": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "Error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "error"
+        ],
+        "additionalProperties": false
+      },
+      "FeedEvent": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "decision"
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "posted",
+                  "answered",
+                  "withdrawn"
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "track": {
+                "type": "string"
+              },
+              "question": {
+                "type": "string"
+              },
+              "askFirst": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              }
+            },
+            "required": [
+              "type",
+              "change",
+              "id",
+              "track",
+              "question",
+              "at"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "session"
+              },
+              "change": {
+                "type": "string",
+                "enum": [
+                  "worker-question",
+                  "worker-waiting",
+                  "worker-idle",
+                  "worker-quiet"
+                ]
+              },
+              "track": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              }
+            },
+            "required": [
+              "type",
+              "change",
+              "track",
+              "detail",
+              "at"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "const": "merged"
+              },
+              "track": {
+                "type": "string"
+              },
+              "ticket": {
+                "type": "string"
+              },
+              "pr": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              }
+            },
+            "required": [
+              "type",
+              "track",
+              "detail",
+              "at"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "HealthItem": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "fail"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false
+      },
+      "NeedItem": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "decision",
+              "held",
+              "session",
+              "ticket",
+              "health"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "link": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "NowView": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "needsYou": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NeedItem"
+            }
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrackBoard"
+            }
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            }
+          },
+          "sessionsError": {
+            "type": "string"
+          },
+          "health": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HealthItem"
+            }
+          }
+        },
+        "required": [
+          "at",
+          "needsYou",
+          "tracks",
+          "sessions",
+          "health"
+        ],
+        "additionalProperties": false
+      },
+      "PasskeyOptionsRequest": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "maxLength": 40
+          }
+        },
+        "additionalProperties": false
+      },
+      "PasskeyRegisterRequest": {
+        "type": "object",
+        "properties": {
+          "response": {
+            "$ref": "#/components/schemas/WebAuthnResponse"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 80
+          }
+        },
+        "required": [
+          "response"
+        ],
+        "additionalProperties": false
+      },
+      "PasskeyRegistered": {
+        "type": "object",
+        "properties": {
+          "registered": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "registered"
+        ],
+        "additionalProperties": false
+      },
+      "PromptChallengeRequest": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 16000
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "PromptRequest": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 16000
+          },
+          "assertion": {
+            "$ref": "#/components/schemas/WebAuthnResponse"
+          }
+        },
+        "required": [
+          "role",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "PromptResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "added": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "removed": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "roles": {
+            "$ref": "#/components/schemas/RolesView"
+          }
+        },
+        "required": [
+          "command",
+          "added",
+          "removed",
+          "roles"
+        ],
+        "additionalProperties": false
+      },
+      "RoleSetRequest": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "const": "set"
+          },
+          "role": {
+            "type": "string",
+            "maxLength": 80
+          },
+          "key": {
+            "type": "string",
+            "enum": [
+              "model",
+              "effort"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "required": [
+          "kind",
+          "role",
+          "key",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "RoleSetResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "roles": {
+            "$ref": "#/components/schemas/RolesView"
+          }
+        },
+        "required": [
+          "command",
+          "roles"
+        ],
+        "additionalProperties": false
+      },
+      "RoleValues": {
+        "type": "object",
+        "properties": {
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "model",
+          "effort"
+        ],
+        "additionalProperties": false
+      },
+      "RoleView": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "session",
+              "agent"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effort": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shippedModel": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "string"
+          },
+          "shipped": {
+            "type": "string"
+          },
+          "additions": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "model",
+          "shipped",
+          "additions"
+        ],
+        "additionalProperties": false
+      },
+      "RolesView": {
+        "type": "object",
+        "properties": {
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RoleView"
+            }
+          },
+          "maxAdditions": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "passkey": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "roles",
+          "maxAdditions",
+          "passkey"
+        ],
+        "additionalProperties": false
+      },
+      "SessionRow": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "attach": {
+            "type": "string"
+          },
+          "activity": {
+            "$ref": "#/components/schemas/Activity"
+          }
+        },
+        "required": [
+          "name",
+          "role",
+          "ref",
+          "state",
+          "startedAt",
+          "attach"
+        ],
+        "additionalProperties": false
+      },
+      "SessionsResponse": {
+        "type": "object",
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sessions"
+        ],
+        "additionalProperties": false
+      },
+      "SettingsChange": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "config"
+              },
+              "key": {
+                "type": "string",
+                "enum": [
+                  "maxWorkingSessions",
+                  "timeZone",
+                  "awayHours",
+                  "sessions.manager.model",
+                  "sessions.manager.effort",
+                  "sessions.worker.model",
+                  "sessions.worker.effort",
+                  "sessions.triage.model",
+                  "sessions.triage.effort"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "kind",
+              "key",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "switch"
+              },
+              "track": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "name": {
+                "type": "string",
+                "enum": [
+                  "autoMerge",
+                  "requireSignature",
+                  "scenarioBeforeMerge",
+                  "requireBriefReview",
+                  "paused",
+                  "readyFloor",
+                  "qualityGate",
+                  "holdNewDependencies"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 20
+              }
+            },
+            "required": [
+              "kind",
+              "track",
+              "name",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "SettingsRequest": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "config"
+              },
+              "key": {
+                "type": "string",
+                "enum": [
+                  "maxWorkingSessions",
+                  "timeZone",
+                  "awayHours",
+                  "sessions.manager.model",
+                  "sessions.manager.effort",
+                  "sessions.worker.model",
+                  "sessions.worker.effort",
+                  "sessions.triage.model",
+                  "sessions.triage.effort"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "assertion": {
+                "$ref": "#/components/schemas/WebAuthnResponse"
+              }
+            },
+            "required": [
+              "kind",
+              "key",
+              "value"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "switch"
+              },
+              "track": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "name": {
+                "type": "string",
+                "enum": [
+                  "autoMerge",
+                  "requireSignature",
+                  "scenarioBeforeMerge",
+                  "requireBriefReview",
+                  "paused",
+                  "readyFloor",
+                  "qualityGate",
+                  "holdNewDependencies"
+                ]
+              },
+              "value": {
+                "type": "string",
+                "maxLength": 20
+              },
+              "assertion": {
+                "$ref": "#/components/schemas/WebAuthnResponse"
+              }
+            },
+            "required": [
+              "kind",
+              "track",
+              "name",
+              "value"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "SettingsResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/SettingsView"
+          }
+        },
+        "required": [
+          "command",
+          "settings"
+        ],
+        "additionalProperties": false
+      },
+      "SettingsView": {
+        "type": "object",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "properties": {
+              "maxWorkingSessions": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "timeZone": {
+                "type": "string"
+              },
+              "awayHours": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "start": {
+                        "type": "string"
+                      },
+                      "end": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "start",
+                      "end"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "manager": {
+                "$ref": "#/components/schemas/RoleValues"
+              },
+              "worker": {
+                "$ref": "#/components/schemas/RoleValues"
+              },
+              "triage": {
+                "$ref": "#/components/schemas/RoleValues"
+              }
+            },
+            "required": [
+              "maxWorkingSessions",
+              "timeZone",
+              "awayHours",
+              "manager",
+              "worker",
+              "triage"
+            ],
+            "additionalProperties": false
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "switches": {
+                  "$ref": "#/components/schemas/SwitchValues"
+                }
+              },
+              "required": [
+                "ref",
+                "switches"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "log": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "at": {
+                  "type": "string",
+                  "description": "ISO 8601 time"
+                },
+                "by": {
+                  "type": "string",
+                  "enum": [
+                    "page",
+                    "cli",
+                    "remote"
+                  ]
+                },
+                "command": {
+                  "type": "string"
+                },
+                "note": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "at",
+                "by",
+                "command"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "settings",
+          "tracks",
+          "log"
+        ],
+        "additionalProperties": false
+      },
+      "ShippedItem": {
+        "type": "object",
+        "properties": {
+          "track": {
+            "type": "string"
+          },
+          "ticket": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "pr": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "detail": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "track",
+          "at",
+          "detail"
+        ],
+        "additionalProperties": false
+      },
+      "ShippedView": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "date": {
+                  "type": "string"
+                },
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ShippedItem"
+                  }
+                }
+              },
+              "required": [
+                "date",
+                "items"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "timeZone": {
+            "type": "string"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "unread": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "days",
+          "timeZone",
+          "total"
+        ],
+        "additionalProperties": false
+      },
+      "SignChallengeRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "settings"
+                  },
+                  "change": {
+                    "$ref": "#/components/schemas/SettingsChange"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "change"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "update"
+                  }
+                },
+                "required": [
+                  "kind"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "SwitchValues": {
+        "type": "object",
+        "properties": {
+          "autoMerge": {
+            "type": "boolean"
+          },
+          "requireSignature": {
+            "type": "boolean"
+          },
+          "scenarioBeforeMerge": {
+            "type": "boolean"
+          },
+          "requireBriefReview": {
+            "type": "boolean"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "readyFloor": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "qualityGate": {
+            "type": "boolean"
+          },
+          "holdNewDependencies": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "autoMerge",
+          "requireSignature",
+          "scenarioBeforeMerge",
+          "requireBriefReview",
+          "paused",
+          "readyFloor",
+          "qualityGate",
+          "holdNewDependencies"
+        ],
+        "additionalProperties": false
+      },
+      "TicketCard": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "askBeforeMerge": {
+            "type": "boolean"
+          },
+          "blocked": {
+            "type": "boolean"
+          },
+          "activity": {
+            "$ref": "#/components/schemas/Activity"
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "url",
+          "askBeforeMerge",
+          "blocked"
+        ],
+        "additionalProperties": false
+      },
+      "TrackBoard": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "paused": {
+            "type": "boolean"
+          },
+          "fresh": {
+            "type": "boolean"
+          },
+          "fetchedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "error": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "object",
+            "properties": {
+              "new": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TicketCard"
+                }
+              },
+              "ready": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TicketCard"
+                }
+              },
+              "working": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TicketCard"
+                }
+              },
+              "review": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TicketCard"
+                }
+              },
+              "held": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TicketCard"
+                }
+              },
+              "done": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/TicketCard"
+                }
+              }
+            },
+            "required": [
+              "new",
+              "ready",
+              "working",
+              "review",
+              "held",
+              "done"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "ref",
+          "title",
+          "url",
+          "paused",
+          "fresh",
+          "columns"
+        ],
+        "additionalProperties": false
+      },
+      "UpdateRunRequest": {
+        "type": "object",
+        "properties": {
+          "assertion": {
+            "$ref": "#/components/schemas/WebAuthnResponse"
+          }
+        },
+        "additionalProperties": false
+      },
+      "UpdateStatus": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "running",
+              "succeeded",
+              "failed",
+              "interrupted"
+            ]
+          },
+          "startedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "finishedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "by": {
+            "type": "string",
+            "enum": [
+              "cli",
+              "page"
+            ]
+          },
+          "pid": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "startedAt",
+          "by",
+          "pid"
+        ],
+        "additionalProperties": false
+      },
+      "UpdatesView": {
+        "type": "object",
+        "properties": {
+          "commit": {
+            "type": "string"
+          },
+          "built": {
+            "type": "string"
+          },
+          "upstream": {
+            "type": "string"
+          },
+          "behind": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "fetchedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "available": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeEntry"
+            }
+          },
+          "installed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeEntry"
+            }
+          },
+          "unlisted": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "repoUrl": {
+            "type": "string"
+          },
+          "blocked": {
+            "type": "string"
+          },
+          "update": {
+            "$ref": "#/components/schemas/UpdateStatus"
+          },
+          "fetchFailed": {
+            "type": "boolean"
+          },
+          "log": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "behind",
+          "available",
+          "installed",
+          "unlisted",
+          "log"
+        ],
+        "additionalProperties": false
+      },
+      "WebAuthnOptions": {
+        "type": "object",
+        "propertyNames": {
+          "type": "string"
+        },
+        "additionalProperties": {},
+        "description": "PublicKeyCredentialCreationOptionsJSON or PublicKeyCredentialRequestOptionsJSON"
+      },
+      "WebAuthnResponse": {
+        "type": "object",
+        "propertyNames": {
+          "type": "string"
+        },
+        "additionalProperties": {}
+      }
+    }
+  }
+}

@@ -1,4 +1,5 @@
 import type { Runner } from "../exec.js";
+import { parseServeStatus, type ServeStatus } from "./serve.js";
 
 /** The Tailscale CLI: on PATH, or inside the Mac app. */
 const CANDIDATES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
@@ -26,11 +27,12 @@ export class Tailscale {
 
   constructor(private readonly run: Runner) {}
 
-  private async exec(args: readonly string[], timeoutMs: number): Promise<string> {
+  /** `closeStdin`: a change that would prompt (it should never) reads end-of-file and fails instead of waiting. */
+  private async exec(args: readonly string[], timeoutMs: number, closeStdin = false): Promise<string> {
     const tried = this.binary !== undefined ? [this.binary] : CANDIDATES;
     let last = "";
     for (const program of tried) {
-      const result = await this.run(program, args, { timeoutMs });
+      const result = await this.run(program, args, { timeoutMs, ...(closeStdin ? { input: "" } : {}) });
       if (result.code === 127) {
         last = `${program}: not found`;
         continue;
@@ -62,6 +64,25 @@ export class Tailscale {
       Node?: { Tags?: string[] };
     };
     return { login: info.UserProfile?.LoginName ?? "", tagged: (info.Node?.Tags ?? []).length > 0 };
+  }
+
+  /** The node's whole serve config: read before every change, so nothing of the owner's is overwritten. */
+  async serveStatus(): Promise<ServeStatus> {
+    return parseServeStatus(await this.exec(["serve", "status", "--json"], 10_000));
+  }
+
+  /**
+   * Adds one HTTPS route for `/` on `port` to `backend`, in the background.
+   * Only ever called for a port the serve config showed free: Klyro never
+   * replaces a route, never resets the config, and never turns on funnel.
+   */
+  async serveAdd(port: number, backend: string): Promise<void> {
+    await this.exec(["serve", "--bg", `--https=${port}`, backend], 30_000, true);
+  }
+
+  /** Removes the `/` route on `port`; called only when it is exactly the route Klyro added. */
+  async serveRemove(port: number): Promise<void> {
+    await this.exec(["serve", `--https=${port}`, "off"], 30_000, true);
   }
 }
 

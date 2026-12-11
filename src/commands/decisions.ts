@@ -5,7 +5,8 @@ import { Tailscale } from "../remote/tailscale.js";
 import { startRemoteServer } from "../web/remote.js";
 import { systemClock } from "../clock.js";
 import { loadConfig } from "../config.js";
-import { type ContextDeps, createInbox, createWebViews, rolesSource, settingsService, updatesService } from "../context.js";
+import { type ContextDeps, createInbox, createWebViews, enrollmentStore, eventBus, rolesSource, serveRecordStore, settingsService, trackRegistry, updatesService } from "../context.js";
+import { LiveFeed } from "../web/feed.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
 import { startInboxServer } from "../web/server.js";
@@ -132,37 +133,39 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
     .description("Serve the web app (Now, Decisions, Shipped, Settings) on http://localhost:<port>; the scheduled job runs this")
     .option("--port <port>", "override inbox.port")
     .action(async (options: { port?: string }) => {
-      const { inbox: box, passkeys, config } = await createInbox(deps);
+      const { inbox: box, passkeys, remoteKeys, config } = await createInbox(deps);
       const port = options.port !== undefined ? Number(options.port) : config.inbox.port;
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("--port must be a port number");
+      const clock = deps.clock ?? systemClock;
       const views = createWebViews(deps, box.store);
-      const running = await startInboxServer({
-        inbox: box,
-        passkeys,
-        clock: deps.clock ?? systemClock,
-        port,
-        views,
-        settings: settingsService(deps),
-        updates: updatesService(deps),
-        roles: rolesSource(deps, passkeys),
-      });
+      const updates = updatesService(deps);
+      const settings = settingsService(deps);
+      // One feed for both pages: it reads the files only while a client listens.
+      const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, log: print });
+      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed });
       print(`Serving Klyro's web app at ${running.url}`);
-      // The remote settings are read again on every tick, so `klyro remote setup`
-      // and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.
+      // The remote settings and the serve record are read again on every tick, so
+      // `klyro remote setup` and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.
       const tailscale = new Tailscale(deps.run);
+      const records = serveRecordStore(deps);
       const remote = new RemoteAccess({
         settings: async () => (await loadConfig(deps.paths.configFile)).config.remote,
-        tailscale,
+        record: () => records.read(),
         log: print,
-        start: (self, settings) =>
+        start: (record, login) =>
           startRemoteServer({
             inbox: box,
             views,
-            clock: deps.clock ?? systemClock,
-            address: self.ipv4,
-            port: settings.port,
-            hosts: [...(self.dnsName !== "" ? [self.dnsName] : []), self.ipv4],
-            login: settings.login,
+            settings,
+            updates,
+            remoteKeys,
+            enrollment: enrollmentStore(deps),
+            feed,
+            clock,
+            port: Number(new URL(record.backend).port),
+            host: record.host,
+            httpsPort: record.port,
+            login,
             whois: (ip) => tailscale.whois(ip),
             log: print,
           }),
@@ -178,6 +181,7 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       clearInterval(timer);
       await ticking;
       await remote.stop();
+      feed.close();
       await running.close();
     });
 

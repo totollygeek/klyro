@@ -143,10 +143,10 @@ function pathReason(raw: string, context: GuardContext): string | undefined {
   if (CREDENTIAL_SEGMENT.test(path)) return CREDENTIAL_REASON;
   const atHome = home !== undefined && isAbsolute(path) ? resolve(path) : undefined;
   if (atHome !== undefined && home !== undefined && relative(home, atHome).match(HOME_CREDENTIAL) !== null) return CREDENTIAL_REASON;
-  if (/(?:^|\/)klyro\/(?:decisions(?:\/|$)|passkey\.json$)/.test(path)) return CREDENTIAL_REASON;
+  if (/(?:^|\/)klyro\/(?:decisions(?:\/|$)|passkey\.json$|remote-(?:keys|enroll)\.json$)/.test(path)) return CREDENTIAL_REASON;
   if (context.stateDir !== undefined && isAbsolute(path)) {
     const inState = relative(context.stateDir, resolve(path));
-    if (/^(?:decisions(?:\/|$)|passkey\.json$)/.test(inState)) return CREDENTIAL_REASON;
+    if (/^(?:decisions(?:\/|$)|passkey\.json$|remote-(?:keys|enroll)\.json$)/.test(inState)) return CREDENTIAL_REASON;
   }
   const name = path.split("/").at(-1) ?? "";
   if (context.root !== undefined && ENV_FILE.test(name) && !/[*?$`]/.test(path)) {
@@ -192,6 +192,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}klyro\\s+decision\\s+answer\\b`), "Only the owner answers decisions."],
   [new RegExp(`${START}klyro\\s+passkey\\b`), "The passkey is the owner's."],
   [new RegExp(`${START}(?:(?:npx|pnpm\\s+dlx|pnpm\\s+exec|yarn|bunx)\\s+)?(?:\\S*\\/)?(?:klyro|(?:\\S+\\s+)?\\S*dist\\/bin\\.js)\\s+role\\s+(?:set|prompt)\\b`), "Only the owner changes a role's settings or prompt additions, in the terminal or on the Settings page."],
+  [new RegExp(`${START}klyro\\s+remote\\s+(?:setup|off|enroll|keys)\\b`), "Remote access and its passkeys are the owner's to set up."],
   [new RegExp(`${START}gh\\s+auth\\s+(?:token\\b|status\\b.*\\s(?:--show-token|-t)(?=\\s|$))`), "A session never prints the GitHub token; gh and git use it themselves."],
   [
     new RegExp(`${GIT}(?:push\\b.*|remote\\s+(?:add|set-url)\\b.*)\\s(?:\\w[\\w+.-]*:\\/\\/(?:[^\\/\\s@]*@)?|[\\w.-]+@)(?!github\\.com[\\/:])[\\w.-]`),
@@ -211,7 +212,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
     new RegExp(`${START}(?:\\S*\\/)?claude\\b.*\\s--(?:dangerously-skip-permissions|allow-dangerously-skip-permissions|settings|setting-sources|permission-mode)(?=[\\s=]|$)`),
     "A session never starts Claude Code with its own permissions or settings: that would leave Klyro's sandbox and deny rules behind.",
   ],
-  [new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/(?:decisions\\/[^\\s/]+\\/(?:answer|challenge)|passkey)`), "Only the owner answers decisions, on the inbox page."],
+  [new RegExp(`${START}(?:curl|wget|http|xh)\\b.*\\/api\\/(?:v\\d+\\/)?(?:decisions\\/[^\\s/]+\\/(?:answer|challenge)|passkey|sign\\/|settings|updates\\/run)`), "Only the owner answers decisions and changes settings, on the inbox page."],
   [new RegExp(`${START}gh\\s+api\\b.*\\/statuses\\/`), "Klyro's quality gate statuses are set only by `klyro check report`, from a checked findings file."],
   [
     new RegExp(`${START}(?:curl|wget|http|xh)\\b.*api\\.github\\.com.*\\/statuses\\/`),

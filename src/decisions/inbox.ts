@@ -5,11 +5,14 @@ import type { TrackRegistry } from "../tracks/registry.js";
 import { BLIND_TIMEOUT_MS } from "./blind.js";
 import { type BlindPick, type Decision, needsSignature, optionLabel } from "./model.js";
 import { checkSignedAnswer, type PasskeyStore, type SignatureCheck, type Signer } from "./passkey.js";
+import type { RemoteKeyStore } from "./remote-keys.js";
 import { DecisionError, type DecisionStore } from "./store.js";
 
 export interface InboxDeps {
   readonly store: DecisionStore;
   readonly passkeys: PasskeyStore;
+  /** Passkeys registered over Tailscale; their signatures count too, each on its own origin. */
+  readonly remoteKeys?: RemoteKeyStore;
   readonly registry: Pick<TrackRegistry, "list">;
   readonly events: Pick<EventBus, "append">;
   /** Runs the second, blind pick on an important decision. */
@@ -49,6 +52,11 @@ export class Inbox {
     return this.deps.store;
   }
 
+  /** The local passkey's record; the Tailscale page reads it so a remote key never takes its id. */
+  get passkeys(): PasskeyStore {
+    return this.deps.passkeys;
+  }
+
   /** Where the owner answers. */
   get url(): string {
     return this.deps.url;
@@ -81,7 +89,7 @@ export class Inbox {
         ? { ...stored, blindPick: { state: "failed", error: "the second pick was cut off before it finished" } }
         : stored;
     const required = needsSignature(decision, await this.requireSignature(decision));
-    const signature = await checkSignedAnswer(decision, this.deps.passkeys);
+    const signature = await checkSignedAnswer(decision, this.deps.passkeys, this.deps.remoteKeys);
     const settled = decision.status === "answered" && (!required || signature.state === "signed");
     return { decision, needsSignature: required, signature, settled };
   }
@@ -98,7 +106,11 @@ export class Inbox {
     let signature;
     if (required) {
       if (request.assertion === undefined || signer === undefined) {
-        throw new DecisionError(`${id} asks before "${decision.posted.askFirst}"; answer it on the inbox page, where your passkey signs it: ${this.deps.url}`);
+        throw new DecisionError(
+          request.by === "remote"
+            ? `${id} asks before "${decision.posted.askFirst}"; sign the answer with a passkey registered for this page`
+            : `${id} asks before "${decision.posted.askFirst}"; answer it on the inbox page, where your passkey signs it: ${this.deps.url}`,
+        );
       }
       signature = await signer.verifyAnswer(decision, request.chosen, note, request.assertion);
     }

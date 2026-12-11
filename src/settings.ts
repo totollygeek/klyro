@@ -22,7 +22,7 @@ export interface SettingsDeps {
 }
 
 /** Where a change came from. */
-export type ChangeSource = "page" | "cli";
+export type ChangeSource = "page" | "cli" | "remote";
 
 /**
  * Changes settings and track switches for the CLI and the web page alike, so
@@ -128,7 +128,7 @@ export class SettingsService {
       if (entries.length >= limit) break;
       try {
         const parsed = JSON.parse(line) as Partial<SettingsLogEntry>;
-        if (typeof parsed.at === "string" && typeof parsed.command === "string" && (parsed.by === "page" || parsed.by === "cli")) {
+        if (typeof parsed.at === "string" && typeof parsed.command === "string" && (parsed.by === "page" || parsed.by === "cli" || parsed.by === "remote")) {
           entries.push({ at: parsed.at, by: parsed.by, command: parsed.command, ...(typeof parsed.note === "string" ? { note: parsed.note } : {}) });
         }
       } catch {

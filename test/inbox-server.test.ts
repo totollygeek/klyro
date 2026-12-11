@@ -17,6 +17,8 @@ import { SettingsService } from "../src/settings.js";
 import { pluginDir } from "../src/plugin/hooks.js";
 import { rolesView } from "../src/roles.js";
 import { WebViews } from "../src/web/views.js";
+import { LiveFeed } from "../src/web/feed.js";
+import { decisionsSchema, settingsSchema, shippedSchema } from "../src/web/schemas.js";
 import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
 import { UpdateRefused, type UpdatesService } from "../src/updates.js";
 import { sampleDecision } from "./decision-fixtures.js";
@@ -28,7 +30,7 @@ afterEach(async () => {
   for (const s of servers.splice(0)) await s.close();
 });
 
-async function serve(options: { ui?: boolean; updates?: UpdatesService } = {}) {
+async function serve(options: { ui?: boolean; updates?: UpdatesService; feed?: boolean } = {}) {
   const dir = await tempDir();
   const uiDir = join(dir, "ui");
   if (options.ui !== false) {
@@ -73,7 +75,19 @@ async function serve(options: { ui?: boolean; updates?: UpdatesService } = {}) {
     settings,
     clock,
   });
-  const server = await startInboxServer({ inbox, passkeys, clock, port: 0, views, settings, roles, uiDir, ...(options.updates !== undefined ? { updates: options.updates } : {}) });
+  const feed = options.feed === true ? new LiveFeed({ store: inbox.store, registry, events, clock, every: () => () => {} }) : undefined;
+  const server = await startInboxServer({
+    inbox,
+    passkeys,
+    clock,
+    port: 0,
+    views,
+    settings,
+    roles,
+    uiDir,
+    ...(options.updates !== undefined ? { updates: options.updates } : {}),
+    ...(feed !== undefined ? { feed } : {}),
+  });
   servers.push(server);
   const origin = `http://localhost:${server.port}`;
   const api = async (path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -376,7 +390,7 @@ describe("guard for decisions", () => {
 
   it("has no Updates routes when the server has no updates service", async () => {
     const { api } = await serve();
-    expect((await api("/api/updates")).status).toBe(405);
+    expect((await api("/api/updates")).status).toBe(404);
   });
 
   it("shows each role, sets a helper agent's model, and needs the passkey for a prompt change once one is registered", async () => {
@@ -418,3 +432,38 @@ describe("guard for decisions", () => {
     expect((await api("/api/roles/prompt", { role: "worker", text: "", assertion })).status).toBe(403);
   });
 });
+
+describe("API v1 on the localhost page", () => {
+  it("answers under /api/v1 as under /api, in the shapes the OpenAPI document gives", async () => {
+    const { api, inbox } = await serve();
+    await inbox.post(sampleDecision({ id: "cache" }));
+    const decisions = await api("/api/v1/decisions");
+    expect(decisions.status).toBe(200);
+    expect(decisionsSchema.parse(decisions.body)).toEqual((await api("/api/decisions")).body);
+    settingsSchema.parse((await api("/api/v1/settings")).body);
+    shippedSchema.parse((await api("/api/v1/shipped")).body);
+    const doc = await api("/api/v1/openapi.json");
+    expect(doc.body).toMatchObject({ openapi: "3.1.0" });
+    // Signing an action is for the Tailscale page; the localhost page changes settings as it always did.
+    expect((await api("/api/v1/sign/challenge", { action: { kind: "update" } })).status).toBe(404);
+    expect((await api("/api/v1/passkey/options", { code: "ABCDE-FGHJK" })).status).toBe(400);
+    expect((await api("/api/v1/events")).status).toBe(404);
+  });
+
+  it("streams live events as text/event-stream", async () => {
+    const { server } = await serve({ feed: true });
+    const first = await new Promise<{ status: number; type: string; text: string }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: server.port, path: "/api/v1/events", headers: { Host: `localhost:${server.port}`, "X-Klyro": "1" } }, (res) => {
+        res.setEncoding("utf8");
+        res.once("data", (chunk: string) => {
+          resolve({ status: res.statusCode ?? 0, type: String(res.headers["content-type"]), text: chunk });
+          req.destroy();
+        });
+      });
+      req.on("error", (error) => ((error as NodeJS.ErrnoException).code === "ECONNRESET" ? undefined : reject(error)));
+      req.end();
+    });
+    expect(first).toEqual({ status: 200, type: "text/event-stream; charset=utf-8", text: "retry: 5000\n\n" });
+  });
+});
+
