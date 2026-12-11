@@ -22,7 +22,7 @@ const CONFIRM: Partial<Record<SwitchKey, { value: string; text: string }>> = {
 };
 
 export function Settings() {
-  const polled = usePoll(() => api<SettingsView>("/api/settings"), 60_000, { on: ["config", "tracks", "away"] });
+  const polled = usePoll(() => api<SettingsView>("/api/settings"), 60_000, { on: ["config", "switches", "away"] });
   const [result, setResult] = useState<Result>();
   const [view, setView] = useState<SettingsView>();
   useEffect(() => setView(polled.data), [polled.data]);

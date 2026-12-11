@@ -116,12 +116,17 @@ export function updatesService(deps: ContextDeps): UpdatesService {
 /**
  * The files the live feed watches for the views whose data has no event of
  * its own (SPEC "Live updates"). One stat per path while a client listens.
+ * A folder (prompts/, reports/) is one stat because Klyro writes each file in
+ * it by renaming a temporary file into place (writeFileAtomic), which moves
+ * the folder's change time; an edit in place would not.
  */
 export function feedWatch(deps: ContextDeps): Array<{ readonly what: FeedChange; readonly paths: readonly string[] }> {
   const { configDir, configFile, stateDir } = deps.paths;
   const update = updateDir(stateDir);
   return [
-    { what: "tracks", paths: [join(configDir, "tracks.json"), join(stateDir, "clerk.json")] },
+    // The track list and its switches apart from the clerk's state, which each clerk run rewrites: Settings shows only the former.
+    { what: "switches", paths: [join(configDir, "tracks.json")] },
+    { what: "tracks", paths: [join(stateDir, "clerk.json")] },
     { what: "sessions", paths: [join(stateDir, "sessions.json")] },
     { what: "config", paths: [configFile, join(configDir, "prompts"), join(stateDir, "passkey.json"), join(stateDir, "remote-keys.json"), join(stateDir, "remote-serve.json")] },
     { what: "away", paths: [join(stateDir, "away")] },

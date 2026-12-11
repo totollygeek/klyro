@@ -33,7 +33,7 @@ export interface Polled<T> {
 }
 
 export interface PollOptions {
-  /** The stream's topics that reload the view; every event when left out. */
+  /** The stream's topics that reload the view; every event when left out, none when empty. */
   readonly on?: readonly Topic[];
   /** Polls every `everyMs` while the tab is visible even while the stream is open: for data no event reports. */
   readonly always?: boolean;
@@ -80,7 +80,8 @@ export function usePoll<T>(load: () => Promise<T>, everyMs: number, options: Pol
   }, []);
 
   useEffect(() => {
-    const wanted = topics === undefined ? undefined : new Set(topics.split(" "));
+    // An empty list wants no topic: dropping the "" that splitting "" gives leaves an empty set.
+    const wanted = topics === undefined ? undefined : new Set(topics.split(" ").filter((t) => t !== ""));
     // A reload put off while the tab was hidden or the owner was busy.
     let pending = false;
     const soon = () => {

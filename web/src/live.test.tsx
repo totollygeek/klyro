@@ -83,7 +83,7 @@ describe("every view is live without a click", () => {
     { view: "/decisions", path: "/api/decisions", event: { type: "decision" }, other: { type: "merged" } },
     { view: "/shipped", path: "/api/shipped", event: { type: "merged" }, other: { type: "decision" } },
     { view: "/settings", path: "/api/settings", event: changed("config"), other: { type: "merged" } },
-    { view: "/settings", path: "/api/settings", event: changed("tracks"), other: changed("improve") },
+    { view: "/settings", path: "/api/settings", event: changed("switches"), other: changed("tracks") },
     { view: "/settings", path: "/api/roles", event: changed("config"), other: changed("tracks") },
     { view: "/settings", path: "/api/admin/config", event: changed("config"), other: { type: "session" } },
     { view: "/settings", path: "/api/admin/remote", event: changed("config"), other: { type: "session" } },

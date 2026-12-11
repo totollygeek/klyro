@@ -1,10 +1,10 @@
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Clock } from "./clock.js";
 import type { DecisionStore } from "./decisions/store.js";
 import type { EventBus, KlyroEvent } from "./events/bus.js";
 import type { FrictionEntry, FrictionLog } from "./friction.js";
-import { ensurePrivateDir } from "./fsutil.js";
+import { ensurePrivateDir, writeFileAtomic } from "./fsutil.js";
 import { localDate } from "./snapshot.js";
 import type { TrackRegistry } from "./tracks/registry.js";
 import { describeRun, type TriageRun } from "./triage-cost.js";
@@ -205,6 +205,7 @@ export async function writeScorecard(deps: ScorecardDeps, options: { days?: numb
   const text = lines.join("\n");
   await ensurePrivateDir(dir);
   const file = join(dir, `scorecard-${date}.md`);
-  await writeFile(file, text, { mode: 0o600 });
+  // A rename, so the feed's one stat of reports/ sees a rewrite of the same day's card too.
+  await writeFileAtomic(file, text, 0o600);
   return { file, text };
 }

@@ -322,7 +322,7 @@ export interface SessionsResponse {
 }
 
 /** What the live stream's `changed` event names: data a view shows that has no event of its own (SPEC "Live updates"). */
-export const FEED_CHANGES = ["tracks", "sessions", "config", "away", "updates", "improve"] as const;
+export const FEED_CHANGES = ["tracks", "switches", "sessions", "config", "away", "updates", "improve"] as const;
 export type FeedChange = (typeof FEED_CHANGES)[number];
 
 /** What a changelog entry says a PR did. */
