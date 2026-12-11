@@ -130,9 +130,23 @@ function Row({ label, htmlFor, change, onSave, children }: { label: string; html
   );
 }
 
-function TextSetting({ label, configKey, current, type = "text", apply }: { label: string; configKey: WebConfigKey; current: string; type?: string; apply: Apply }) {
+/**
+ * A field's draft, reset to the saved value only when that value changes.
+ * The reset happens during render, not in an effect: an effect can run after the
+ * owner has already typed, and would wipe the draft back to the saved value.
+ */
+function useDraft(current: string): [string, (value: string) => void] {
   const [draft, setDraft] = useState(current);
-  useEffect(() => setDraft(current), [current]);
+  const [seen, setSeen] = useState(current);
+  if (seen !== current) {
+    setSeen(current);
+    setDraft(current);
+  }
+  return [draft, setDraft];
+}
+
+function TextSetting({ label, configKey, current, type = "text", apply }: { label: string; configKey: WebConfigKey; current: string; type?: string; apply: Apply }) {
+  const [draft, setDraft] = useDraft(current);
   const id = `setting-${configKey}`;
   const change: SettingsChange | undefined = draft !== current ? { kind: "config", key: configKey, value: draft.trim() } : undefined;
   return (
@@ -147,14 +161,16 @@ function AwayHours({ current, apply }: { current: WebSettings["awayHours"]; appl
   const [start, setStart] = useState(current?.start ?? "23:00");
   const [end, setEnd] = useState(current?.end ?? "07:00");
   // Plain values, not the object: a poll brings a new object with the same hours, which must not wipe a draft.
-  const isOn = current !== null;
-  const curStart = current?.start;
-  const curEnd = current?.end;
-  useEffect(() => {
-    setOn(isOn);
-    if (curStart !== undefined) setStart(curStart);
-    if (curEnd !== undefined) setEnd(curEnd);
-  }, [isOn, curStart, curEnd]);
+  const saved = current === null ? "null" : `${current.start}-${current.end}`;
+  const [seen, setSeen] = useState(saved);
+  if (seen !== saved) {
+    setSeen(saved);
+    setOn(current !== null);
+    if (current !== null) {
+      setStart(current.start);
+      setEnd(current.end);
+    }
+  }
   const value = on ? JSON.stringify({ start, end }) : "null";
   const currentValue = current === null ? "null" : JSON.stringify(current);
   const change: SettingsChange | undefined = value !== currentValue ? { kind: "config", key: "awayHours", value } : undefined;
@@ -171,10 +187,8 @@ function AwayHours({ current, apply }: { current: WebSettings["awayHours"]; appl
 }
 
 function RoleSettings({ role, values, apply }: { role: "manager" | "worker"; values: WebSettings["manager"]; apply: Apply }) {
-  const [model, setModel] = useState(values.model ?? "");
-  const [effort, setEffort] = useState(values.effort ?? "");
-  useEffect(() => setModel(values.model ?? ""), [values.model]);
-  useEffect(() => setEffort(values.effort ?? ""), [values.effort]);
+  const [model, setModel] = useDraft(values.model ?? "");
+  const [effort, setEffort] = useDraft(values.effort ?? "");
   const modelChange: SettingsChange | undefined =
     model.trim() !== (values.model ?? "") ? { kind: "config", key: `sessions.${role}.model`, value: model.trim() === "" ? "null" : model.trim() } : undefined;
   const effortChange: SettingsChange | undefined =
@@ -200,8 +214,7 @@ function RoleSettings({ role, values, apply }: { role: "manager" | "worker"; val
 }
 
 function TrackRow({ track, switches, apply }: { track: string; switches: SwitchValues; apply: Apply }) {
-  const [floor, setFloor] = useState(String(switches.readyFloor));
-  useEffect(() => setFloor(String(switches.readyFloor)), [switches.readyFloor]);
+  const [floor, setFloor] = useDraft(String(switches.readyFloor));
   const toggle = (name: Exclude<SwitchKey, "readyFloor">, checked: boolean) => {
     const value = String(checked);
     const ask = CONFIRM[name];
