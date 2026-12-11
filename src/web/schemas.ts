@@ -305,7 +305,6 @@ export const registeredSchema = z.strictObject({ registered: z.literal(true) }).
 
 // ---- compile-time checks: each answer schema describes the type the server sends ----
 
-export type { Mutable } from "./schema-checks.js";
 export type SchemaChecks = [
   Assert<Matches<z.infer<typeof nowSchema>, NowView>>,
   Assert<Matches<z.infer<typeof shippedSchema>, ShippedView>>,

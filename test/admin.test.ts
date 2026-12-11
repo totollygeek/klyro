@@ -432,8 +432,9 @@ describe("remote access", () => {
     await s.records.save({ host: HOST, port: 8443, backend: "http://127.0.0.1:6780", adopted: false, addedAt: new Date(0).toISOString() });
     await writeFile(s.configFile, JSON.stringify({ timeZone: "UTC", remote: { enabled: true, login: "owner@example.com" } }));
     // With no passkey, a session that reaches the page still cannot make a code.
+    // 409 like the other signed admin routes: register a passkey first.
     const none = await s.api("/api/admin/remote/enroll", {});
-    expect(none.status).toBe(403);
+    expect(none.status).toBe(409);
     expect(none.body.error).toContain("passkey");
     const key = await s.register();
     expect((await s.api("/api/admin/remote/enroll", {})).status).toBe(403);

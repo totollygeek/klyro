@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Mutable } from "./schemas.js";
+import type { Mutable } from "./schema-checks.js";
 import { webauthnOptionsSchema } from "./schemas.js";
 import {
   type ActionResult,

@@ -511,8 +511,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     // A code lets a device sign as the owner, so it is always signed: a session that reaches this page cannot make one.
     postRemoteEnroll: async ({ body }) => {
       const { assertion } = body as z.infer<typeof signedBody>;
-      if (!(await deps.signer.registered())) throw new SignatureError("register this page's passkey first, on the Decisions page: an enrollment code needs your passkey");
-      await signed({ kind: "admin", action: { id: "remote-enroll" } }, assertion, "an enrollment code");
+      await signedAdmin({ kind: "admin", action: { id: "remote-enroll" } }, assertion, "an enrollment code");
       const enrolled = await refused(() => admin.enroll());
       return { command: adminCommand({ id: "remote-enroll" }), ...enrolled, remote: await admin.remote(localUrl) };
     },
