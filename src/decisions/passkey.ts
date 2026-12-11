@@ -232,7 +232,7 @@ export class Signer {
    */
   async registrationOptions(): Promise<PublicKeyCredentialCreationOptionsJSON> {
     const existing = await this.keys();
-    if (this.local && existing.length > 0) throw new SignatureError("a passkey is already registered; replace or remove it in Settings first");
+    if (this.local && existing.length > 0) throw new SignatureError("a passkey is already registered; replace it in Settings, or remove it with `klyro passkey remove` in a terminal");
     if (!this.local && (await this.deps.remoteKeys?.list() ?? []).length >= MAX_REMOTE_KEYS) {
       throw new SignatureError(`at most ${MAX_REMOTE_KEYS} remote passkeys; remove one on Klyro's local Settings page first`);
     }

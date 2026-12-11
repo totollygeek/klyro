@@ -1232,19 +1232,6 @@
             "properties": {
               "id": {
                 "type": "string",
-                "const": "passkey-remove"
-              }
-            },
-            "required": [
-              "id"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
                 "const": "passkey-replace"
               }
             },

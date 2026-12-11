@@ -465,6 +465,10 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     getConfig: async () => admin.config(await deps.signer.registered()),
     postConfig: async ({ body }) => {
       const { key, value, assertion } = body as z.infer<typeof configSetBody>;
+      // Only a key the page lists: a parent such as `sessions` would replace signed keys under it in one write.
+      const field = (await admin.config(false)).fields.find((f) => f.key === key);
+      if (field === undefined) throw new HttpError(400, `${key} is not a setting this page changes; pick one from the list`);
+      if (field.readOnly !== undefined) throw new HttpError(400, `${key}: ${field.readOnly}`);
       if (configChangeSigned(key)) await signed({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
       const result = await deps.settings.setConfig(key, value, "page");
       return { command: result.command, config: await admin.config(await deps.signer.registered()) };
@@ -482,8 +486,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
       const command = adminCommand(action);
       await signed({ kind: "admin", action }, assertion, command);
       let lines: string[];
-      if (action.id === "passkey-remove") lines = await admin.removePasskey();
-      else if (action.id === "remote-setup") lines = await refused(() => admin.remoteSetup(action.httpsPort));
+      if (action.id === "remote-setup") lines = await refused(() => admin.remoteSetup(action.httpsPort));
       else if (action.id === "remote-off") lines = await refused(() => admin.remoteOff());
       else lines = await refused(() => admin.removeRemoteKey(action.key));
       return { command, lines, remote: await admin.remote(localUrl) };

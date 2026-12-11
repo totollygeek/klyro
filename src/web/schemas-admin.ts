@@ -116,7 +116,6 @@ export const remoteViewSchema = z
 /** An admin action to sign on the local page. */
 export const adminActionSchema = z
   .discriminatedUnion("id", [
-    z.strictObject({ id: z.literal("passkey-remove") }),
     z.strictObject({ id: z.literal("passkey-replace") }),
     z.strictObject({ id: z.literal("remote-setup"), httpsPort: z.number().int().min(1).max(65535).optional() }),
     z.strictObject({ id: z.literal("remote-off") }),

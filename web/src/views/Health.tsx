@@ -6,8 +6,10 @@ import { usePoll } from "../usePoll";
 
 /** Actions that ask once more: they stop things. */
 const CONFIRM: Partial<Record<HealthAction, string>> = {
+  install:
+    "Install Klyro's scheduled jobs again? The inbox job that serves this page restarts, so the page is gone for a moment. The output goes to admin/jobs.log in Klyro's state folder. If the page does not come back, run klyro install in a terminal.",
   uninstall:
-    "Remove Klyro's scheduled jobs? The runner, the clerk and the daily job stop, and so does the inbox job that serves this page, until you install them again (from a terminal: klyro install).",
+    "Remove Klyro's scheduled jobs? The runner, the clerk and the daily job stop, and so does the inbox job that serves this page, until you install them again. The output goes to admin/jobs.log in Klyro's state folder. To bring the page back, run klyro install in a terminal.",
   "janitor-run": "Clean up now? Worktrees, finished branches, session files and Docker resources nothing needs are removed; work not on GitHub is kept and listed.",
 };
 

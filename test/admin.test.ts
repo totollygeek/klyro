@@ -16,7 +16,7 @@ import { AdminService, configFields, type InProcessAction } from "../src/web/adm
 import { API_ROUTES } from "../src/web/api.js";
 import { configViewSchema, healthSchema, improveSchema, remoteViewSchema } from "../src/web/schemas-admin.js";
 import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
-import { configChangeSigned, type HealthAction } from "../src/web/shared-admin.js";
+import { configChangeSigned, type HealthAction, switchChangeSigned } from "../src/web/shared-admin.js";
 import { WebViews } from "../src/web/views.js";
 import { pluginDir } from "../src/plugin/hooks.js";
 import { FakeClock, tempDir } from "./helpers.js";
@@ -67,6 +67,7 @@ async function serve() {
   });
   const ran: string[] = [];
   const launched: Array<{ args: readonly string[]; log: string }> = [];
+  const launch = { error: undefined as string | undefined };
   const serveCalls: string[] = [];
   const records = new ServeRecordStore(join(stateDir, "remote-serve.json"));
   const remoteKeys = new RemoteKeyStore(join(stateDir, "remote-keys.json"), clock);
@@ -91,6 +92,7 @@ async function serve() {
       scorecard: action("scorecard"),
     },
     launch: async (args, log) => {
+      if (launch.error !== undefined) throw new Error(launch.error);
       launched.push({ args, log });
       await writeFile(log, "installed runner: every 15 minutes (launchd)\n", { flag: "a" });
     },
@@ -140,7 +142,7 @@ async function serve() {
     expect(options.status).toBe(200);
     return key.sign(options.body as { challenge: string });
   };
-  return { api, register, sign, dir, stateDir, configFile, passkeys, records, remoteKeys, ran, launched, serveCalls };
+  return { api, register, sign, dir, stateDir, configFile, passkeys, records, remoteKeys, ran, launched, launch, clock, serveCalls };
 }
 
 describe("admin routes", () => {
@@ -177,6 +179,31 @@ describe("Health", () => {
     expect(s.launched.map((l) => l.args)).toEqual([["install"]]);
     expect(s.launched[0]?.log).toBe(join(s.stateDir, "admin", "jobs.log"));
     expect((await s.api("/api/health/jobs")).body).toMatchObject({ run: { command: "klyro install", lines: ["installed runner: every 15 minutes (launchd)"] } });
+    expect((started.body.lines as string[]).join(" ")).toContain(`${join(s.stateDir, "admin", "jobs.log")}. If this page does not come back, run \`klyro install\``);
+  });
+
+  it("refuses a second install or uninstall within 2 minutes of the last one", async () => {
+    const s = await serve();
+    expect((await s.api("/api/health/run", { action: "install" })).body).toMatchObject({ ok: true });
+    s.clock.advance(60_000);
+    const again = await s.api("/api/health/run", { action: "uninstall" });
+    expect(again.body).toMatchObject({ ok: false, lines: [expect.stringContaining("started less than 2 minutes ago")] });
+    expect(s.launched).toHaveLength(1);
+    s.clock.advance(61_000);
+    expect((await s.api("/api/health/run", { action: "uninstall" })).body).toMatchObject({ ok: true, started: true });
+    expect(s.launched.map((l) => l.args)).toEqual([["install"], ["uninstall"]]);
+  });
+
+  it("reports a launch that fails, and leaves no started record", async () => {
+    const s = await serve();
+    s.launch.error = "systemd-run: not found";
+    const failed = await s.api("/api/health/run", { action: "install" });
+    expect(failed.body).toMatchObject({ ok: false, lines: ["`klyro install` did not start: systemd-run: not found"] });
+    expect(failed.body).not.toHaveProperty("started");
+    expect((await s.api("/api/health/jobs")).body).toEqual({});
+    // Nothing started, so a retry is not held back.
+    s.launch.error = undefined;
+    expect((await s.api("/api/health/run", { action: "install" })).body).toMatchObject({ ok: true, started: true });
   });
 });
 
@@ -221,10 +248,33 @@ describe("All settings", () => {
   });
 
   it("marks the keys that weaken a safety check", () => {
-    for (const key of ["remote.enabled", "remote.login", "sessions.sandbox.enabled", "sessions.sandbox.writable", "sessions.network.allow", "qualityGate.semgrepConfig", "sessions.permissionMode", "sessions.plugin", "sessions.claude"]) {
+    for (const key of [
+      "remote.enabled",
+      "remote.login",
+      "sessions.sandbox.enabled",
+      "sessions.sandbox.writable",
+      "sessions.network.allow",
+      "qualityGate.semgrepConfig",
+      "sessions.permissionMode",
+      "sessions.plugin",
+      "sessions.claude",
+      "janitor.disposableIgnored",
+      "selfImprovement.repo",
+      // A parent holds signed keys: setting it whole would replace them.
+      "sessions",
+      "sessions.sandbox",
+      "sessions.network",
+      "remote",
+      "qualityGate",
+      "janitor",
+      "selfImprovement",
+    ]) {
       expect(configChangeSigned(key), key).toBe(true);
     }
-    for (const key of ["maxWorkingSessions", "janitor.enabled", "sessions.manager.model", "sessions.pluginX"]) expect(configChangeSigned(key), key).toBe(false);
+    for (const key of ["maxWorkingSessions", "janitor.enabled", "sessions.manager.model", "sessions.pluginX", "sessions.sandboxX", "remoteX"]) expect(configChangeSigned(key), key).toBe(false);
+    // Every signed key is a key the page lists.
+    const keys = new Set(configFields(parseConfig({}), {}).map((f) => f.key));
+    for (const key of ["janitor.disposableIgnored", "selfImprovement.repo", "sessions.permissionMode", "sessions.plugin", "sessions.claude"]) expect(keys.has(key), key).toBe(true);
   });
 
   it("changes any key through the settings service, and shows where config and state live", async () => {
@@ -237,6 +287,33 @@ describe("All settings", () => {
     expect(await readFile(join(s.stateDir, "settings.log"), "utf8")).toContain('"by":"page","command":"klyro config set janitor.intervalMinutes 120"');
     expect((await s.api("/api/admin/config", { key: "janitor.intervalMinutes", value: "1" })).status).toBe(400);
     expect((await s.api("/api/admin/config", { key: "nope", value: "1" })).status).toBe(400);
+    // Roles edits the agents; this page does not.
+    expect((await s.api("/api/admin/config", { key: "sessions.agents", value: "{}" })).status).toBe(400);
+  });
+
+  it("refuses a parent key, signed or not, so a whole object cannot replace a signed key under it", async () => {
+    const s = await serve();
+    const key = await s.register();
+    const values: Record<string, string> = {
+      sessions: '{"sandbox":{"enabled":false}}',
+      "sessions.sandbox": '{"enabled":false}',
+      "sessions.network": '{"allow":["*"]}',
+      remote: '{"enabled":true}',
+      qualityGate: '{"requiredScanners":[]}',
+    };
+    for (const [name, value] of Object.entries(values)) {
+      expect((await s.api("/api/admin/config", { key: name, value })).status, name).toBe(400);
+      const assertion = await s.sign(key, { kind: "config", key: name, value });
+      expect((await s.api("/api/admin/config", { key: name, value, assertion })).status, name).toBe(400);
+    }
+    expect(JSON.parse(await readFile(s.configFile, "utf8"))).not.toHaveProperty("sessions");
+  });
+
+  it("signs the newly signed keys once a passkey exists", async () => {
+    const s = await serve();
+    await s.register();
+    expect((await s.api("/api/admin/config", { key: "janitor.disposableIgnored", value: '["*"]' })).status).toBe(403);
+    expect((await s.api("/api/admin/config", { key: "selfImprovement.repo", value: '"o/other"' })).status).toBe(403);
   });
 
   it("refuses a key that weakens a safety check unsigned once a passkey exists, and takes it signed for that exact value", async () => {
@@ -265,6 +342,14 @@ describe("All settings", () => {
     expect((await s.api("/api/settings", off)).status).toBe(403);
     expect((await s.api("/api/settings", { ...off, name: "qualityGate" })).status).toBe(403);
     expect((await s.api("/api/settings", { ...off, assertion: await s.sign(key, off) })).status).toBe(200);
+    // Text that parses to false, as the registry parses it, is the same change.
+    for (const value of [" false", "false\n", "\tfalse "]) {
+      expect((await s.api("/api/settings", { ...off, value })).status, JSON.stringify(value)).toBe(403);
+      expect((await s.api("/api/settings", { ...off, name: "qualityGate", value })).status, JSON.stringify(value)).toBe(403);
+    }
+    expect(switchChangeSigned("requireSignature", " false")).toBe(true);
+    expect(switchChangeSigned("requireSignature", '"false"')).toBe(false);
+    expect(switchChangeSigned("paused", "false")).toBe(false);
     // Turning it back on, or another switch, needs nothing.
     expect((await s.api("/api/settings", { ...off, value: "true" })).status).toBe(200);
     expect((await s.api("/api/settings", { ...off, name: "paused", value: "true" })).status).toBe(200);
@@ -272,17 +357,12 @@ describe("All settings", () => {
 });
 
 describe("passkey", () => {
-  it("is removed only with its own signature", async () => {
+  it("is not removed from the page: `klyro passkey remove` in a terminal is the way back", async () => {
     const s = await serve();
     const key = await s.register();
-    expect((await s.api("/api/admin/action", { action: { id: "passkey-remove" } })).status).toBe(403);
     const forOff = await s.sign(key, { kind: "admin", action: { id: "remote-off" } });
-    expect((await s.api("/api/admin/action", { action: { id: "passkey-remove" }, assertion: forOff })).status).toBe(403);
+    expect((await s.api("/api/admin/action", { action: { id: "passkey-remove" }, assertion: forOff })).status).toBe(400);
     expect(await s.passkeys.read()).toBeDefined();
-    const assertion = await s.sign(key, { kind: "admin", action: { id: "passkey-remove" } });
-    const removed = await s.api("/api/admin/action", { action: { id: "passkey-remove" }, assertion });
-    expect(removed.body).toMatchObject({ command: "klyro passkey remove", lines: [expect.stringContaining("Removed the passkey")] });
-    expect(await s.passkeys.read()).toBeUndefined();
   });
 
   it("is replaced by signing with the current one, then registering the new one", async () => {
@@ -299,8 +379,8 @@ describe("passkey", () => {
     expect(registered.status).toBe(200);
     expect((await s.passkeys.read())?.id).toBe(next.id);
     // The old key no longer signs.
-    const options = await s.api("/api/admin/sign", { action: { kind: "admin", action: { id: "passkey-remove" } } });
-    expect((await s.api("/api/admin/action", { action: { id: "passkey-remove" }, assertion: old.sign(options.body as { challenge: string }) })).status).toBe(403);
+    const options = await s.api("/api/admin/sign", { action: { kind: "admin", action: { id: "remote-off" } } });
+    expect((await s.api("/api/admin/action", { action: { id: "remote-off" }, assertion: old.sign(options.body as { challenge: string }) })).status).toBe(403);
   });
 });
 

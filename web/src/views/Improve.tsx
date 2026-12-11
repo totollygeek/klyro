@@ -191,31 +191,78 @@ function Friction({ row }: { row: FrictionRow }) {
 }
 
 /** The scorecard's markdown as headings, lists and paragraphs; no HTML from the file is ever used. */
+/** `**bold**` spans as React nodes; the rest stays text. */
+function inline(text: string): ReactNode[] {
+  return text.split(/\*\*(.+?)\*\*/).map((part, i) => (i % 2 === 1 ? <strong key={i}>{part}</strong> : part));
+}
+
+/** The cells of a `| a | b |` row. */
+function cells(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, "")
+    .replace(/\|$/, "")
+    .split("|")
+    .map((c) => c.trim());
+}
+
 export function Markdown({ text }: { text: string }) {
   const blocks: ReactNode[] = [];
   let list: string[] = [];
+  let rows: string[] = [];
   const flush = () => {
-    if (list.length === 0) return;
-    const items = list;
-    list = [];
-    blocks.push(
-      <ul key={blocks.length}>
-        {items.map((item, i) => (
-          <li key={i}>{item}</li>
-        ))}
-      </ul>,
-    );
+    if (list.length > 0) {
+      const items = list;
+      list = [];
+      blocks.push(
+        <ul key={blocks.length}>
+          {items.map((item, i) => (
+            <li key={i}>{inline(item)}</li>
+          ))}
+        </ul>,
+      );
+    }
+    if (rows.length > 0) {
+      const [head = [], ...body] = rows.filter((r) => !/^\|?\s*:?-{2,}/.test(r.trim())).map(cells);
+      rows = [];
+      blocks.push(
+        <table key={blocks.length}>
+          <thead>
+            <tr>
+              {head.map((c, i) => (
+                <th key={i}>{inline(c)}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {body.map((row, r) => (
+              <tr key={r}>
+                {row.map((c, i) => (
+                  <td key={i}>{inline(c)}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>,
+      );
+    }
   };
   for (const line of text.split("\n")) {
+    if (line.trim().startsWith("|")) {
+      if (list.length > 0) flush();
+      rows.push(line);
+      continue;
+    }
     const heading = /^(#{1,4})\s+(.*)$/.exec(line);
     const item = /^\s*[-*]\s+(.*)$/.exec(line);
     if (item !== null) {
+      if (rows.length > 0) flush();
       list.push(item[1] ?? "");
       continue;
     }
     flush();
-    if (heading !== null) blocks.push(<h3 key={blocks.length}>{heading[2]}</h3>);
-    else if (line.trim() !== "") blocks.push(<p key={blocks.length}>{line}</p>);
+    if (heading !== null) blocks.push(<h3 key={blocks.length}>{inline(heading[2] ?? "")}</h3>);
+    else if (line.trim() !== "") blocks.push(<p key={blocks.length}>{inline(line)}</p>);
   }
   flush();
   return <>{blocks}</>;

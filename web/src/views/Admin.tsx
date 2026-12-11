@@ -260,18 +260,6 @@ function PasskeySection({ remote, reload }: { remote: RemoteView | undefined; re
     await reload();
   };
 
-  const remove = async () => {
-    if (!confirm("Remove your passkey? Answers it signed stop counting as signed, and risky answers cannot be signed until you register another.")) return;
-    try {
-      const assertion = await signChange({ kind: "admin", action: { id: "passkey-remove" } });
-      const answer = await api<{ command: string; lines: string[] }>("/api/admin/action", { action: { id: "passkey-remove" }, assertion });
-      setResult({ text: `Ran: ${answer.command}. ${answer.lines.join(" ")}`, error: false });
-    } catch (e) {
-      setResult({ text: `Not removed: ${(e as Error).message}`, error: true });
-    }
-    await reload();
-  };
-
   return (
     <section aria-labelledby="passkey">
       <h2 id="passkey">Passkey</h2>
@@ -288,10 +276,9 @@ function PasskeySection({ remote, reload }: { remote: RemoteView | undefined; re
               <button type="button" onClick={() => void replace()}>
                 Replace
               </button>
-              <button type="button" className="secondary" onClick={() => void remove()}>
-                Remove
-              </button>
-              <code className="command">{adminCommand({ id: "passkey-remove" })}</code>
+            </p>
+            <p className="muted">
+              Lost the passkey? Remove it in a terminal with <code>klyro passkey remove</code>, then register a new one here.
             </p>
           </>
         ) : (

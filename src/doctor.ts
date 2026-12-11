@@ -13,7 +13,7 @@ import { trackKey } from "./tracks/service.js";
 import { createGitHubClient, fetchViewer, type GitHubClientOptions } from "./github/client.js";
 import { resolveToken } from "./github/token.js";
 import type { Env, KlyroPaths } from "./paths.js";
-import { JOBS, LINGER_HINT } from "./install.js";
+import { JOBS } from "./install.js";
 import { detectPlatform } from "./platform/index.js";
 import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from "./snapshot.js";
 import { readBuildStamp, short } from "./update.js";
@@ -131,7 +131,8 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
         warnings.push(failing.map((s) => `${s.name} last exited ${s.lastExitCode}`).join(", ") + `; see ${deps.paths.logsDir}`);
       }
       if (scheduler.survivesLogout !== undefined && !(await scheduler.survivesLogout())) {
-        warnings.push(LINGER_HINT.replace(/^warning: /, ""));
+        // The command itself is the fix below, so the detail does not repeat it.
+        warnings.push("these jobs stop when you log out, and after a reboot.");
         fixes.push({ kind: "command", command: "loginctl enable-linger $USER", why: "systemd's own setting for your user; it may ask for your password, so only you can run it" });
       }
       if (warnings.length > 0) return { status: "warn", detail: warnings.join(" "), ...(fixes.length > 0 ? { fixes } : {}) };
@@ -492,5 +493,5 @@ export function formatReport(results: readonly CheckResult[]): string {
 /** A check's fixes as the terminal shows them: the commands to run. */
 export function fixText(fixes: readonly CheckFix[] | undefined): string {
   if (fixes === undefined || fixes.length === 0) return "";
-  return `; run ${fixes.map((f) => `\`${f.command}\``).join(" or ")}`;
+  return `; run ${fixes.map((f) => `\`${f.command}\``).join(" and ")}`;
 }

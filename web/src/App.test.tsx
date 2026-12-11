@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DecisionViewJson, NowView, RolesView, SettingsView, UpdatesView } from "../../src/web/shared";
 import type { ConfigView, HealthView, RemoteView } from "../../src/web/shared-admin";
 import { App, isRemote, viewFor } from "./App";
+import { Markdown } from "./views/Improve";
 
 interface Call {
   readonly path: string;
@@ -539,5 +540,17 @@ describe("Settings admin", () => {
     await act(async () => fireEvent.click(button));
     // This browser has no passkeys: the action is never sent unsigned.
     expect(calls.some((c) => c.path === "/api/admin/action")).toBe(false);
+  });
+});
+
+describe("scorecard text", () => {
+  it("shows tables and bold as elements, and markup in the text as text", () => {
+    const { container } = render(<Markdown text={"# Week **12**\n| Metric | Value |\n|---|---:|\n| merged | **3** |\n- <b>raw</b> item"} />);
+    expect(container.querySelector("h3 strong")?.textContent).toBe("12");
+    expect([...container.querySelectorAll("th")].map((c) => c.textContent)).toEqual(["Metric", "Value"]);
+    expect([...container.querySelectorAll("td")].map((c) => c.textContent)).toEqual(["merged", "3"]);
+    expect(container.querySelector("td strong")?.textContent).toBe("3");
+    expect(container.querySelector("li")?.textContent).toBe("<b>raw</b> item");
+    expect(container.querySelector("b")).toBeNull();
   });
 });

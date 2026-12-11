@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { protectionGaps } from "../src/github/protection.js";
-import { formatReport, PROTECTION_CACHE_MS, runDoctor, SANDBOX_CACHE_MS, tmuxTooOld, type DoctorDeps } from "../src/doctor.js";
+import { fixText, formatReport, PROTECTION_CACHE_MS, runDoctor, SANDBOX_CACHE_MS, tmuxTooOld, type DoctorDeps } from "../src/doctor.js";
 import { SearchCache } from "../src/github/search-cache.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { trackKey } from "../src/tracks/service.js";
@@ -80,10 +80,13 @@ describe("runDoctor", () => {
     expect(results.filter((r) => r.status !== "ok")).toEqual([]);
     expect(results.find((r) => r.name === "platform")?.detail).toBe("linux, jobs via systemd");
     linger = "no";
-    expect((await runDoctor({ ...d, home })).find((r) => r.name === "jobs")).toMatchObject({
-      status: "warn",
-      detail: expect.stringContaining("loginctl enable-linger"),
-    });
+    const jobs = (await runDoctor({ ...d, home })).find((r) => r.name === "jobs");
+    expect(jobs).toMatchObject({ status: "warn", fixes: [{ kind: "command", command: "loginctl enable-linger $USER" }] });
+    // The command is named once, in the fix, not again in the detail.
+    expect(jobs?.detail).not.toContain("loginctl");
+    expect(formatReport(jobs === undefined ? [] : [jobs]).match(/loginctl enable-linger/g)).toHaveLength(1);
+    // Every command is needed, so the terminal joins them with "and".
+    expect(fixText([{ kind: "command", command: "brew install gitleaks", why: "" }, { kind: "command", command: "brew install semgrep", why: "" }])).toBe("; run `brew install gitleaks` and `brew install semgrep`");
   });
 
   it("warns when the scheduled jobs are not installed", async () => {

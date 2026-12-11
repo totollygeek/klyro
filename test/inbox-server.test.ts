@@ -351,6 +351,14 @@ describe("guard for decisions", () => {
     // A worker asks its manager; decisions are the manager's.
     ["klyro decision wait cache", "worker"],
     ["curl -X POST -H 'X-Klyro: 1' -H 'Origin: http://localhost:6767' http://localhost:6767/api/settings -d '{}'", "manager"],
+    // The Health page and the admin sections of Settings are the owner's too.
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/config -d '{\"key\":\"sessions.sandbox.enabled\",\"value\":\"false\"}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/action -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/sign -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/passkey/replace -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/remote/enroll -d '{}'", "worker"],
+    ["xh POST localhost:6767/api/health/run action=uninstall X-Klyro:1", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/v1/health/run -d '{\"action\":\"install\"}'", "triage"],
   ])("refuses %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeDefined();
   });
@@ -360,6 +368,7 @@ describe("guard for decisions", () => {
     ["klyro decision wait cache", "manager"],
     ["klyro decision acted cache disk", "manager"],
     ["curl -s http://localhost:6767/api/decisions -H 'X-Klyro: 1'", "manager"],
+    ["curl -s http://localhost:6767/api/health", "manager"],
   ])("allows %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeUndefined();
   });

@@ -146,17 +146,40 @@ export interface ConfigView {
 }
 
 /** Config keys a change of which weakens a security check: signed with the passkey once one is registered (SPEC "Web UI"). */
-export const SIGNED_CONFIG_PREFIXES = ["remote.", "sessions.sandbox.", "sessions.network.", "qualityGate.", "sessions.permissionMode", "sessions.plugin", "sessions.claude"] as const;
+export const SIGNED_CONFIG_PREFIXES = [
+  "remote.",
+  "sessions.sandbox.",
+  "sessions.network.",
+  "qualityGate.",
+  "sessions.permissionMode",
+  "sessions.plugin",
+  "sessions.claude",
+  "janitor.disposableIgnored",
+  "selfImprovement.repo",
+] as const;
 
+/** A key is signed when it is a signed key, lies under one, or holds one (setting `sessions` whole replaces `sessions.sandbox`). */
 export function configChangeSigned(key: string): boolean {
-  return SIGNED_CONFIG_PREFIXES.some((p) => (p.endsWith(".") ? key.startsWith(p) : key === p));
+  return SIGNED_CONFIG_PREFIXES.some((p) => {
+    const base = p.endsWith(".") ? p.slice(0, -1) : p;
+    return key === base || key.startsWith(`${base}.`) || base.startsWith(`${key}.`);
+  });
 }
 
 /** Track switches whose change to this value weakens a safety check: signed once a passkey is registered. */
-export const SIGNED_SWITCHES: Readonly<Record<string, string>> = { requireSignature: "false", qualityGate: "false" };
+export const SIGNED_SWITCHES: Readonly<Record<string, unknown>> = { requireSignature: false, qualityGate: false };
+
+/** Parses a switch value the way the track registry does: JSON first, else the raw text. */
+function switchValue(value: string): unknown {
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
 
 export function switchChangeSigned(name: string, value: string): boolean {
-  return SIGNED_SWITCHES[name] === value;
+  return Object.hasOwn(SIGNED_SWITCHES, name) && SIGNED_SWITCHES[name] === switchValue(value);
 }
 
 // ---- Passkey and remote access ----
@@ -189,7 +212,6 @@ export interface RemoteView {
 
 /** An admin action the passkey signs on the local page. */
 export type AdminAction =
-  | { readonly id: "passkey-remove" }
   | { readonly id: "passkey-replace" }
   | { readonly id: "remote-setup"; readonly httpsPort?: number | undefined }
   | { readonly id: "remote-off" }
@@ -199,8 +221,6 @@ export type AdminAction =
 /** The klyro command an admin action runs, as the owner would type it. */
 export function adminCommand(action: AdminAction): string {
   switch (action.id) {
-    case "passkey-remove":
-      return "klyro passkey remove";
     case "passkey-replace":
       return "klyro passkey remove, then register a new one";
     case "remote-setup":

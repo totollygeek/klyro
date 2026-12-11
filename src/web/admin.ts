@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Clock } from "../clock.js";
@@ -49,12 +49,14 @@ export interface AdminDeps {
   readonly remote: RemoteAdminDeps;
   readonly remoteKeys: Pick<RemoteKeyStore, "list" | "remove">;
   readonly enrollment: Pick<EnrollmentStore, "issue">;
-  readonly passkeys: Pick<PasskeyStore, "read" | "remove">;
+  readonly passkeys: Pick<PasskeyStore, "read">;
 }
 
 const JOBS_DIR = "admin";
 const JOBS_FILE = "jobs.json";
 const JOBS_LOG = "jobs.log";
+/** A second install or uninstall waits this long after the last one started. */
+const JOBS_BUSY_MS = 2 * 60_000;
 const FRICTION_SHOWN = 200;
 const SCORECARD_MAX = 200_000;
 
@@ -77,13 +79,29 @@ export class AdminService {
     const command = HEALTH_COMMANDS[action];
     if (action === "install" || action === "uninstall") {
       const dir = join(this.deps.stateDir, JOBS_DIR);
-      await ensurePrivateDir(dir);
       const log = join(dir, JOBS_LOG);
+      const last = await this.jobs();
+      const since = last === undefined ? Infinity : this.deps.clock.now() - Date.parse(last.startedAt);
+      if (since >= 0 && since < JOBS_BUSY_MS) {
+        return { command, ok: false, lines: [`\`${last?.command ?? command}\` started less than 2 minutes ago; wait for it, or read ${log}.`] };
+      }
+      await ensurePrivateDir(dir);
       await writeFile(log, "", { mode: 0o600 });
-      await writeFileAtomic(join(dir, JOBS_FILE), `${JSON.stringify({ command, startedAt: new Date(this.deps.clock.now()).toISOString() })}\n`);
-      await this.deps.launch([action], log);
+      const jobs = join(dir, JOBS_FILE);
+      await writeFileAtomic(jobs, `${JSON.stringify({ command, startedAt: new Date(this.deps.clock.now()).toISOString() })}\n`);
+      try {
+        await this.deps.launch([action], log);
+      } catch (error) {
+        await rm(jobs, { force: true });
+        return { command, ok: false, lines: [`\`${command}\` did not start: ${(error as Error).message}`] };
+      }
       const note = action === "install" ? "the page reloads once the inbox job is back" : "the inbox job stops too, so this page stops answering until you install the jobs again";
-      return { command, ok: true, started: true, lines: [`Started \`${command}\`; ${note}.`] };
+      return {
+        command,
+        ok: true,
+        started: true,
+        lines: [`Started \`${command}\`; ${note}.`, `Its output goes to ${log}. If this page does not come back, run \`klyro install\` in a terminal.`],
+      };
     }
     try {
       return { command, ok: true, lines: [...(await this.deps.actions[action]())] };
@@ -161,11 +179,6 @@ export class AdminService {
   async passkey(): Promise<PasskeyStatus> {
     const key = await this.deps.passkeys.read();
     return key === undefined ? { registered: false } : { registered: true, registeredAt: key.registeredAt };
-  }
-
-  async removePasskey(): Promise<string[]> {
-    const removed = await this.deps.passkeys.remove();
-    return [removed ? "Removed the passkey. Register a new one on the Decisions page." : "No passkey was registered."];
   }
 
   async remote(localUrl: string): Promise<RemoteView> {
