@@ -267,6 +267,8 @@ Everything that differs between macOS and Linux sits behind `src/platform/`. The
 
 `klyro install` writes the units for the platform it runs on. `klyro doctor` checks them.
 
+**Setup wizard.** `./zuke setup` walks a new owner through installing Klyro in a terminal. It is a build target, not a `klyro` command, so the CLI stays the list of commands scripts and sessions call. Its steps: the tools (offering `brew install` on macOS, and `gh auth login`), the clone, `klyro` on PATH (`npm link`), the settings (time zone, session limit, a free inbox port), `klyro install`, `klyro doctor`, the passkey, a first track and its manager, and Tailscale (`klyro remote setup` and `enroll`). Each step looks at what is in place first, so a second run only does what is missing; every change goes through the `klyro` CLI, and nothing changes without the owner's yes. It refuses to run without a terminal.
+
 ### Updating
 
 The jobs run `dist/bin.js` from the owner's clone with the Node that ran `klyro install`. `klyro update` updates that clone:

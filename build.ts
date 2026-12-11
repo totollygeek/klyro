@@ -1,4 +1,4 @@
-import { assertFileExists, Build, cicd, EnvTasks, FileTasks, run, target } from "@zuke/core";
+import { assertFileExists, Build, cicd, EnvTasks, FileTasks, ProcessTasks, run, target } from "@zuke/core";
 import { GitTasks, gitInfo } from "@zuke/git";
 import { NodeTasks } from "@zuke/node";
 import { NpmTasks } from "@zuke/npm";
@@ -89,6 +89,33 @@ class KlyroBuild extends Build {
     .executes(async () => {
       await NodeTasks.run((s) => s.script("dist/bin.js").scriptArgs("--version"));
       await NodeTasks.run((s) => s.script("dist/bin.js").scriptArgs("config", "path"));
+    });
+
+  /**
+   * The setup wizard (src/setup/main.ts) for a new machine: tools, PATH,
+   * settings, scheduled jobs, doctor, passkey, a first track and Tailscale,
+   * each skipped when already in place. Run it with `./zuke setup`; it is not
+   * part of the full check. It runs through ProcessTasks, not NodeTasks:
+   * NodeTasks captures the child's stdout, and the wizard needs the terminal.
+   * Ctrl-C reaches every process on the terminal, Zuke too; the wizard
+   * handles it (it stops a program it runs, or the wizard), so Zuke's own
+   * handlers, which cancel the build and exit on a second press, are set
+   * aside while it runs.
+   */
+  setup = target()
+    .description("Set up Klyro on this machine with a step-by-step wizard (needs a terminal)")
+    .dependsOn(this.smoke)
+    .executes(async () => {
+      const zukeHandlers = process.listeners("SIGINT");
+      process.removeAllListeners("SIGINT");
+      const ignore = (): void => {};
+      process.on("SIGINT", ignore);
+      try {
+        await ProcessTasks.run(process.execPath, (s) => s.args("dist/setup/main.js"));
+      } finally {
+        process.off("SIGINT", ignore);
+        for (const handler of zukeHandlers) process.on("SIGINT", handler);
+      }
     });
 
   /**

@@ -2,7 +2,7 @@ import type { Runner } from "../exec.js";
 import { parseServeStatus, type ServeStatus } from "./serve.js";
 
 /** The Tailscale CLI: on PATH, or inside the Mac app. */
-const CANDIDATES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
+export const TAILSCALE_CANDIDATES = ["tailscale", "/Applications/Tailscale.app/Contents/MacOS/Tailscale"];
 
 export class TailscaleError extends Error {}
 
@@ -29,7 +29,7 @@ export class Tailscale {
 
   /** `closeStdin`: a change that would prompt (it should never) reads end-of-file and fails instead of waiting. */
   private async exec(args: readonly string[], timeoutMs: number, closeStdin = false): Promise<string> {
-    const tried = this.binary !== undefined ? [this.binary] : CANDIDATES;
+    const tried = this.binary !== undefined ? [this.binary] : TAILSCALE_CANDIDATES;
     let last = "";
     for (const program of tried) {
       const result = await this.run(program, args, { timeoutMs, ...(closeStdin ? { input: "" } : {}) });
