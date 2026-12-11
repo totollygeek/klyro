@@ -64,7 +64,10 @@ import type { Role } from "./registry.js";
  * then run code outside the sandbox. Git reaches GitHub only through
  * `klyro worker push` and `klyro worker fetch`, which pin the URL, the
  * protocol and the hooks. Worker deny rules (WORKER_DENY) and the plugin's
- * guard close the rest of those excluded commands' options.
+ * guard close the rest of those excluded commands' options. Worker `Edit`
+ * denies on Klyro's clones (CLONE_PROTECTED) keep the shared `.git`'s
+ * config, attributes and hooks out of a sandboxed command's reach, since
+ * Klyro runs git on that clone outside the sandbox.
  *
  * The guard hooks fail open: a hook that crashes or cannot start lets the
  * tool call run (Claude Code treats any exit other than 2 as a non-blocking
@@ -95,6 +98,27 @@ export const CREDENTIAL_PATHS: readonly string[] = [
 
 /** Files a worker may read but must never change: a token in them reaches every later build. */
 const PROTECTED_WRITES: readonly string[] = ["~/.npmrc", "~/.yarnrc.yml", "~/.gitconfig", "~/.config/git"];
+
+/**
+ * Files in the shared `.git` of Klyro's clones (`<state>/repos/<owner>/<repo>`)
+ * that a worker must not write: each can name a program (a filter, hook,
+ * fsmonitor) that git, run outside the sandbox by Klyro's janitor or
+ * worktree setup, would then start as the owner, or point git elsewhere.
+ * Objects, refs, logs, the index, HEAD and packed-refs stay writable:
+ * committing needs them.
+ */
+export const CLONE_PROTECTED: readonly string[] = [
+  "config",
+  "config.worktree",
+  "commondir",
+  "info",
+  "info/**",
+  "hooks",
+  "hooks/**",
+  "worktrees/*/config.worktree",
+  "worktrees/*/gitdir",
+  "worktrees/*/commondir",
+];
 
 /** Hosts a worker's sandboxed commands can reach: GitHub and the package registries. */
 export const DEFAULT_ALLOWED_DOMAINS: readonly string[] = [
@@ -244,6 +268,7 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     // The generated plugin copies (src/roles.ts) hold the hooks every later session runs.
     `Edit(//${trimSlash(input.stateDir)}/role-plugin/**)`,
     ...(input.role === "worker" ? WORKER_DENY : []),
+    ...(input.role === "worker" ? CLONE_PROTECTED.map((p) => `Edit(//${trimSlash(input.stateDir)}/repos/*/*/.git/${p})`) : []),
   ];
   if (!input.sandbox) return { permissions: { deny } };
   return {

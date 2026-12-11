@@ -199,7 +199,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   ],
   [
     new RegExp(`${GIT}config\\b(?=.*\\s--(?:global|system)(?=\\s|$))(?!.*\\s(?:--get\\S*|--list|-l)(?=\\s|$))`),
-    "A session never changes the owner's global git config; set what the repo needs with `git config` inside the worktree.",
+    "A session never changes the owner's global git config; pass a setting for one command with `git -c key=value` (a worker's repo config is read-only).",
   ],
   [
     new RegExp(`${START}(?:npm|pnpm|yarn)\\s+(?:config\\s+(?:set|edit|delete)|set|login|adduser|logout|token)\\b`),
