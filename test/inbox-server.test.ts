@@ -359,6 +359,21 @@ describe("guard for decisions", () => {
     ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/remote/enroll -d '{}'", "worker"],
     ["xh POST localhost:6767/api/health/run action=uninstall X-Klyro:1", "manager"],
     ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/v1/health/run -d '{\"action\":\"install\"}'", "triage"],
+    // The owner's actions on the page are the owner's too.
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tracks/add -d '{\"issue\":\"o/r#1\"}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/v1/tracks/remove -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/start -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/stop -d '{}'", "worker"],
+    ["xh POST localhost:6767/api/sessions/send session=w text=hi X-Klyro:1", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/choose -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/peek -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tickets/status -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tickets/claim -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tickets/approve-merge -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/decisions/cache/withdraw -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/jobs/runner -d '{}'", "manager"],
+    ["wget --post-data '{}' http://localhost:6767/api/jobs/clerk", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/away -d '{\"on\":true}'", "triage"],
   ])("refuses %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeDefined();
   });
@@ -369,6 +384,9 @@ describe("guard for decisions", () => {
     ["klyro decision acted cache disk", "manager"],
     ["curl -s http://localhost:6767/api/decisions -H 'X-Klyro: 1'", "manager"],
     ["curl -s http://localhost:6767/api/health", "manager"],
+    ["curl -s http://localhost:6767/api/sessions -H 'X-Klyro: 1'", "manager"],
+    ["curl -s http://localhost:6767/api/sessions/stop-1/screen -H 'X-Klyro: 1'", "manager"],
+    ["curl -s 'http://localhost:6767/api/v1/sessions/away/screen?ansi=1' -H 'X-Klyro: 1'", "worker"],
   ])("allows %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeUndefined();
   });

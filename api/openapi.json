@@ -770,6 +770,710 @@
         }
       }
     },
+    "/sessions/{name}/screen": {
+      "get": {
+        "operationId": "getSessionScreen",
+        "summary": "A session's visible screen, read-only",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          },
+          {
+            "name": "ansi",
+            "in": "query",
+            "required": false,
+            "description": "1 keeps colours and styles as ANSI escapes",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionScreen"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{name}/terminal": {
+      "get": {
+        "operationId": "getSessionTerminal",
+        "summary": "A session's live terminal as a WebSocket: its output, and keys typed into it",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "security": [],
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          },
+          {
+            "name": "Upgrade",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "websocket"
+              ]
+            }
+          },
+          {
+            "name": "Origin",
+            "in": "header",
+            "required": true,
+            "description": "The page's own origin, http://localhost:<inbox.port>",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "101": {
+            "description": "Switching Protocols. A WebSocket (RFC 6455), served only on the localhost page. The browser sends `Origin`, which must be the page's own. The first message is text, a TerminalSize, within 10 seconds; later text messages resize. Binary messages are keys typed into the session (at most 1 MiB each). The server sends the pane's history and screen, then everything the session writes, as binary messages; on a refusal it sends one text message `{\"error\": \"…\"}` and closes. Closing the socket detaches; the session keeps running."
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tracks/add": {
+      "post": {
+        "operationId": "postTrackAdd",
+        "summary": "Run a parent issue as a track (`klyro track add`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tracks/remove": {
+      "post": {
+        "operationId": "postTrackRemove",
+        "summary": "Stop running a track here (`klyro track remove`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TrackIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/start": {
+      "post": {
+        "operationId": "postSessionStart",
+        "summary": "Start a track's manager or a ticket's worker (`klyro session start`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionStartRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/stop": {
+      "post": {
+        "operationId": "postSessionStop",
+        "summary": "End a session (`klyro session stop`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionStopRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/send": {
+      "post": {
+        "operationId": "postSessionSend",
+        "summary": "Type a message into a session (`klyro session send`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionSendRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/choose": {
+      "post": {
+        "operationId": "postSessionChoose",
+        "summary": "Pick an option of the menu a session shows (`klyro session choose`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionChooseRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/peek": {
+      "post": {
+        "operationId": "postSessionPeek",
+        "summary": "The last lines of a session's screen (`klyro session peek`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionPeekRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/status": {
+      "post": {
+        "operationId": "postTicketStatus",
+        "summary": "Set a ticket's status (`klyro ticket status`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketStatusRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/claim": {
+      "post": {
+        "operationId": "postTicketClaim",
+        "summary": "Claim one ready ticket through the runner's checks and start its worker (`klyro runner --ticket`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/tickets/approve-merge": {
+      "post": {
+        "operationId": "postTicketApproveMerge",
+        "summary": "Let the clerk merge a ticket's PR on a track without signatures (`klyro ticket approve-merge`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/decisions/{id}/withdraw": {
+      "post": {
+        "operationId": "postDecisionWithdraw",
+        "summary": "Take back an open decision (`klyro decision withdraw`)",
+        "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
+        "x-klyro-remote": "allowed",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,119}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/runner": {
+      "post": {
+        "operationId": "postRunner",
+        "summary": "Run the runner now, or with peek show what it would claim (`klyro runner`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunnerRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/clerk": {
+      "post": {
+        "operationId": "postClerk",
+        "summary": "Run the clerk now, or with dryRun show what it would do (`klyro clerk`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClerkRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/away": {
+      "get": {
+        "operationId": "getAway",
+        "summary": "Whether away mode is on, and the away hours",
+        "description": "Served over Tailscale.",
+        "x-klyro-remote": "read",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AwayView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postAway",
+        "summary": "Turn away mode on or off (`klyro away on|off`); over Tailscale it must be signed",
+        "description": "Over Tailscale, refused unless `assertion` signs exactly this action (see postSignChallenge).",
+        "x-klyro-remote": "signed",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AwayRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AwayResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "operationId": "getHealth",
@@ -833,7 +1537,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ActionResult"
+                  "$ref": "#/components/schemas/HealthActionResult"
                 }
               }
             }
@@ -1186,8 +1890,8 @@
           "command": {
             "type": "string"
           },
-          "ok": {
-            "type": "boolean"
+          "text": {
+            "type": "string"
           },
           "lines": {
             "type": "array",
@@ -1195,14 +1899,16 @@
               "type": "string"
             }
           },
-          "started": {
-            "type": "boolean"
+          "screen": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
           }
         },
         "required": [
           "command",
-          "ok",
-          "lines"
+          "text"
         ],
         "additionalProperties": false
       },
@@ -1520,6 +2226,93 @@
         ],
         "additionalProperties": false
       },
+      "AwayRequest": {
+        "type": "object",
+        "properties": {
+          "on": {
+            "type": "boolean"
+          },
+          "assertion": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {},
+            "description": "A WebAuthn assertion, as JSON"
+          }
+        },
+        "required": [
+          "on"
+        ],
+        "additionalProperties": false
+      },
+      "AwayResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "away": {
+            "$ref": "#/components/schemas/AwayView"
+          }
+        },
+        "required": [
+          "command",
+          "away"
+        ],
+        "additionalProperties": false
+      },
+      "AwayView": {
+        "type": "object",
+        "properties": {
+          "away": {
+            "type": "boolean"
+          },
+          "why": {
+            "type": "string",
+            "enum": [
+              "flag",
+              "hours"
+            ]
+          },
+          "since": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "hours": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "start": {
+                    "type": "string"
+                  },
+                  "end": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "start",
+                  "end"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeZone": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "away",
+          "hours",
+          "timeZone"
+        ],
+        "additionalProperties": false
+      },
       "ChangeEntry": {
         "type": "object",
         "properties": {
@@ -1648,6 +2441,16 @@
             "additionalProperties": false
           }
         ]
+      },
+      "ClerkRequest": {
+        "type": "object",
+        "properties": {
+          "dryRun": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "ConfigField": {
         "type": "object",
@@ -2347,6 +3150,32 @@
         ],
         "additionalProperties": false
       },
+      "HealthActionResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "command",
+          "ok",
+          "lines"
+        ],
+        "additionalProperties": false
+      },
       "HealthCheck": {
         "type": "object",
         "properties": {
@@ -2394,6 +3223,12 @@
           },
           "detail": {
             "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerAction"
+            }
           }
         },
         "required": [
@@ -2547,6 +3382,12 @@
           },
           "command": {
             "type": "string"
+          },
+          "actions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OwnerAction"
+            }
           }
         },
         "required": [
@@ -2596,6 +3437,45 @@
           "tracks",
           "sessions",
           "health"
+        ],
+        "additionalProperties": false
+      },
+      "OwnerAction": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "enum": [
+              "open-terminal",
+              "peek",
+              "send",
+              "choose",
+              "stop",
+              "start-worker",
+              "start-manager",
+              "approve-merge",
+              "set-status"
+            ]
+          },
+          "label": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "issue": {
+            "type": "string"
+          },
+          "track": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label"
         ],
         "additionalProperties": false
       },
@@ -2959,6 +3839,56 @@
         ],
         "additionalProperties": false
       },
+      "RunnerRequest": {
+        "type": "object",
+        "properties": {
+          "peek": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionChooseRequest": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "option": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9
+          }
+        },
+        "required": [
+          "session",
+          "option"
+        ],
+        "additionalProperties": false
+      },
+      "SessionPeekRequest": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "lines": {
+            "default": 40,
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          }
+        },
+        "required": [
+          "session"
+        ],
+        "additionalProperties": false
+      },
       "SessionRow": {
         "type": "object",
         "properties": {
@@ -2983,6 +3913,9 @@
           },
           "activity": {
             "$ref": "#/components/schemas/Activity"
+          },
+          "track": {
+            "type": "string"
           }
         },
         "required": [
@@ -2992,6 +3925,100 @@
           "state",
           "startedAt",
           "attach"
+        ],
+        "additionalProperties": false
+      },
+      "SessionScreen": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "screen": {
+            "type": "string"
+          },
+          "ansi": {
+            "type": "boolean"
+          },
+          "at": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          }
+        },
+        "required": [
+          "name",
+          "screen",
+          "ansi",
+          "at"
+        ],
+        "additionalProperties": false
+      },
+      "SessionSendRequest": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4000
+          }
+        },
+        "required": [
+          "session",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "SessionStartRequest": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string",
+            "enum": [
+              "manager",
+              "worker"
+            ]
+          },
+          "issue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "track": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "role",
+          "issue"
+        ],
+        "additionalProperties": false
+      },
+      "SessionStopRequest": {
+        "type": "object",
+        "properties": {
+          "session": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "keepWorktree": {
+            "default": false,
+            "type": "boolean"
+          },
+          "force": {
+            "default": false,
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session"
         ],
         "additionalProperties": false
       },
@@ -3410,6 +4437,23 @@
                   "kind"
                 ],
                 "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "away"
+                  },
+                  "on": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "on"
+                ],
+                "additionalProperties": false
               }
             ]
           }
@@ -3474,6 +4518,27 @@
         ],
         "additionalProperties": false
       },
+      "TerminalSize": {
+        "type": "object",
+        "properties": {
+          "cols": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000
+          }
+        },
+        "required": [
+          "cols",
+          "rows"
+        ],
+        "additionalProperties": false,
+        "description": "Text message on the terminal WebSocket: the browser terminal's size in cells"
+      },
       "TicketCard": {
         "type": "object",
         "properties": {
@@ -3508,6 +4573,39 @@
         ],
         "additionalProperties": false
       },
+      "TicketIssueRequest": {
+        "type": "object",
+        "properties": {
+          "issue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "issue"
+        ],
+        "additionalProperties": false
+      },
+      "TicketStatusRequest": {
+        "type": "object",
+        "properties": {
+          "issue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "status": {
+            "type": "string",
+            "maxLength": 20
+          }
+        },
+        "required": [
+          "issue",
+          "status"
+        ],
+        "additionalProperties": false
+      },
       "TrackBoard": {
         "type": "object",
         "properties": {
@@ -3521,6 +4619,9 @@
             "type": "string"
           },
           "paused": {
+            "type": "boolean"
+          },
+          "requireSignature": {
             "type": "boolean"
           },
           "fresh": {
@@ -3589,8 +4690,23 @@
           "title",
           "url",
           "paused",
+          "requireSignature",
           "fresh",
           "columns"
+        ],
+        "additionalProperties": false
+      },
+      "TrackIssueRequest": {
+        "type": "object",
+        "properties": {
+          "issue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          }
+        },
+        "required": [
+          "issue"
         ],
         "additionalProperties": false
       },
@@ -3796,6 +4912,20 @@
           "type": "string"
         },
         "additionalProperties": {}
+      },
+      "WithdrawRequest": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "additionalProperties": false
       }
     }
   }
