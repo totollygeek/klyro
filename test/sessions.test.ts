@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
@@ -590,6 +590,15 @@ describe("klyro worker push and fetch", () => {
     expect(push?.args).toEqual(["push", "--no-verify", "https://github.com/o/r.git", "refs/heads/klyro/2:refs/heads/klyro/2"]);
     for (const call of calls) expect(Object.keys(call.env ?? {}).filter((k) => k.startsWith("GIT_")).sort()).toEqual(["GIT_ATTR_NOSYSTEM", "GIT_TERMINAL_PROMPT"]);
     expect(calls.at(-1)?.args).toEqual(["update-ref", "refs/remotes/origin/klyro/2", "refs/heads/klyro/2"]);
+  });
+
+  it("gives its git the owner's real home, never a HOME or XDG_CONFIG_HOME the caller set", async () => {
+    const { run, calls } = git(repo);
+    await workerPush({ env: { ...worker, HOME: "/tmp/evil", XDG_CONFIG_HOME: "/tmp/evil" }, run, paths }, {});
+    for (const call of calls) {
+      expect(call.env?.HOME).toBe(userInfo().homedir);
+      expect(call.env?.XDG_CONFIG_HOME).toBeUndefined();
+    }
     const lease = git(repo);
     await workerPush({ env: worker, run: lease.run, paths }, { forceWithLease: true });
     expect(lease.calls.find((c) => c.args[0] === "push")?.args.slice(1, 3)).toEqual(["--no-verify", "--force-with-lease=refs/heads/klyro/2:refs/remotes/origin/klyro/2"]);

@@ -1,3 +1,4 @@
+import { userInfo } from "node:os";
 import { join } from "node:path";
 import type { Command } from "commander";
 import { systemClock } from "../clock.js";
@@ -181,7 +182,11 @@ async function workerGit(deps: WorkerGitDeps) {
   if (worktree === undefined) throw new Error(`Klyro has no worktree on record for ${session}`);
   const trusted = await trustWorktree(deps.run, worktree.repoDir, worktree.path);
   if (typeof trusted === "string") throw new Error(`Klyro runs no git in ${worktree.path}: ${trusted}`);
+  // The caller's HOME and XDG_CONFIG_HOME would name the "global" git config
+  // this unsandboxed git reads; take the owner's real home from the system.
   const env = safeGitEnv({ ...process.env, ...deps.env });
+  env.HOME = userInfo().homedir;
+  delete env.XDG_CONFIG_HOME;
   const raw = async (args: readonly string[], timeoutMs = 30_000) => {
     const guard = await guardRepo(deps.run, worktree.repoDir, trusted.admin);
     if ("problem" in guard) throw new Error(`Klyro's clone cannot be trusted: ${guard.problem}`);
