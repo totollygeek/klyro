@@ -96,10 +96,16 @@ export class SessionTerminals {
     });
     const record = await this.deps.registry.get(name).catch(() => undefined);
     if (socket.destroyed) return;
-    this.sockets.handleUpgrade(req, socket, head, (ws) => {
-      if (record === undefined) return refuse(ws, `no Klyro session named ${name}`, TERMINAL_CLOSE.gone);
-      this.serve(ws, record);
-    });
+    try {
+      this.sockets.handleUpgrade(req, socket, head, (ws) => {
+        if (record === undefined) return refuse(ws, `no Klyro session named ${name}`, TERMINAL_CLOSE.gone);
+        this.serve(ws, record);
+      });
+    } catch (error) {
+      // The server destroys the socket; the log says why.
+      this.deps.log?.(`terminal for ${name} could not open: ${(error as Error).message}`);
+      throw error;
+    }
   }
 
   /** Closes every terminal socket, which detaches its tmux client. */

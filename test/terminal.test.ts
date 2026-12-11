@@ -250,7 +250,7 @@ afterEach(async () => {
   for (const s of remoteServers.splice(0)) await s.close();
 });
 
-async function setup(options: { maxBuffered?: number } = {}) {
+async function setup(options: { maxBuffered?: number; log?: (line: string) => void } = {}) {
   const dir = await tempDir();
   const clock = new FakeClock();
   const tracks = new TrackRegistry(join(dir, "tracks.json"));
@@ -276,6 +276,7 @@ async function setup(options: { maxBuffered?: number } = {}) {
       };
     },
     ...(options.maxBuffered !== undefined ? { maxBuffered: options.maxBuffered } : {}),
+    ...(options.log !== undefined ? { log: options.log } : {}),
   });
   const passkeys = new PasskeyStore(join(dir, "passkey.json"));
   const remoteKeys = new RemoteKeyStore(join(dir, "remote-keys.json"), clock);
@@ -489,6 +490,21 @@ describe("web terminal socket", () => {
     await tick();
     expect(written).toMatch(/^HTTP\/1\.1 403 Forbidden\r\n/);
     expect(written).toContain("only this machine may open a terminal");
+  });
+
+  it("logs why an upgrade failed before the server drops the connection", async () => {
+    const lines: string[] = [];
+    const { terminal } = await setup({ log: (line) => lines.push(line) });
+    (terminal as unknown as { sockets: { handleUpgrade: () => void } }).sockets.handleUpgrade = () => {
+      throw new Error("bad handshake");
+    };
+    const req = {
+      socket: { remoteAddress: "127.0.0.1" },
+      url: `/api/v1/sessions/${SESSION}/terminal`,
+      headers: { host: "localhost:6767", origin: "http://localhost:6767", upgrade: "websocket" },
+    } as unknown as IncomingMessage;
+    await expect(terminal.upgrade(req, new PassThrough(), Buffer.alloc(0), 6767)).rejects.toThrow("bad handshake");
+    expect(lines).toEqual([`terminal for ${SESSION} could not open: bad handshake`]);
   });
 
   it("answers a plain GET of the terminal with 426, and serves the /sessions page", async () => {
