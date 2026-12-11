@@ -1090,6 +1090,46 @@
         }
       }
     },
+    "/tickets/claim": {
+      "post": {
+        "operationId": "postTicketClaim",
+        "summary": "Claim one ready ticket through the runner's checks and start its worker (`klyro runner --ticket`)",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TicketIssueRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/tickets/approve-merge": {
       "post": {
         "operationId": "postTicketApproveMerge",
@@ -2199,6 +2239,12 @@
           },
           "issue": {
             "type": "string"
+          },
+          "track": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
           }
         },
         "required": [
@@ -2571,6 +2617,11 @@
             ]
           },
           "issue": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "track": {
             "type": "string",
             "minLength": 1,
             "maxLength": 300

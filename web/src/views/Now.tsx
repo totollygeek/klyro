@@ -113,15 +113,15 @@ function Need({ item }: { item: NeedItem }) {
       ) : (
         <span>{item.text}</span>
       )}
-      {item.actions !== undefined && item.actions.length > 0 ? (
+      {item.actions !== undefined && item.actions.length > 0 && (
         <span className="need-actions">
           {item.actions.map((a, i) => (
             <ActionButton key={i} action={a} />
           ))}
         </span>
-      ) : (
-        item.command !== undefined && <code className="command">{item.command}</code>
       )}
+      {/* The terminal's way to it, to copy, beside the buttons (a trust prompt is never a dead end). */}
+      {item.command !== undefined && <code className="command">{item.command}</code>}
     </li>
   );
 }
@@ -284,7 +284,8 @@ function pullsLink(card: TicketCard): string {
 function TicketMenu({ card, status, board }: { card: TicketCard; status: TicketStatusName; board: TrackBoard }) {
   const { ask, remote } = useActions();
   const [open, setOpen] = useState(false);
-  const noWorker = status === "ready" || (status === "working" && card.activity?.state === "no-worker");
+  // A ready ticket is claimed through the runner's checks; a working one whose worker is gone gets a new worker on the same track.
+  const restart = status === "working" && card.activity?.state === "no-worker";
   const merging = status === "review" || status === "held";
   return (
     <div className="ticket-menu">
@@ -298,9 +299,14 @@ function TicketMenu({ card, status, board }: { card: TicketCard; status: TicketS
               Set status
             </button>
           )}
-          {!remote && noWorker && (
-            <button type="button" className="secondary small-button" onClick={() => ask(specs.start("worker", card.ref))}>
+          {!remote && status === "ready" && (
+            <button type="button" className="secondary small-button" onClick={() => ask(specs.claim(card.ref))}>
               Start worker
+            </button>
+          )}
+          {!remote && restart && (
+            <button type="button" className="secondary small-button" onClick={() => ask(specs.start("worker", card.ref, board.ref))}>
+              Restart worker
             </button>
           )}
           {!remote && merging && !board.requireSignature && (

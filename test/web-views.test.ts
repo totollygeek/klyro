@@ -115,9 +115,9 @@ describe("Now view", () => {
       ["health", "jobs: clerk not scheduled; run `klyro install`"],
     ]);
     // Buttons, not commands to type: the trust prompt is answered in the page's terminal.
-    expect(now.needsYou[3]?.command).toBeUndefined();
+    expect(now.needsYou[3]?.command).toBe("klyro session attach klyro-worker-o-r-7");
     expect(now.needsYou[3]?.actions).toEqual([{ id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7" }]);
-    expect(now.needsYou[2]?.actions).toEqual([{ id: "set-status", label: "Set status", issue: "o/r#5" }]);
+    expect(now.needsYou[2]?.actions).toEqual([{ id: "set-status", label: "Set status", issue: "o/r#5", status: "review" }]);
     // The track requires signatures (the default): the held ticket's approval is the signed answer on Decisions.
     expect(now.needsYou[1]).toMatchObject({ link: "/decisions" });
     expect(now.needsYou[1]?.actions).toBeUndefined();

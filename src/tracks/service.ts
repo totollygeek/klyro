@@ -21,6 +21,7 @@ import type { Track } from "../tickets/model.js";
 import { formatIssueRef, type IssueRef } from "../tickets/ref.js";
 import type { TicketStatus } from "../tickets/status.js";
 import type { TrackEntry, TrackRegistry } from "./registry.js";
+import { InvalidRequest, Refusal } from "../refusal.js";
 
 export interface TrackServiceDeps {
   readonly client: GitHubClient;
@@ -72,7 +73,7 @@ export class TrackService {
    */
   async add(ref: IssueRef): Promise<{ view: TrackView; added: boolean }> {
     const track = await fetchTrack(this.deps.client, ref, () => this.deps.clock.now());
-    if (track.closed) throw new Error(`${formatIssueRef(ref)} is closed; reopen it to run it as a track`);
+    if (track.closed) throw new Refusal(`${formatIssueRef(ref)} is closed; reopen it to run it as a track`);
     if (!track.labelled) await markTrack(this.deps.client, ref);
     const added = await this.deps.registry.add(ref, new Date(this.deps.clock.now()));
     return { view: await this.read(ref), added };
@@ -104,19 +105,19 @@ export class TrackService {
    * on keeps the brief it was worked on.
    */
   async setStatusChecked(ref: IssueRef, status: string): Promise<TicketStatus> {
-    if (!isTicketStatus(status)) throw new Error(`"${status}" is not a status; use one of ${STATUSES.join(", ")}`);
+    if (!isTicketStatus(status)) throw new InvalidRequest(`"${status}" is not a status; use one of ${STATUSES.join(", ")}`);
     if (status === "ready") {
       const brief = await this.readBrief(ref);
       const name = formatIssueRef(ref);
       if (brief.brief === undefined) {
-        throw new Error(
+        throw new Refusal(
           brief.text === undefined ? `${name} has no brief; write one with \`klyro brief write ${name} --file <file> --reviewed <record> --ready\`` : `${name}: ${brief.problem}`,
         );
       }
       if (brief.status === "new") {
         parseBrief(brief.text ?? "", "write");
         if (brief.review !== "current") {
-          throw new Error(
+          throw new Refusal(
             `${name}'s brief is not reviewed${
               brief.review === "stale" ? " (it changed after its review)" : brief.review === "untrusted" ? " (someone other than the owner last edited the issue)" : ""
             }; ` + `check and review it (the klyro:brief skill), then \`klyro brief write ${name} --file <file> --reviewed <record> --ready\``,

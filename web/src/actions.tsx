@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, useContext, useEffect, useId, useState } from "react";
+import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
 import { type ActionRequest, type ActionResult, type AwayResult, type OwnerAction, actionCommand, terminalLink } from "../../src/web/shared-actions";
 import { TICKET_STATUSES } from "../../src/web/shared";
 import { api } from "./api";
@@ -13,7 +13,9 @@ export async function runAction(request: ActionRequest, remote = false): Promise
     case "track-remove":
       return api("/api/tracks/remove", { issue: request.issue });
     case "session-start":
-      return api("/api/sessions/start", { role: request.role, issue: request.issue });
+      return api("/api/sessions/start", { role: request.role, issue: request.issue, ...(request.track !== undefined ? { track: request.track } : {}) });
+    case "ticket-claim":
+      return api("/api/tickets/claim", { issue: request.issue });
     case "session-stop":
       return api("/api/sessions/stop", { session: request.session, keepWorktree: request.keepWorktree, force: request.force });
     case "session-send":
@@ -38,6 +40,8 @@ export async function runAction(request: ActionRequest, remote = false): Promise
       const result = await api<{ command: string }>("/api/settings", { ...change, ...(assertion !== undefined ? { assertion } : {}) });
       return { command: result.command, text: request.paused ? `${request.issue} is paused: the runner claims none of its tickets.` : `${request.issue} runs again.` };
     }
+    case "session-attach":
+      throw new Error("attaching runs in a terminal; use Open terminal on this page");
     case "away": {
       // Over Tailscale, away mode changes only with a remote passkey's signature over exactly this change.
       const assertion = remote ? await signWithPasskey(await api("/api/sign/challenge", { action: { kind: "away", on: request.on } })) : undefined;
@@ -127,6 +131,19 @@ function ActionDialog({ spec, remote, onClose }: { spec: ActionSpec; remote: boo
     }
   };
 
+  // A modal <dialog>: the browser keeps focus inside it, and Escape cancels it.
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    const before = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    if (dialog !== null) {
+      if (typeof dialog.showModal === "function" && !dialog.open) dialog.showModal();
+      else dialog.setAttribute("open", "");
+      dialog.querySelector<HTMLElement>("input, textarea, select, button")?.focus();
+    }
+    return () => before?.focus();
+  }, []);
+
   useEffect(() => {
     if (spec.preview !== undefined) void run(spec.preview, setPreview);
     else if (spec.auto === true && request !== undefined) void run(request, setOutcome);
@@ -142,8 +159,21 @@ function ActionDialog({ spec, remote, onClose }: { spec: ActionSpec; remote: boo
   };
 
   return (
-    <div className="dialog-backdrop">
-      <div className="dialog" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`}>
+    <dialog
+      ref={ref}
+      className="dialog"
+      aria-labelledby={`${id}-title`}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+    >
         <h2 id={`${id}-title`}>{spec.title}</h2>
         {spec.text !== undefined && <p>{spec.text}</p>}
         {preview !== undefined && <Shown outcome={preview} label="Preview" />}
@@ -169,8 +199,7 @@ function ActionDialog({ spec, remote, onClose }: { spec: ActionSpec; remote: boo
             {outcome === undefined ? "Cancel" : "Close"}
           </button>
         </div>
-      </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -205,7 +234,7 @@ function FieldInput({ id, field, value, onChange }: { id: string; field: Field; 
           <select id={id} value={String(value)} onChange={(e) => onChange(e.target.value)}>
             {field.options.map((o) => (
               <option key={o} value={o}>
-                {o}
+                {o === "" ? "Choose…" : o}
               </option>
             ))}
           </select>
@@ -237,9 +266,37 @@ function FieldInput({ id, field, value, onChange }: { id: string; field: Field; 
 /** Says how to answer a first start's trust prompt, with the way there. */
 export function TrustNote({ session }: { session: string }) {
   return (
-    <p className="notice">
-      If this is the first session in its folder, Claude Code asks whether to trust the folder before it starts work.{" "}
-      <a href={terminalLink(session)}>Open the terminal</a> to answer it.
+    <div className="notice">
+      <p>
+        If this is the first session in its folder, Claude Code asks whether to trust the folder before it starts work.{" "}
+        <a href={terminalLink(session)}>Open the terminal</a> to answer it.
+      </p>
+      <AttachLine session={session} />
+    </div>
+  );
+}
+
+/** The terminal command that reaches a session, to copy, for when the page's terminal is not at hand. */
+export function AttachLine({ session }: { session: string }) {
+  const command = actionCommand({ kind: "session-attach", session });
+  const [copied, setCopied] = useState(false);
+  return (
+    <p className="small attach">
+      Or in a terminal: <code>{command}</code>{" "}
+      {typeof navigator !== "undefined" && navigator.clipboard !== undefined && (
+        <button
+          type="button"
+          className="secondary small-button"
+          onClick={() =>
+            void navigator.clipboard.writeText(command).then(
+              () => setCopied(true),
+              () => setCopied(false),
+            )
+          }
+        >
+          {copied ? "Copied" : "Copy"}
+        </button>
+      )}
     </p>
   );
 }
@@ -284,10 +341,17 @@ export const specs = {
     build: (v) => ({ kind: "session-stop", session, keepWorktree: v.keep === true, force: v.keep !== true && v.force === true }),
     runLabel: "Stop",
   }),
-  start: (role: "manager" | "worker", issue: string): ActionSpec => ({
+  start: (role: "manager" | "worker", issue: string, track?: string): ActionSpec => ({
     title: `Start the ${role} for ${issue}`,
-    build: () => ({ kind: "session-start", role, issue }),
+    build: () => ({ kind: "session-start", role, issue, ...(track !== undefined ? { track } : {}) }),
     runLabel: `Start ${role}`,
+    after: (r) => (r.session !== undefined ? <TrustNote session={r.session} /> : null),
+  }),
+  claim: (issue: string): ActionSpec => ({
+    title: `Claim ${issue} and start its worker`,
+    text: "The runner claims this one ticket now, with every check a run makes: a free working slot, the track not paused, the ticket startable and its brief reviewed.",
+    build: () => ({ kind: "ticket-claim", issue }),
+    runLabel: "Claim and start",
     after: (r) => (r.session !== undefined ? <TrustNote session={r.session} /> : null),
   }),
   approveMerge: (issue: string): ActionSpec => ({
@@ -299,7 +363,8 @@ export const specs = {
   setStatus: (issue: string, current?: string): ActionSpec => ({
     title: `Set the status of ${issue}`,
     text: "Ready needs a reviewed brief, as in the terminal.",
-    fields: [{ name: "status", label: "Status", type: "select", options: TICKET_STATUSES, initial: current ?? "new" }],
+    // With no known status, nothing is picked: Run waits for a choice.
+    fields: [{ name: "status", label: "Status", type: "select", options: current !== undefined ? TICKET_STATUSES : ["", ...TICKET_STATUSES], initial: current ?? "" }],
     build: (v) => (text(v.status) !== "" ? { kind: "ticket-status", issue, status: text(v.status) } : undefined),
     runLabel: "Set status",
   }),
@@ -331,13 +396,13 @@ export function ActionButton({ action }: { action: OwnerAction }) {
       case "stop":
         return specs.stop(session, session.startsWith("klyro-worker-"));
       case "start-worker":
-        return specs.start("worker", issue);
+        return specs.start("worker", issue, action.track);
       case "start-manager":
         return specs.start("manager", issue);
       case "approve-merge":
         return specs.approveMerge(issue);
       case "set-status":
-        return specs.setStatus(issue);
+        return specs.setStatus(issue, action.status);
     }
   };
   return (

@@ -1,27 +1,30 @@
 import { request } from "node:http";
 import { join } from "node:path";
 import { mkdir, writeFile } from "node:fs/promises";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Inbox } from "../src/decisions/inbox.js";
 import { PasskeyStore } from "../src/decisions/passkey.js";
 import { EnrollmentStore, RemoteKeyStore } from "../src/decisions/remote-keys.js";
 import { DecisionStore } from "../src/decisions/store.js";
 import { EventBus } from "../src/events/bus.js";
-import { SessionError } from "../src/sessions/service.js";
+import { SessionError, SessionService, type SessionView } from "../src/sessions/service.js";
+import { InvalidRequest, Refusal } from "../src/refusal.js";
+import { parseBrief, withBrief } from "../src/tickets/brief.js";
 import { SettingsService } from "../src/settings.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
-import { awayControl, type AwayControl, type PortalActions } from "../src/web/actions.js";
-import { API_ROUTES } from "../src/web/api.js";
+import { awayControl, type AwayControl, type PortalActions, portalActions } from "../src/web/actions.js";
+import { API_ROUTES, matchRoute, type RouteContext } from "../src/web/api.js";
 import { actionResultSchema, awayResultSchema, awaySchema } from "../src/web/schemas-actions.js";
 import { startRemoteServer, type RunningRemoteServer } from "../src/web/remote.js";
-import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
+import { actionHandlers, parse, type RunningInboxServer, startInboxServer } from "../src/web/server.js";
 import { actionCommand } from "../src/web/shared-actions.js";
 import type { AwayView } from "../src/web/shared-actions.js";
 import { WebViews } from "../src/web/views.js";
 import { loadConfig } from "../src/config.js";
 import { sampleDecision } from "./decision-fixtures.js";
-import { FakeClock, tempDir, tempPaths } from "./helpers.js";
+import { FakeClock, fakeRunner, tempDir, tempPaths } from "./helpers.js";
+import { FakeGitHub } from "./fake-github.js";
 import { SoftAuthenticator } from "./soft-authenticator.js";
 
 const closing: Array<RunningInboxServer | RunningRemoteServer> = [];
@@ -39,7 +42,9 @@ function fakeActions() {
   const actions: PortalActions = {
     addTrack: (issue) => answer("addTrack", [issue], actionCommand({ kind: "track-add", issue })),
     removeTrack: (issue) => answer("removeTrack", [issue], actionCommand({ kind: "track-remove", issue })),
-    startSession: (role, issue) => answer("startSession", [role, issue], actionCommand({ kind: "session-start", role, issue })),
+    startSession: (role, issue, track) =>
+      answer("startSession", [role, issue, track], actionCommand({ kind: "session-start", role, issue, ...(track !== undefined ? { track } : {}) })),
+    claimTicket: (issue) => answer("claimTicket", [issue], actionCommand({ kind: "ticket-claim", issue })),
     stopSession: (session, o) => answer("stopSession", [session, o], actionCommand({ kind: "session-stop", session, ...o })),
     sendSession: async (session, text) => {
       if (session === "busy") throw new SessionError("busy shows a Claude Code menu waiting for a choice");
@@ -135,11 +140,25 @@ async function local(options: { actions?: boolean } = {}) {
 
 describe("owner actions on the localhost page", () => {
   it("runs each action through its service and answers with the command it stands for", async () => {
-    const s = await local();
+    // The handlers alone: the server's header, origin and JSON rules have their own tests below.
+    const { actions, seen } = fakeActions();
+    const handlers = actionHandlers(actions, async () => {
+      throw new Error("no handler");
+    });
+    const call = async (path: string, body: unknown) => {
+      const match = matchRoute("POST", path.replace(/^\/api(\/v1)?/, ""));
+      const route = match.route;
+      if (route === undefined) throw new Error(`no route ${path}`);
+      const handler = handlers[route.id];
+      if (handler === undefined) throw new Error(`no handler for ${route.id}`);
+      return handler({ body: parse(route.body as never, body) } as unknown as RouteContext);
+    };
     const cases: Array<[string, unknown, unknown[], string]> = [
       ["/api/v1/tracks/add", { issue: "o/r#9" }, ["addTrack", "o/r#9"], "klyro track add o/r#9"],
       ["/api/tracks/remove", { issue: "o/r#9" }, ["removeTrack", "o/r#9"], "klyro track remove o/r#9"],
-      ["/api/sessions/start", { role: "manager", issue: "o/r#1" }, ["startSession", "manager", "o/r#1"], "klyro session start manager o/r#1"],
+      ["/api/sessions/start", { role: "manager", issue: "o/r#1" }, ["startSession", "manager", "o/r#1", undefined], "klyro session start manager o/r#1"],
+      ["/api/sessions/start", { role: "worker", issue: "o/r#2", track: "o/r#1" }, ["startSession", "worker", "o/r#2", "o/r#1"], "klyro session start worker o/r#2 --track o/r#1"],
+      ["/api/tickets/claim", { issue: "o/r#2" }, ["claimTicket", "o/r#2"], "klyro runner --ticket o/r#2"],
       ["/api/sessions/stop", { session: "w-1", keepWorktree: true }, ["stopSession", "w-1", { keepWorktree: true, force: false }], "klyro session stop w-1 --keep-worktree"],
       ["/api/sessions/send", { session: "w-1", text: "go on" }, ["sendSession", "w-1", "go on"], "klyro session send w-1 'go on'"],
       ["/api/sessions/choose", { session: "w-1", option: 2 }, ["chooseSession", "w-1", 2], "klyro session choose w-1 2"],
@@ -149,11 +168,9 @@ describe("owner actions on the localhost page", () => {
       ["/api/jobs/runner", { peek: true }, ["runRunner", true], "klyro runner --peek"],
       ["/api/jobs/clerk", {}, ["runClerk", false], "klyro clerk"],
     ];
-    for (const [path, body, call, command] of cases) {
-      const response = await s.api(path, body);
-      expect(response.status, path).toBe(200);
-      expect(actionResultSchema.parse(response.body).command, path).toBe(command);
-      expect(s.seen.at(-1), path).toEqual(call);
+    for (const [path, body, expected, command] of cases) {
+      expect(actionResultSchema.parse(await call(path, body)).command, path).toBe(command);
+      expect(seen.at(-1), path).toEqual(expected);
     }
   });
 
@@ -171,7 +188,7 @@ describe("owner actions on the localhost page", () => {
   it("refuses every action without its header, from another page, without an origin, or not in JSON", async () => {
     const s = await local();
     const posts = API_ROUTES.filter((r) => r.method === "POST" && ["/tracks/", "/sessions/", "/tickets/", "/jobs/", "/away"].some((p) => r.path.startsWith(p)));
-    expect(posts.length).toBe(12);
+    expect(posts.length).toBe(13);
     for (const route of posts) {
       const path = `/api/v1${route.path}`;
       expect((await s.api(path, {}, { "X-Klyro": "0" })).status, path).toBe(403);
@@ -313,5 +330,61 @@ describe("owner actions over Tailscale", () => {
     expect(signed.status).toBe(200);
     expect(signed.json()).toMatchObject({ command: "klyro away on", away: { away: true } });
     expect(r.set).toEqual([true]);
+  });
+});
+
+describe("the real owner actions, on a fake GitHub", () => {
+  /** A track o/r#1 with ticket o/r#2, a new ticket whose brief is complete but not reviewed. */
+  async function real() {
+    const gh = new FakeGitHub();
+    gh.addIssue("o/r#1", { title: "Track", subIssues: ["o/r#2"] });
+    const brief = parseBrief(
+      "## Goal\n\nG\n\n## Acceptance\n\n- `klyro x` prints y\n\n## Security\n\nNone: the change only rewords a help line.\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.",
+      "write",
+    );
+    gh.addIssue("o/r#2", { title: "Ticket", labels: ["klyro:new"], body: withBrief("", brief) });
+    const paths = await tempPaths();
+    // No tmux server runs: no session is live.
+    const runner = fakeRunner((program) => (program === "tmux" ? { code: 1, stderr: "no server running on /tmp/tmux-501/default" } : undefined));
+    const actions = portalActions({ env: { GITHUB_TOKEN: "t" }, paths, run: runner.run, clock: new FakeClock(), github: { fetch: gh.fetch, throttle: false } });
+    await actions.addTrack("o/r#1");
+    return { gh, actions, runner };
+  }
+
+  it("refuses to approve a merge on a track that requires signed approvals", async () => {
+    const { actions, gh } = await real();
+    await expect(actions.approveMerge("o/r#2")).rejects.toThrow(Refusal);
+    await expect(actions.approveMerge("o/r#2")).rejects.toThrow(/requires signed merge approvals/);
+    expect(gh.merges).toEqual([]);
+  });
+
+  it("refuses to set an unreviewed ticket ready, and a status that does not exist", async () => {
+    const { actions, gh } = await real();
+    await expect(actions.setTicketStatus("o/r#2", "ready")).rejects.toThrow(Refusal);
+    await expect(actions.setTicketStatus("o/r#2", "ready")).rejects.toThrow(/brief is not reviewed/);
+    await expect(actions.setTicketStatus("o/r#2", "sideways")).rejects.toThrow(InvalidRequest);
+    expect(gh.issue("o/r#2").labels).toEqual(["klyro:new"]);
+  });
+
+  it("refuses to claim a ticket that is not ready, before it starts anything", async () => {
+    const { actions, runner } = await real();
+    await expect(actions.claimTicket("o/r#2")).rejects.toThrow(Refusal);
+    await expect(actions.claimTicket("o/r#2")).rejects.toThrow(/cannot start/);
+    expect(runner.calls.filter((c) => c.program === "tmux" && c.args.includes("new-session"))).toEqual([]);
+  });
+
+  it("passes keep worktree and force through to the session service", async () => {
+    const { actions } = await real();
+    const stop = vi.spyOn(SessionService.prototype, "stop").mockResolvedValue({ record: { name: "w-1" } } as SessionView);
+    try {
+      await actions.stopSession("w-1", { keepWorktree: true, force: false });
+      await actions.stopSession("w-1", { keepWorktree: false, force: true });
+      expect(stop.mock.calls).toEqual([
+        ["w-1", { keepWorktree: true, force: false }],
+        ["w-1", { keepWorktree: false, force: true }],
+      ]);
+    } finally {
+      stop.mockRestore();
+    }
   });
 });

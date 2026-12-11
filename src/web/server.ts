@@ -23,6 +23,10 @@ import type { WebViews } from "./views.js";
 import type { SessionTerminals } from "./terminal.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
 import { SessionError } from "../sessions/service.js";
+import { TmuxError } from "../sessions/tmux.js";
+import { GitError } from "../sessions/git.js";
+import { BriefError } from "../tickets/brief.js";
+import { InvalidRequest, Refusal } from "../refusal.js";
 import type { AwayControl, PortalActions } from "./actions.js";
 import type {
   awayBody,
@@ -230,7 +234,18 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
   } catch (error) {
     if (error instanceof HttpError) return fail(error.status, error.message);
     if (error instanceof SignatureError) return fail(403, error.message);
-    if (error instanceof DecisionError || error instanceof UpdateRefused || error instanceof SessionError) return fail(409, error.message);
+    if (
+      error instanceof DecisionError ||
+      error instanceof UpdateRefused ||
+      error instanceof SessionError ||
+      error instanceof Refusal ||
+      error instanceof BriefError ||
+      error instanceof TmuxError ||
+      error instanceof GitError
+    ) {
+      return fail(409, error.message);
+    }
+    if (error instanceof InvalidRequest) return fail(400, error.message);
     if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError || error instanceof RoleError) return fail(400, error.message.replace(/^[^:]*config: /, ""));
     throw error;
   }
@@ -360,15 +375,15 @@ function localHandlers(deps: Handling): Handlers {
 }
 
 /** The handlers of the localhost-only action routes, each calling the same service its `klyro` command does. */
-function actionHandlers(actions: PortalActions | undefined, none: RouteHandler): Handlers {
-  const ids = ["postTrackAdd", "postTrackRemove", "postSessionStart", "postSessionStop", "postSessionSend", "postSessionChoose", "postSessionPeek", "postTicketStatus", "postTicketApproveMerge", "postRunner", "postClerk"];
+export function actionHandlers(actions: PortalActions | undefined, none: RouteHandler): Handlers {
+  const ids = ["postTrackAdd", "postTrackRemove", "postSessionStart", "postSessionStop", "postSessionSend", "postSessionChoose", "postSessionPeek", "postTicketStatus", "postTicketClaim", "postTicketApproveMerge", "postRunner", "postClerk"];
   if (actions === undefined) return Object.fromEntries(ids.map((id) => [id, none]));
   return {
     postTrackAdd: async ({ body }) => actions.addTrack((body as z.infer<typeof trackIssueBody>).issue),
     postTrackRemove: async ({ body }) => actions.removeTrack((body as z.infer<typeof trackIssueBody>).issue),
     postSessionStart: async ({ body }) => {
       const input = body as z.infer<typeof sessionStartBody>;
-      return actions.startSession(input.role, input.issue);
+      return actions.startSession(input.role, input.issue, input.track);
     },
     postSessionStop: async ({ body }) => {
       const input = body as z.infer<typeof sessionStopBody>;
@@ -390,6 +405,7 @@ function actionHandlers(actions: PortalActions | undefined, none: RouteHandler):
       const input = body as z.infer<typeof ticketStatusBody>;
       return actions.setTicketStatus(input.issue, input.status);
     },
+    postTicketClaim: async ({ body }) => actions.claimTicket((body as z.infer<typeof ticketIssueBody>).issue),
     postTicketApproveMerge: async ({ body }) => actions.approveMerge((body as z.infer<typeof ticketIssueBody>).issue),
     postRunner: async ({ body }) => actions.runRunner((body as z.infer<typeof runnerBody>).peek),
     postClerk: async ({ body }) => actions.runClerk((body as z.infer<typeof clerkBody>).dryRun),

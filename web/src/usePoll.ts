@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { onChange } from "./live";
+import { onChange, streaming } from "./live";
+
+/** Whether the owner is typing in a field that holds text. */
+function typingText(): boolean {
+  const active = document.activeElement;
+  const field = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === "text") ? active : undefined;
+  return field !== undefined && field.value !== "";
+}
 
 export interface Polled<T> {
   readonly data: T | undefined;
@@ -10,9 +17,10 @@ export interface Polled<T> {
 
 /**
  * Loads `load` now, again whenever the server's event stream or an action on
- * the page reports a change, and every `everyMs` while the page is visible
- * (the fallback when the stream is down). A refresh is skipped while the
- * owner types in a text box, so a note is never lost.
+ * the page reports a change, and every `everyMs` while the stream is down
+ * (polling is the fallback). A reload the stream or the timer asks for is
+ * skipped while the owner has text in the field they are typing in, so a
+ * note is never lost; one after the owner's own action always runs.
  */
 export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): Polled<T> {
   const [data, setData] = useState<T>();
@@ -41,13 +49,13 @@ export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = ""): P
 
   useEffect(() => {
     void reload();
-    const quietly = () => {
-      const active = document.activeElement;
-      const typing = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === "text");
-      if (document.visibilityState === "visible" && !typing) void reload();
-    };
-    const timer = setInterval(quietly, everyMs);
-    const unsubscribe = onChange(quietly);
+    const visible = () => document.visibilityState === "visible";
+    const timer = setInterval(() => {
+      if (visible() && !streaming() && !typingText()) void reload();
+    }, everyMs);
+    const unsubscribe = onChange((local) => {
+      if (local || (visible() && !typingText())) void reload();
+    });
     return () => {
       clearInterval(timer);
       unsubscribe();

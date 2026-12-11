@@ -15,7 +15,7 @@ const issue = z.string().trim().min(1).max(300);
 const session = z.string().trim().min(1).max(120);
 
 export const ownerActionSchema = z
-  .strictObject({ id: z.enum(NEED_ACTIONS), label: z.string(), session: z.string().optional(), issue: z.string().optional() })
+  .strictObject({ id: z.enum(NEED_ACTIONS), label: z.string(), session: z.string().optional(), issue: z.string().optional(), track: z.string().optional(), status: z.string().optional() })
   .meta({ id: "OwnerAction" });
 
 export const actionResultSchema = z
@@ -23,7 +23,8 @@ export const actionResultSchema = z
   .meta({ id: "ActionResult" });
 
 export const trackIssueBody = z.strictObject({ issue }).meta({ id: "TrackIssueRequest" });
-export const sessionStartBody = z.strictObject({ role: z.enum(["manager", "worker"]), issue }).meta({ id: "SessionStartRequest" });
+/** `track`, for a worker: the track its ticket belongs to, so its questions reach that track's manager. */
+export const sessionStartBody = z.strictObject({ role: z.enum(["manager", "worker"]), issue, track: issue.optional() }).meta({ id: "SessionStartRequest" });
 export const sessionStopBody = z
   .strictObject({ session, keepWorktree: z.boolean().default(false), force: z.boolean().default(false) })
   .meta({ id: "SessionStopRequest" });

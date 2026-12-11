@@ -98,12 +98,15 @@ export class WebViews {
       }
       for (const status of TICKET_STATUSES) {
         for (const t of board.columns[status]) {
-          if (t.problem !== undefined) needsYou.push({ kind: "ticket", text: `${t.ref}: ${t.problem}`, link: t.url, actions: [{ id: "set-status", label: "Set status", issue: t.ref }] });
+          if (t.problem !== undefined) needsYou.push({ kind: "ticket", text: `${t.ref}: ${t.problem}`, link: t.url, actions: [{ id: "set-status", label: "Set status", issue: t.ref, status }] });
         }
       }
     }
     for (const s of sessions.rows) {
-      if (s.state === "needs-trust") needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, actions: sessionActions(s.name, ["open-terminal"]) });
+      if (s.state === "needs-trust") {
+        // Also the terminal's way in, should the page's terminal not be at hand.
+        needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach, actions: sessionActions(s.name, ["open-terminal"]) });
+      }
     }
     for (const h of allHealth) {
       if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}`, ...(h.actions !== undefined ? { actions: h.actions } : {}) });

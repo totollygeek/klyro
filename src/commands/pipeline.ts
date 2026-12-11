@@ -6,6 +6,7 @@ import type { KlyroEvent } from "../events/bus.js";
 import { installJobs, uninstallJobs, type InstallDeps } from "../install.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import type { ClerkReport } from "../pipeline/clerk.js";
+import { Refusal } from "../refusal.js";
 import { safeText } from "../text.js";
 import type { CommandIo } from "./tracks.js";
 
@@ -21,8 +22,14 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .command("runner")
     .description("Claim the top startable ticket of each active track and start its worker")
     .option("--peek", "only show what would be claimed; change nothing")
+    .option("--ticket <issue>", "claim this one ready ticket now and start its worker, with the checks a run makes")
     .option("--json", "print as JSON")
-    .action(async (options: { peek?: boolean; json?: boolean }) => {
+    .action(async (options: { peek?: boolean; json?: boolean; ticket?: string }) => {
+      if (options.ticket !== undefined) {
+        if (options.peek) throw new Error("--ticket claims a ticket; it cannot be combined with --peek");
+        const line = await claimTicket(deps, parseIssueRef(options.ticket));
+        return print(options.json ? JSON.stringify({ claimed: formatIssueRef(parseIssueRef(options.ticket)) }, null, 2) : line);
+      }
       if (!options.json) {
         const result = await runnerOnce(deps, { peek: options.peek === true });
         for (const line of result.lines) print(line);
@@ -149,6 +156,12 @@ export async function runnerOnce(deps: ContextDeps, options: { peek: boolean }):
   }
 }
 
+/** Claims one ready ticket through the runner's own checks and starts its worker (`klyro runner --ticket`). */
+export async function claimTicket(deps: ContextDeps, ref: IssueRef): Promise<string> {
+  const claimed = await (await createRunner(deps)).claimTicket(ref);
+  return `claimed ${formatIssueRef(claimed.ticket)} on ${formatIssueRef(claimed.track)}; its worker started`;
+}
+
 /** One clerk run, then the janitor's sweep when it is due, as `klyro clerk` does. */
 export async function clerkOnce(deps: ContextDeps, options: { dryRun: boolean }): Promise<{ report: ClerkReport; janitor?: JanitorReport }> {
   const clerk = await createClerk(deps, { dryRun: options.dryRun });
@@ -182,9 +195,9 @@ export function clerkLines(report: ClerkReport, janitor: JanitorReport | undefin
 export async function approveMerge(deps: ContextDeps, ref: IssueRef): Promise<string> {
   const tracks = await (await createTrackService(deps)).readAll();
   const owning = tracks.find((t) => t.view?.track.tickets.some((k) => sameIssue(k.ref, ref)));
-  if (owning === undefined) throw new Error(`${formatIssueRef(ref)} is not a ticket of any track here`);
+  if (owning === undefined) throw new Refusal(`${formatIssueRef(ref)} is not a ticket of any track here`);
   if (owning.entry.switches.requireSignature !== false) {
-    throw new Error(`${formatIssueRef(owning.entry.ref)} requires signed merge approvals: answer the merge question on the inbox page (\`klyro inbox url\`)`);
+    throw new Refusal(`${formatIssueRef(owning.entry.ref)} requires signed merge approvals: answer the merge question on the inbox page (\`klyro inbox url\`)`);
   }
   const pull = await (await createClerk(deps)).approveMerge(ref);
   return `Approved ${formatIssueRef(pull.ref)} at ${pull.headSha.slice(0, 7)}; the clerk merges it on its next run when it is green.`;

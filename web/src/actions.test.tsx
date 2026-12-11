@@ -123,14 +123,59 @@ describe("owner actions on the Now page", () => {
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Actions for o/r#2" }));
     const menu = screen.getByRole("group", { name: "o/r#2 actions" });
-    expect(within(menu).getByRole("button", { name: "Start worker" })).toBeTruthy();
+    expect(within(menu).queryByRole("button", { name: "Restart worker" })).toBeNull();
     expect(within(menu).getByRole("link", { name: "Open issue" }).getAttribute("href")).toBe("https://github.com/o/r/issues/2");
     fireEvent.click(within(menu).getByRole("button", { name: "Set status" }));
     const dialog = screen.getByRole("dialog");
+    // The choice starts at the ticket's own status.
+    expect((within(dialog).getByLabelText("Status") as HTMLSelectElement).value).toBe("ready");
     fireEvent.change(within(dialog).getByLabelText("Status"), { target: { value: "held" } });
     expect(within(dialog).getByText("klyro ticket status o/r#2 held")).toBeTruthy();
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Set status" })));
     expect(posted("/api/tickets/status")).toEqual({ issue: "o/r#2", status: "held" });
+  });
+
+  it("claims a ready ticket through the runner, and restarts a working ticket's worker on its track", async () => {
+    at("/now");
+    const view = nowView();
+    const gone = { ...card(6), activity: { state: "no-worker" as const } };
+    routes["GET /api/now"] = { ...view, tracks: [{ ...view.tracks[0]!, columns: { ...view.tracks[0]!.columns, working: [gone] } }] };
+    routes["POST /api/tickets/claim"] = { command: "klyro runner --ticket o/r#2", text: "claimed o/r#2 on o/r#1; its worker started.", session: "klyro-worker-o-r-2-abc" };
+    routes["POST /api/sessions/start"] = { command: "klyro session start worker o/r#6 --track o/r#1", text: "Started.", session: "klyro-worker-o-r-6-abc" };
+    render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "Actions for o/r#2" }));
+    fireEvent.click(within(screen.getByRole("group", { name: "o/r#2 actions" })).getByRole("button", { name: "Start worker" }));
+    const claim = screen.getByRole("dialog");
+    expect(within(claim).getByText("klyro runner --ticket o/r#2")).toBeTruthy();
+    await act(async () => fireEvent.click(within(claim).getByRole("button", { name: "Claim and start" })));
+    expect(posted("/api/tickets/claim")).toEqual({ issue: "o/r#2" });
+    // The trust prompt is never a dead end: the page's terminal, or the command to copy.
+    expect(await within(claim).findByText("klyro session attach klyro-worker-o-r-2-abc")).toBeTruthy();
+    fireEvent.click(within(claim).getByRole("button", { name: "Close" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Actions for o/r#6" }));
+    const menu = screen.getByRole("group", { name: "o/r#6 actions" });
+    expect(within(menu).queryByRole("button", { name: "Start worker" })).toBeNull();
+    fireEvent.click(within(menu).getByRole("button", { name: "Restart worker" }));
+    const restart = screen.getByRole("dialog");
+    await act(async () => fireEvent.click(within(restart).getByRole("button", { name: "Start worker" })));
+    expect(posted("/api/sessions/start")).toEqual({ role: "worker", issue: "o/r#6", track: "o/r#1" });
+  });
+
+  it("closes the action dialog on Escape and gives focus back", async () => {
+    at("/now");
+    routes["GET /api/now"] = nowView();
+    render(<App />);
+    const open = await screen.findByRole("button", { name: "Actions for o/r#2" });
+    fireEvent.click(open);
+    const set = within(screen.getByRole("group", { name: "o/r#2 actions" })).getByRole("button", { name: "Set status" });
+    set.focus();
+    fireEvent.click(set);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(set);
   });
 
   it("points a held ticket to the signed answer on a track that requires signatures", async () => {

@@ -1,7 +1,8 @@
-import { approveMerge, clerkLines, clerkOnce, runnerOnce } from "../commands/pipeline.js";
+import { approveMerge, claimTicket, clerkLines, clerkOnce, runnerOnce } from "../commands/pipeline.js";
 import { type ContextDeps, awayMode, createSessionService, createTrackService } from "../context.js";
 import { loadConfig } from "../config.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
+import { SessionService } from "../sessions/service.js";
 import { type ActionRequest, type ActionResult, type AwayView, actionCommand } from "./shared-actions.js";
 
 /**
@@ -12,7 +13,9 @@ import { type ActionRequest, type ActionResult, type AwayView, actionCommand } f
 export interface PortalActions {
   addTrack(issue: string): Promise<ActionResult>;
   removeTrack(issue: string): Promise<ActionResult>;
-  startSession(role: "manager" | "worker", issue: string): Promise<ActionResult>;
+  startSession(role: "manager" | "worker", issue: string, track?: string): Promise<ActionResult>;
+  /** A ready ticket: the runner's claim for that one ticket, with every check a run makes. */
+  claimTicket(issue: string): Promise<ActionResult>;
   stopSession(session: string, options: { keepWorktree: boolean; force: boolean }): Promise<ActionResult>;
   sendSession(session: string, text: string): Promise<ActionResult>;
   chooseSession(session: string, option: number): Promise<ActionResult>;
@@ -54,11 +57,17 @@ export function portalActions(deps: ContextDeps): PortalActions {
       const name = formatIssueRef(ref);
       return result({ kind: "track-remove", issue: name }, removed ? `Removed ${name}.` : `${name} is not a track here.`);
     },
-    startSession: async (role, issue) => {
+    startSession: async (role, issue, track) => {
       const ref = parseIssueRef(issue);
       const svc = await sessions();
-      const started = role === "worker" ? await svc.startWorker(ref) : await svc.startManager(ref);
-      return result({ kind: "session-start", role, issue: formatIssueRef(ref) }, `Started ${started.record.name}. ${TRUST_NOTE}`, { session: started.record.name });
+      const trackRef = role === "worker" && track !== undefined ? parseIssueRef(track) : undefined;
+      const started = role === "worker" ? await svc.startWorker(ref, trackRef !== undefined ? { track: trackRef } : {}) : await svc.startManager(ref);
+      const request = { kind: "session-start", role, issue: formatIssueRef(ref), ...(trackRef !== undefined ? { track: formatIssueRef(trackRef) } : {}) } as const;
+      return result(request, `Started ${started.record.name}. ${TRUST_NOTE}`, { session: started.record.name });
+    },
+    claimTicket: async (issue) => {
+      const ref = parseIssueRef(issue);
+      return result({ kind: "ticket-claim", issue: formatIssueRef(ref) }, `${await claimTicket(deps, ref)}. ${TRUST_NOTE}`, { session: SessionService.nameFor("worker", ref) });
     },
     stopSession: async (session, options) => {
       const stopped = await (await sessions()).stop(session, options);

@@ -20,6 +20,10 @@ export interface OwnerAction {
   readonly session?: string;
   /** A ticket or track, `owner/repo#n`, for the others. */
   readonly issue?: string;
+  /** The track a ticket belongs to, for start-worker. */
+  readonly track?: string;
+  /** The ticket's status now, for set-status, so the choice starts there. */
+  readonly status?: string;
 }
 
 /** Every action the page runs, as the request it sends, so its command can be shown before and after. */
@@ -27,7 +31,8 @@ export type ActionRequest =
   | { readonly kind: "track-add"; readonly issue: string }
   | { readonly kind: "track-remove"; readonly issue: string }
   | { readonly kind: "track-pause"; readonly issue: string; readonly paused: boolean }
-  | { readonly kind: "session-start"; readonly role: "manager" | "worker"; readonly issue: string }
+  | { readonly kind: "session-start"; readonly role: "manager" | "worker"; readonly issue: string; readonly track?: string }
+  | { readonly kind: "ticket-claim"; readonly issue: string }
   | { readonly kind: "session-stop"; readonly session: string; readonly keepWorktree: boolean; readonly force: boolean }
   | { readonly kind: "session-send"; readonly session: string; readonly text: string }
   | { readonly kind: "session-choose"; readonly session: string; readonly option: number }
@@ -37,7 +42,9 @@ export type ActionRequest =
   | { readonly kind: "decision-withdraw"; readonly id: string; readonly reason: string }
   | { readonly kind: "runner"; readonly peek: boolean }
   | { readonly kind: "clerk"; readonly dryRun: boolean }
-  | { readonly kind: "away"; readonly on: boolean };
+  | { readonly kind: "away"; readonly on: boolean }
+  /** Shown to copy, never run by the page: the terminal's way into a session. */
+  | { readonly kind: "session-attach"; readonly session: string };
 
 /** What an action route answers: the command it ran, what it says, and any lines it printed. */
 export interface ActionResult {
@@ -86,7 +93,9 @@ export function actionCommand(request: ActionRequest): string {
       case "track-pause":
         return ["track", "set", request.issue, "paused", String(request.paused)];
       case "session-start":
-        return ["session", "start", request.role, request.issue];
+        return ["session", "start", request.role, request.issue, ...(request.track !== undefined ? ["--track", request.track] : [])];
+      case "ticket-claim":
+        return ["runner", "--ticket", request.issue];
       case "session-stop":
         return ["session", "stop", request.session, ...(request.keepWorktree ? ["--keep-worktree"] : []), ...(request.force ? ["--force"] : [])];
       case "session-send":
@@ -107,6 +116,8 @@ export function actionCommand(request: ActionRequest): string {
         return ["clerk", ...(request.dryRun ? ["--dry-run"] : [])];
       case "away":
         return ["away", request.on ? "on" : "off"];
+      case "session-attach":
+        return ["session", "attach", request.session];
     }
   })();
   return ["klyro", ...words].map(quote).join(" ");

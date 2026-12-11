@@ -5,7 +5,8 @@ import { LockTimeoutError, withLock } from "../lock.js";
 import type { SessionService, SessionState } from "../sessions/service.js";
 import { createHash } from "node:crypto";
 import { BriefError, parseBrief } from "../tickets/brief.js";
-import { isStartable, type Ticket } from "../tickets/model.js";
+import { isStartable, type Ticket, whyNotStartable } from "../tickets/model.js";
+import { Refusal } from "../refusal.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import type { TrackRegistry } from "../tracks/registry.js";
 import type { TrackService } from "../tracks/service.js";
@@ -114,6 +115,48 @@ export class PipelineRunner {
       if (error instanceof LockTimeoutError) return { kind: "busy" };
       throw error;
     }
+  }
+
+  /**
+   * Claims one named ticket now and starts its worker (`klyro runner
+   * --ticket`, and the web page's Start worker on a ready ticket), with every
+   * check a run makes: a free working slot, a fresh read of its track, the
+   * track not paused or closed, the ticket startable and its brief as the
+   * track's switches want it, then the ready-to-working claim and its
+   * `claimed` event. Each refusal says why.
+   */
+  async claimTicket(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef }> {
+    try {
+      return await withLock(join(this.deps.stateDir, "runner.lock"), { clock: this.deps.clock, waitMs: 0 }, () => this.claimTicketLocked(ref));
+    } catch (error) {
+      if (error instanceof LockTimeoutError) throw new Refusal("another runner is running; try again in a moment");
+      throw error;
+    }
+  }
+
+  private async claimTicketLocked(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef }> {
+    const name = formatIssueRef(ref);
+    const live = (await this.deps.sessions.list()).filter((v) => v.record.role === "worker" && LIVE.has(v.state));
+    if (live.some((v) => sameIssue(parseIssueRef(v.record.ref), ref))) throw new Refusal(`${name} already has a running worker`);
+    const limit = this.deps.config.maxWorkingSessions;
+    if (live.length >= limit) throw new Refusal(`${live.length} workers are running, the limit (${limit}); stop one or raise the limit`);
+    for (const entry of await this.deps.registry.list()) {
+      const view = await this.deps.tracks.read(entry.ref);
+      const ticket = view.track.tickets.find((t) => sameIssue(t.ref, ref));
+      if (ticket === undefined) continue;
+      const track = formatIssueRef(entry.ref);
+      if (entry.switches.paused) throw new Refusal(`${track} is paused; resume it first`);
+      if (!view.fresh) throw new Refusal(`GitHub is rate limited; ${name} is not claimed from a cached copy`);
+      if (view.track.closed) throw new Refusal(`the track ${track} is closed`);
+      const why = whyNotStartable(ticket);
+      if (why !== undefined) throw new Refusal(`${name} cannot start: ${why}`);
+      const problem = await this.briefProblem(ticket.ref, entry.switches.requireBriefReview);
+      if (problem !== undefined) throw new Refusal(`${name} is not claimed: ${problem.why}`);
+      const failed = await this.claim({ track: entry.ref, ticket });
+      if (failed !== undefined) throw new Refusal(`${name}: ${failed}`);
+      return { track: entry.ref, ticket: ticket.ref };
+    }
+    throw new Refusal(`${name} is not a ticket of any track here`);
   }
 
   private async runLocked(): Promise<RunnerOutcome> {
