@@ -24,7 +24,7 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
     .action(async (options: { peek?: boolean; json?: boolean; ticket?: string }) => {
       if (options.ticket !== undefined) {
         if (options.peek) throw new Error("--ticket claims a ticket; it cannot be combined with --peek");
-        const line = await claimTicket(deps, parseIssueRef(options.ticket));
+        const { text: line } = await claimTicket(deps, parseIssueRef(options.ticket));
         return print(options.json ? JSON.stringify({ claimed: formatIssueRef(parseIssueRef(options.ticket)) }, null, 2) : line);
       }
       if (!options.json) {

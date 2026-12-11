@@ -39,9 +39,9 @@ export async function runnerOnce(deps: ContextDeps, options: { peek: boolean }):
 }
 
 /** Claims one ready ticket through the runner's own checks and starts its worker (`klyro runner --ticket`). */
-export async function claimTicket(deps: ContextDeps, ref: IssueRef): Promise<string> {
+export async function claimTicket(deps: ContextDeps, ref: IssueRef): Promise<{ text: string; session: string }> {
   const claimed = await (await createRunner(deps)).claimTicket(ref);
-  return `claimed ${formatIssueRef(claimed.ticket)} on ${formatIssueRef(claimed.track)}; its worker started`;
+  return { text: `claimed ${formatIssueRef(claimed.ticket)} on ${formatIssueRef(claimed.track)}; its worker ${claimed.session} started`, session: claimed.session };
 }
 
 /** One clerk run, then the janitor's sweep when it is due, as `klyro clerk` does. */

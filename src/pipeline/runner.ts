@@ -125,7 +125,7 @@ export class PipelineRunner {
    * track's switches want it, then the ready-to-working claim and its
    * `claimed` event. Each refusal says why.
    */
-  async claimTicket(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef }> {
+  async claimTicket(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef; session: string }> {
     try {
       return await withLock(join(this.deps.stateDir, "runner.lock"), { clock: this.deps.clock, waitMs: 0 }, () => this.claimTicketLocked(ref));
     } catch (error) {
@@ -134,7 +134,7 @@ export class PipelineRunner {
     }
   }
 
-  private async claimTicketLocked(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef }> {
+  private async claimTicketLocked(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef; session: string }> {
     const name = formatIssueRef(ref);
     const live = (await this.deps.sessions.list()).filter((v) => v.record.role === "worker" && LIVE.has(v.state));
     if (live.some((v) => sameIssue(parseIssueRef(v.record.ref), ref))) throw new Refusal(`${name} already has a running worker`);
@@ -152,9 +152,9 @@ export class PipelineRunner {
       if (why !== undefined) throw new Refusal(`${name} cannot start: ${why}`);
       const problem = await this.briefProblem(ticket.ref, entry.switches.requireBriefReview);
       if (problem !== undefined) throw new Refusal(`${name} is not claimed: ${problem.why}`);
-      const failed = await this.claim({ track: entry.ref, ticket });
-      if (failed !== undefined) throw new Refusal(`${name}: ${failed}`);
-      return { track: entry.ref, ticket: ticket.ref };
+      const result = await this.claim({ track: entry.ref, ticket });
+      if ("failed" in result) throw new Refusal(`${name}: ${result.failed}`);
+      return { track: entry.ref, ticket: ticket.ref, session: result.session };
     }
     throw new Refusal(`${name} is not a ticket of any track here`);
   }
@@ -169,8 +169,8 @@ export class PipelineRunner {
     const failed: string[] = [];
     for (const candidate of candidates.slice(0, limit - working)) {
       const result = await this.claim(candidate);
-      if (result === undefined) claimed.push(candidate.ticket.ref);
-      else failed.push(`${formatIssueRef(candidate.ticket.ref)}: ${result}`);
+      if ("session" in result) claimed.push(candidate.ticket.ref);
+      else failed.push(`${formatIssueRef(candidate.ticket.ref)}: ${result.failed}`);
     }
     return { kind: "ran", claimed, failed, notes };
   }
@@ -236,15 +236,15 @@ export class PipelineRunner {
     }
   }
 
-  /** Claims one ticket and starts its worker; returns why it failed, if it did. */
-  private async claim({ track, ticket }: Candidate): Promise<string | undefined> {
+  /** Claims one ticket and starts its worker: the session's name, or why it failed. */
+  private async claim({ track, ticket }: Candidate): Promise<{ session: string } | { failed: string }> {
     const ref = formatIssueRef(ticket.ref);
     try {
       // Re-read just before the write: refused unless it is still ready.
       await this.deps.tracks.setStatus(ticket.ref, "working", { from: ["ready"] });
     } catch (error) {
       // Someone else moved it first: nothing to undo and nothing to report.
-      return `not claimed: ${(error as Error).message}`;
+      return { failed: `not claimed: ${(error as Error).message}` };
     }
     let session;
     try {
@@ -257,10 +257,10 @@ export class PipelineRunner {
         (e: unknown) => `it could not be set back to ready (${(e as Error).message}); fix its label`,
       );
       await this.tell(track, { type: "claim-failed", ticket: ref, detail: `the worker for ${ref} did not start: ${why}; ${back}` });
-      return `worker did not start: ${why}`;
+      return { failed: `worker did not start: ${why}` };
     }
     await this.tell(track, { type: "claimed", ticket: ref, detail: `worker ${session.record.name} started on ${ref}` });
-    return undefined;
+    return { session: session.record.name };
   }
 
   /** An event that cannot be written is reported, never allowed to undo a claim. */

@@ -168,7 +168,7 @@ describe("runner", () => {
     await expect(w.runner().claimTicket(parseIssueRef("o/r#2"))).rejects.toThrow(/o\/r#2 cannot start/);
     await expect(w.runner().claimTicket(parseIssueRef("o/r#9"))).rejects.toThrow(/not a ticket of any track here/);
     // Not the top ticket: the one the owner named.
-    expect(await w.runner().claimTicket(parseIssueRef("o/r#4"))).toEqual({ track: parseIssueRef(TRACK), ticket: parseIssueRef("o/r#4") });
+    expect(await w.runner().claimTicket(parseIssueRef("o/r#4"))).toEqual({ track: parseIssueRef(TRACK), ticket: parseIssueRef("o/r#4"), session: "w-4" });
     expect(w.labels("o/r#4")).toEqual(["klyro:working"]);
     expect(w.labels("o/r#3")).toEqual(["klyro:ready"]);
     expect(w.startedOn).toEqual([TRACK]);

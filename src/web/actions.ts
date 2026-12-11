@@ -4,7 +4,7 @@ import { loadConfig } from "../config.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
 import { Refusal } from "../refusal.js";
 import { GitError } from "../sessions/git.js";
-import { SessionError, SessionService } from "../sessions/service.js";
+import { SessionError } from "../sessions/service.js";
 import { TmuxError } from "../sessions/tmux.js";
 import { BriefError } from "../tickets/brief.js";
 import { type ActionRequest, type ActionResult, type AwayView, actionCommand } from "./shared-actions.js";
@@ -71,7 +71,9 @@ export function portalActions(deps: ContextDeps): PortalActions {
     },
     claimTicket: async (issue) => {
       const ref = parseIssueRef(issue);
-      return result({ kind: "ticket-claim", issue: formatIssueRef(ref) }, `${await claimTicket(deps, ref)}. ${TRUST_NOTE}`, { session: SessionService.nameFor("worker", ref) });
+      // The session the runner started, by the name it got, not one rebuilt here.
+      const claimed = await claimTicket(deps, ref);
+      return result({ kind: "ticket-claim", issue: formatIssueRef(ref) }, `${claimed.text}. ${TRUST_NOTE}`, { session: claimed.session });
     },
     stopSession: async (session, options) => {
       const stopped = await (await sessions()).stop(session, options);
