@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import { createTrackService, settingsService, trackRegistry, type ContextDeps } from "../context.js";
 import { whyNotStartable } from "../tickets/model.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
-import { isTicketStatus, STATUSES } from "../tickets/status.js";
+import { STATUSES } from "../tickets/status.js";
 import { safeText } from "../text.js";
 import { formatSwitches, formatTrack } from "../tracks/format.js";
 
@@ -104,7 +104,6 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
     .command("status <issue> <status>")
     .description(`Set a ticket's status label: ${STATUSES.join(", ")}`)
     .action(async (issue: string, status: string) => {
-      if (!isTicketStatus(status)) throw new Error(`"${status}" is not a status; use one of ${STATUSES.join(", ")}`);
       const ref = parseIssueRef(issue);
       await (await service()).setStatusChecked(ref, status);
       print(`${formatIssueRef(ref)} is now ${status}.`);
