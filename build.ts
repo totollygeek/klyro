@@ -193,9 +193,11 @@ class KlyroBuild extends Build {
 
   /**
    * The settings both reviewers share, so they cannot drift apart.
-   * Reviewers never approve a pull request (no `.approve()`): Klyro's clerk
-   * merges a PR once someone other than its author approves it, so a bot's
-   * approval would merge on the AI review alone.
+   * A clean review approves the pull request as totollybot and a review with
+   * open findings requests changes; that approval is the one the `main`
+   * ruleset requires. Klyro's clerk counts it too, so on a track with
+   * `auto_merge` on a green PR merges on the AI review alone; with it off
+   * (the default) the clerk still asks the owner first.
    */
   #reviewer(r: Reviewer): Reviewer {
     return (
@@ -208,6 +210,7 @@ class KlyroBuild extends Build {
         .skipIfKeyMissing()
         .onError("warn")
         .comment("append")
+        .approve((a) => a.requestChanges(true))
         .commentToken(this.reviewToken)
         // The Claude Code CLI is not handed the App's credentials.
         .withholdEnv(this.botAppId, this.botAppKey)
@@ -270,7 +273,8 @@ class KlyroBuild extends Build {
     reviewers: [this.securityReview, this.generalReview],
     baseBranch: "main",
     fetchBase: false,
-    command: (c) => c.secrets(this.botAppId, this.botAppKey),
+    // The pull-request job holds the App's key so the bot, not github-actions, posts the decision.
+    secrets: [this.botAppId, this.botAppKey],
     egress: "block",
     allowedEndpoints: [
       "nodejs.org:443",
