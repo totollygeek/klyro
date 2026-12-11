@@ -119,6 +119,8 @@ function DecisionCard({
   const open = d.status !== "withdrawn" && d.acted === undefined;
   // Over Tailscale with no passkey registered for this page, signed answers are given on the localhost page.
   const localhostOnly = remote && view.needsSignature;
+  // Over Tailscale the server refuses to withdraw a decision whose answer needs a passkey.
+  const onTailscale = useActions().remote;
   const chosen = d.answer?.chosen;
   const blind = d.blindPick;
   const ordered = [...p.options].sort((a, b) => (a.id === p.recommended ? -1 : b.id === p.recommended ? 1 : 0));
@@ -196,7 +198,7 @@ function DecisionCard({
         d.answer?.note && <p className="meta">Note: {d.answer.note}</p>
       )}
       <p className="meta">Meanwhile: {p.meanwhile}</p>
-      {d.status === "open" && <Withdraw id={p.id} />}
+      {d.status === "open" && (onTailscale && view.needsSignature ? <p className="meta">A decision that needs your passkey is withdrawn only on the localhost page of the machine Klyro runs on.</p> : <Withdraw id={p.id} />)}
       {d.withdrawn !== undefined && <p className="meta">Withdrawn: {d.withdrawn.reason}</p>}
     </article>
   );

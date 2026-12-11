@@ -123,18 +123,25 @@ export function portalActions(deps: ContextDeps): PortalActions {
  * they stay server errors.
  */
 function refusing(actions: PortalActions): PortalActions {
-  const wrapped: Record<string, unknown> = {};
-  for (const [name, action] of Object.entries(actions) as [string, (...args: unknown[]) => Promise<ActionResult>][]) {
-    wrapped[name] = async (...args: unknown[]) => {
-      try {
-        return await action(...args);
-      } catch (error) {
-        if (error instanceof SessionError || error instanceof TmuxError || error instanceof GitError || error instanceof BriefError) throw new Refusal(error.message);
-        throw error;
-      }
-    };
-  }
-  return wrapped as unknown as PortalActions;
+  const guard = <R>(run: Promise<R>): Promise<R> =>
+    run.catch((error: unknown) => {
+      if (error instanceof SessionError || error instanceof TmuxError || error instanceof GitError || error instanceof BriefError) throw new Refusal(error.message);
+      throw error;
+    });
+  return {
+    addTrack: (issue) => guard(actions.addTrack(issue)),
+    removeTrack: (issue) => guard(actions.removeTrack(issue)),
+    startSession: (role, issue, track) => guard(actions.startSession(role, issue, track)),
+    claimTicket: (issue) => guard(actions.claimTicket(issue)),
+    stopSession: (session, options) => guard(actions.stopSession(session, options)),
+    sendSession: (session, text) => guard(actions.sendSession(session, text)),
+    chooseSession: (session, option) => guard(actions.chooseSession(session, option)),
+    peekSession: (session, lines) => guard(actions.peekSession(session, lines)),
+    setTicketStatus: (issue, status) => guard(actions.setTicketStatus(issue, status)),
+    approveMerge: (issue) => guard(actions.approveMerge(issue)),
+    runRunner: (peek) => guard(actions.runRunner(peek)),
+    runClerk: (dryRun) => guard(actions.runClerk(dryRun)),
+  };
 }
 
 /** Away mode from the state directory and the config, as `klyro away` reads and sets it. */

@@ -26,7 +26,7 @@ export interface NeedItem {
   readonly text: string;
   /** A path in this app (starts with "/") or a GitHub URL. */
   readonly link?: string;
-  /** A command to run in a terminal; the server now sends `actions` instead. */
+  /** A terminal command to copy beside the buttons, such as attaching to a session at its folder-trust prompt. */
   readonly command?: string;
   /** Buttons that deal with it on the page. */
   readonly actions?: readonly OwnerAction[];

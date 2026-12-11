@@ -108,8 +108,9 @@ describe("over Tailscale", () => {
     expect(within(nav).getAllByRole("link").map((a) => a.textContent)).toEqual(["Decisions", "Sessions"]);
     const deploy = await screen.findByRole("article", { name: "Question deploy?" });
     expect(within(deploy).getByText("This answer needs your passkey. Register one for this page (above), or give it on the localhost page of the machine Klyro runs on.")).toBeTruthy();
-    // Withdrawing is allowed over Tailscale; the signed answer is not.
-    expect(within(deploy).queryAllByRole("button").map((b) => b.textContent)).toEqual(["Withdraw"]);
+    // Over Tailscale neither the signed answer nor withdrawing it is offered: both are refused there.
+    expect(within(deploy).queryAllByRole("button").map((b) => b.textContent)).toEqual([]);
+    expect(within(deploy).getByText("A decision that needs your passkey is withdrawn only on the localhost page of the machine Klyro runs on.")).toBeTruthy();
     expect(within(screen.getByRole("article", { name: "Question plain?" })).getAllByRole("button").length).toBe(3);
     expect(screen.queryByText(/No passkey yet/)).toBeNull();
     fireEvent.click(within(nav).getByRole("link", { name: "Sessions" }));
