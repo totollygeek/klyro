@@ -4,6 +4,7 @@ import { act, cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SettingsView } from "../../src/web/shared";
 import { App } from "./App";
+import { topicOf } from "./live";
 import { released } from "./usePoll";
 
 /** The paths the page fetched, in order. */
@@ -218,5 +219,15 @@ describe("the live indicator", () => {
     // The views poll meanwhile.
     await tick(60_000);
     expect(loads("/api/shipped")).toBe(2);
+  });
+});
+
+describe("stream topics", () => {
+  it("names only a topic the page knows", () => {
+    expect(topicOf('{"type":"decision"}')).toBe("decision");
+    expect(topicOf('{"type":"changed","what":"switches"}')).toBe("switches");
+    expect(topicOf('{"type":"changed","what":"renamed"}')).toBeUndefined();
+    expect(topicOf('{"type":"other"}')).toBeUndefined();
+    expect(topicOf("not json")).toBeUndefined();
   });
 });

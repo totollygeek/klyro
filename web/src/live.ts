@@ -1,4 +1,4 @@
-import type { FeedChange } from "../../src/web/shared";
+import { FEED_CHANGES, type FeedChange } from "../../src/web/shared";
 
 /**
  * Live updates from the server's event stream (GET /api/events), shared by
@@ -10,6 +10,7 @@ import type { FeedChange } from "../../src/web/shared";
 
 /** What an event is about: its type (decision, session, merged), or what a `changed` event names. */
 export type Topic = "decision" | "session" | "merged" | FeedChange;
+const TOPICS: ReadonlySet<string> = new Set<Topic>(["decision", "session", "merged", ...FEED_CHANGES]);
 
 /**
  * `local` is true for a change the page itself made (an action it ran), false
@@ -152,11 +153,12 @@ async function read(own: AbortController): Promise<void> {
 }
 
 /** The topic of one event's data; undefined when it cannot be read, so only views that take every event reload. */
-function topicOf(json: string): Topic | undefined {
+export function topicOf(json: string): Topic | undefined {
   try {
     const event = JSON.parse(json) as { type?: unknown; what?: unknown };
     const topic = event.type === "changed" ? event.what : event.type;
-    return typeof topic === "string" ? (topic as Topic) : undefined;
+    // Only a topic this page knows; anything else from a newer or older server reloads nothing by topic.
+    return typeof topic === "string" && TOPICS.has(topic) ? (topic as Topic) : undefined;
   } catch {
     return undefined;
   }
