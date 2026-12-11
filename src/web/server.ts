@@ -465,7 +465,12 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
   };
   return {
     getHealth: async ({ query }) => admin.health(query.get("refresh") === "1"),
-    postHealthAction: async ({ body }) => admin.run((body as z.infer<typeof healthActionBody>).action),
+    postHealthAction: async ({ body }) => {
+      const { action, assertion } = body as z.infer<typeof healthActionBody>;
+      // Uninstalling stops every job and this page: once a passkey exists, a local process cannot do it unasked.
+      if (action === "uninstall") await signed({ kind: "admin", action: { id: "uninstall" } }, assertion, "klyro uninstall");
+      return admin.run(action);
+    },
     getHealthJobs: async () => {
       const run = await admin.jobs();
       return run !== undefined ? { run } : {};
@@ -478,7 +483,8 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
       const field = (await admin.config(false)).fields.find((f) => f.key === key);
       if (field === undefined) throw new HttpError(400, `${key} is not a setting this page changes; pick one from the list`);
       if (field.readOnly !== undefined) throw new HttpError(400, `${key}: ${field.readOnly}`);
-      if (configChangeSigned(key)) await signedAdmin({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
+      // Every write is signed once a passkey exists; a key that weakens a safety check also needs one to exist.
+      await (configChangeSigned(key) ? signedAdmin : signed)({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
       const result = await deps.settings.setConfig(key, value, "page");
       return { command: result.command, config: await admin.config(await deps.signer.registered()) };
     },
@@ -491,7 +497,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     },
     postAdminAction: async ({ body }) => {
       const { action, assertion } = body as z.infer<typeof adminActionBody>;
-      if (action.id === "passkey-replace" || action.id === "remote-enroll") throw new HttpError(400, `${action.id} has its own route`);
+      if (action.id === "passkey-replace" || action.id === "remote-enroll" || action.id === "uninstall") throw new HttpError(400, `${action.id} has its own route`);
       const command = adminCommand(action);
       // Turning remote access on opens a way in; turning it off or removing a key only closes one.
       await (action.id === "remote-setup" ? signedAdmin : signed)({ kind: "admin", action }, assertion, command);

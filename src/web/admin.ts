@@ -74,7 +74,8 @@ export class AdminService {
 
   async health(refresh: boolean): Promise<HealthView> {
     const checks = await this.deps.health(refresh);
-    return { at: new Date(this.deps.clock.now()).toISOString(), checks };
+    const { registered } = await this.passkey();
+    return { at: new Date(this.deps.clock.now()).toISOString(), checks, passkey: registered };
   }
 
   /** Runs one Health action; a failure is reported in its lines, not thrown. */

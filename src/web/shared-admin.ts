@@ -59,6 +59,8 @@ export interface HealthCheck {
 export interface HealthView {
   readonly at: string;
   readonly checks: readonly HealthCheck[];
+  /** Whether a passkey is registered: then uninstalling the jobs is signed. */
+  readonly passkey: boolean;
 }
 
 /** What a Health action did: the command it ran and its output, line by line. */
@@ -216,7 +218,8 @@ export type AdminAction =
   | { readonly id: "remote-setup"; readonly httpsPort?: number | undefined }
   | { readonly id: "remote-off" }
   | { readonly id: "remote-enroll" }
-  | { readonly id: "remote-key-remove"; readonly key: string };
+  | { readonly id: "remote-key-remove"; readonly key: string }
+  | { readonly id: "uninstall" };
 
 /** The klyro command an admin action runs, as the owner would type it. */
 export function adminCommand(action: AdminAction): string {
@@ -232,6 +235,8 @@ export function adminCommand(action: AdminAction): string {
       return "klyro remote enroll";
     case "remote-key-remove":
       return `klyro remote keys remove ${action.key}`;
+    case "uninstall":
+      return "klyro uninstall";
   }
 }
 

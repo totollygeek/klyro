@@ -31,9 +31,10 @@ export const checkFixSchema = z
 const healthCheck = z
   .strictObject({ name: z.string(), status: z.enum(["ok", "warn", "fail"]), detail: z.string(), fixes: z.array(checkFixSchema).optional() })
   .meta({ id: "HealthCheck" });
-export const healthSchema = z.strictObject({ at: iso, checks: z.array(healthCheck) }).meta({ id: "HealthView" });
+export const healthSchema = z.strictObject({ at: iso, checks: z.array(healthCheck), passkey: z.boolean() }).meta({ id: "HealthView" });
 
-export const healthActionBody = z.strictObject({ action: z.enum(HEALTH_ACTIONS) }).meta({ id: "HealthActionRequest" });
+/** One Health action; uninstalling the jobs carries an assertion once a passkey is registered. */
+export const healthActionBody = z.strictObject({ action: z.enum(HEALTH_ACTIONS), assertion: webauthnResponse.optional() }).meta({ id: "HealthActionRequest" });
 export const healthActionResultSchema = z
   .strictObject({ command: z.string(), ok: z.boolean(), lines: z.array(z.string()), started: z.boolean().optional() })
   .meta({ id: "HealthActionResult" });
@@ -121,6 +122,7 @@ export const adminActionSchema = z
     z.strictObject({ id: z.literal("remote-off") }),
     z.strictObject({ id: z.literal("remote-enroll") }),
     z.strictObject({ id: z.literal("remote-key-remove"), key: z.string().min(6).max(200) }),
+    z.strictObject({ id: z.literal("uninstall") }),
   ])
   .meta({ id: "AdminAction" });
 /** What the local page asks to sign: an admin action, a config key, or a track switch. */

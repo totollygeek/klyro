@@ -3,6 +3,7 @@ import type { ActionResult, CheckFix, HealthAction, HealthCheck, HealthView, Job
 import { HEALTH_COMMANDS, HEALTH_LABELS } from "../../../src/web/shared-admin";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
+import { signChange } from "./Admin";
 
 /** Actions that ask once more: they stop things. */
 const CONFIRM: Partial<Record<HealthAction, string>> = {
@@ -53,7 +54,9 @@ export function Health() {
     if (ask !== undefined && !confirm(ask)) return;
     setBusy(action);
     try {
-      const answer = await api<ActionResult>("/api/health/run", { action });
+      // Once a passkey exists, uninstalling is signed: it stops every job and this page.
+      const assertion = action === "uninstall" && view?.passkey === true ? await signChange({ kind: "admin", action: { id: "uninstall" } }) : undefined;
+      const answer = await api<ActionResult>("/api/health/run", { action, ...(assertion !== undefined ? { assertion } : {}) });
       setResult(answer);
       if (answer.started === true) await loadJobs();
       else setView(await api<HealthView>("/api/health?refresh=1").catch(() => view));

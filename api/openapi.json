@@ -1518,7 +1518,7 @@
     "/health/run": {
       "post": {
         "operationId": "postHealthAction",
-        "summary": "Run one maintenance action: the same code as its klyro command",
+        "summary": "Run one maintenance action: the same code as its klyro command; uninstall is signed once a passkey is registered",
         "description": "Refused over Tailscale.",
         "x-klyro-remote": "local-only",
         "requestBody": {
@@ -1646,7 +1646,7 @@
       },
       "post": {
         "operationId": "postConfig",
-        "summary": "Set one config key; a key that weakens a safety check is signed once a passkey is registered",
+        "summary": "Set one config key; signed once a passkey is registered, and a key that weakens a safety check needs one registered first",
         "description": "Refused over Tailscale.",
         "x-klyro-remote": "local-only",
         "requestBody": {
@@ -2006,6 +2006,19 @@
             "required": [
               "id",
               "key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "uninstall"
+              }
+            },
+            "required": [
+              "id"
             ],
             "additionalProperties": false
           }
@@ -3143,6 +3156,13 @@
               "triage-resume",
               "scorecard"
             ]
+          },
+          "assertion": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
           }
         },
         "required": [
@@ -3250,11 +3270,15 @@
             "items": {
               "$ref": "#/components/schemas/HealthCheck"
             }
+          },
+          "passkey": {
+            "type": "boolean"
           }
         },
         "required": [
           "at",
-          "checks"
+          "checks",
+          "passkey"
         ],
         "additionalProperties": false
       },

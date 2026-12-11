@@ -324,6 +324,22 @@ describe("All settings", () => {
     expect((await s.api("/api/admin/config", { key: "selfImprovement.repo", value: '"o/other"' })).status).toBe(403);
   });
 
+  it("signs every config write and uninstalling the jobs once a passkey exists", async () => {
+    const s = await serve();
+    expect(healthSchema.parse((await s.api("/api/health")).body).passkey).toBe(false);
+    const key = await s.register();
+    expect(healthSchema.parse((await s.api("/api/health")).body).passkey).toBe(true);
+    expect((await s.api("/api/admin/config", { key: "maxWorkingSessions", value: "5" })).status).toBe(403);
+    const assertion = await s.sign(key, { kind: "config", key: "maxWorkingSessions", value: "5" });
+    expect((await s.api("/api/admin/config", { key: "maxWorkingSessions", value: "5", assertion })).status).toBe(200);
+    const unsigned = await s.api("/api/health/run", { action: "uninstall" });
+    expect(unsigned.status).toBe(403);
+    expect(unsigned.body.error).toContain("needs your passkey");
+    expect((await s.api("/api/admin/action", { action: { id: "uninstall" } })).status).toBe(400);
+    const signed = await s.sign(key, { kind: "admin", action: { id: "uninstall" } });
+    expect((await s.api("/api/health/run", { action: "uninstall", assertion: signed })).body).toMatchObject({ ok: true, started: true });
+  });
+
   it("refuses a key that weakens a safety check unsigned once a passkey exists, and takes it signed for that exact value", async () => {
     const s = await serve();
     // Before a passkey exists a signed key is refused: nothing on this machine changes it with nothing asked.
@@ -345,8 +361,8 @@ describe("All settings", () => {
     expect(JSON.parse(await readFile(s.configFile, "utf8")).sessions.sandbox).toEqual({ enabled: false });
     // A challenge is good once.
     expect((await s.api("/api/admin/config", { key: "sessions.sandbox.enabled", value: "false", assertion })).status).toBe(403);
-    // A key that weakens nothing needs no signature.
-    expect((await s.api("/api/admin/config", { key: "maxWorkingSessions", value: "5" })).status).toBe(200);
+    // Once a passkey exists, a key that weakens nothing is signed too.
+    expect((await s.api("/api/admin/config", { key: "maxWorkingSessions", value: "5" })).status).toBe(403);
   });
 
   it("never sets a signed or parent config key through the older settings route", async () => {

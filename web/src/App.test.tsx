@@ -455,6 +455,7 @@ describe("Updates when offline", () => {
 describe("Health", () => {
   const health: HealthView = {
     at: new Date().toISOString(),
+    passkey: false,
     checks: [
       { name: "config", status: "ok", detail: "valid" },
       { name: "jobs", status: "warn", detail: "runner not scheduled", fixes: [{ kind: "action", action: "install", label: "Install the scheduled jobs", command: "klyro install" }] },
@@ -488,6 +489,20 @@ describe("Health", () => {
     const button = await screen.findByRole("button", { name: "Uninstall the scheduled jobs" });
     fireEvent.click(button);
     expect(confirm).toHaveBeenCalledOnce();
+    expect(calls.some((c) => c.path === "/api/health/run")).toBe(false);
+  });
+
+  it("signs uninstalling the jobs once a passkey is registered, and sends nothing unsigned", async () => {
+    at("/health");
+    routes["GET /api/health"] = { ...health, passkey: true };
+    routes["GET /api/health/jobs"] = {};
+    routes["POST /api/admin/sign"] = { challenge: "abc" };
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    render(<App />);
+    expect(await screen.findByText("runner not scheduled")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Uninstall the scheduled jobs" })));
+    expect(calls.find((c) => c.path === "/api/admin/sign")?.body).toEqual({ action: { kind: "admin", action: { id: "uninstall" } } });
+    // This browser has no passkeys: the uninstall is never sent unsigned.
     expect(calls.some((c) => c.path === "/api/health/run")).toBe(false);
   });
 });

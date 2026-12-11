@@ -73,7 +73,8 @@ function AllSettings({ passkey }: { passkey: boolean }) {
       return;
     }
     try {
-      const assertion = field.signed && (view?.passkey ?? passkey) ? await signChange({ kind: "config", key: field.key, value }) : undefined;
+      // Once a passkey exists every change is signed, so a local process cannot change settings unasked.
+      const assertion = (view?.passkey ?? passkey) ? await signChange({ kind: "config", key: field.key, value }) : undefined;
       const answer = await api<{ command: string; config: ConfigView }>("/api/admin/config", { key: field.key, value, ...(assertion !== undefined ? { assertion } : {}) });
       setView(answer.config);
       setResult({ text: `Ran: ${answer.command}`, error: false });
