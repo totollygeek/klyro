@@ -4,7 +4,7 @@ import { cleanup, configure, fireEvent, render, screen, within } from "@testing-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionRow } from "../../../../src/web/shared";
 import { statusText } from "./LiveTerminal";
-import { backoff, chooseSession, chunks, groupByTrack, refLinks, serverError, STORED_SESSION, terminalUrl } from "./protocol";
+import { backoff, chooseSession, chunks, FINAL_CLOSE_CODES, groupByTrack, openLink, refLinks, serverError, STORED_SESSION, terminalUrl } from "./protocol";
 import { SessionsWorkspace } from "./SessionsWorkspace";
 
 // xterm.js needs a real browser's layout; the page around it is what is tested here.
@@ -60,11 +60,33 @@ describe("terminal helpers", () => {
     ]);
   });
 
-  it("chooses ?session= first, then the stored session while it is listed", () => {
-    expect(chooseSession(SESSIONS, "?session=x", "klyro-triage")).toBe("x");
+  it("chooses ?session= first, then the stored session, each only while it is listed", () => {
+    expect(chooseSession(SESSIONS, "?session=klyro-worker-a-b-9-ccc", "klyro-triage")).toBe("klyro-worker-a-b-9-ccc");
+    expect(chooseSession(SESSIONS, "?session=x", "klyro-triage")).toBe("klyro-triage");
+    expect(chooseSession(SESSIONS, "?session=x", null)).toBeUndefined();
     expect(chooseSession(SESSIONS, "", "klyro-triage")).toBe("klyro-triage");
     expect(chooseSession(SESSIONS, "", "klyro-gone")).toBeUndefined();
     expect(chooseSession(SESSIONS, "", null)).toBeUndefined();
+  });
+
+  it("opens only http and https links, in a new tab without opener or referrer", () => {
+    const opened: string[][] = [];
+    const open = (u: string, t: string, f: string) => opened.push([u, t, f]);
+    expect(openLink("https://github.com/o/r/pull/3", open)).toBe(true);
+    expect(openLink("http://localhost:3000/", open)).toBe(true);
+    for (const bad of ["javascript:alert(1)", "file:///etc/passwd", "data:text/html,x", "vscode://open", "not a url"]) expect(openLink(bad, open)).toBe(false);
+    expect(opened).toEqual([
+      ["https://github.com/o/r/pull/3", "_blank", "noopener,noreferrer"],
+      ["http://localhost:3000/", "_blank", "noopener,noreferrer"],
+    ]);
+  });
+
+  it("stops trying after a refusal that will not change, and tries again after a failure", () => {
+    expect(FINAL_CLOSE_CODES.has(4404)).toBe(true);
+    expect(FINAL_CLOSE_CODES.has(1008)).toBe(true);
+    expect(FINAL_CLOSE_CODES.has(1011)).toBe(false);
+    expect(FINAL_CLOSE_CODES.has(1006)).toBe(false);
+    expect(statusText("s", false, false, { kind: "stopped", why: "no Klyro session named s" })).toBe("Not connected: no Klyro session named s. Reload the page to try again.");
   });
 
   it("reads the server's refusal", () => {
@@ -88,6 +110,8 @@ describe("Sessions page", () => {
     history.replaceState(null, "", "/sessions");
     vi.stubGlobal("fetch", async (path: string) => {
       if (path === "/api/sessions") return new Response(JSON.stringify({ sessions: SESSIONS }), { status: 200 });
+      if (path.startsWith("/api/v1/sessions/") && path.endsWith("/screen"))
+        return new Response(JSON.stringify({ name: "x", screen: "$ plain screen\n", ansi: false, at: "2026-12-10T12:00:00Z" }), { status: 200 });
       return new Response(JSON.stringify({ error: "no route" }), { status: 404 });
     });
   });
@@ -111,9 +135,20 @@ describe("Sessions page", () => {
     expect(within(bar).getByRole("button", { name: "Copy attach command" }).getAttribute("title")).toBe("klyro session attach klyro-worker-o-r-5-aaa");
     cleanup();
 
+    // Over Tailscale: the screen as plain text, read-only, never xterm.js.
     history.replaceState(null, "", "/sessions");
     render(<SessionsWorkspace remote={true} />);
-    expect((await screen.findByTestId("terminal")).textContent).toBe("klyro-worker-o-r-5-aaa read-only");
+    expect((await screen.findByLabelText("Screen of klyro-worker-o-r-5-aaa")).textContent).toBe("$ plain screen\n");
+    expect(screen.queryByTestId("terminal")).toBeNull();
+    expect(screen.getByRole("status").textContent).toMatch(/^Read-only over Tailscale/);
+  });
+
+  it("does not open a session the address names that is not listed", async () => {
+    history.replaceState(null, "", "/sessions?session=klyro-gone");
+    render(<SessionsWorkspace remote={false} />);
+    await screen.findByRole("heading", { name: "No track" });
+    expect(screen.getByText("Pick a session to see its terminal.")).toBeTruthy();
+    expect(screen.queryByTestId("terminal")).toBeNull();
   });
 
   it("opens the session named in the address", async () => {

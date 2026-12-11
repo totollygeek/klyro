@@ -1,5 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
-import { request } from "node:http";
+import { type IncomingMessage, request } from "node:http";
+import { PassThrough } from "node:stream";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
@@ -17,8 +18,8 @@ import { TrackRegistry } from "../src/tracks/registry.js";
 import { buildOpenApi } from "../src/web/api.js";
 import { type RunningRemoteServer, startRemoteServer } from "../src/web/remote.js";
 import { screenSchema } from "../src/web/schemas-terminal.js";
-import { type RunningInboxServer, startInboxServer } from "../src/web/server.js";
-import { SessionTerminals } from "../src/web/terminal.js";
+import { LOCAL_PAGE_CSP, type RunningInboxServer, SECURITY_HEADERS, startInboxServer } from "../src/web/server.js";
+import { MAX_INPUT_BYTES, MAX_TERMINALS, SessionTerminals } from "../src/web/terminal.js";
 import { WebViews } from "../src/web/views.js";
 import { FakeClock, tempDir } from "./helpers.js";
 
@@ -78,7 +79,12 @@ class FakeTmux {
   history = ["old 1", "old 2"];
   screen = ["\x1b[32m$\x1b[0m ls", "a  b", ""];
   failAttach: string | undefined;
+  /** Never answers a command, as a hung tmux. */
+  silent = false;
+  /** Sent in the same chunk right after the cursor block's %end, as tmux may. */
+  afterCursor = "";
   ended = 0;
+  killed = 0;
   private data: (chunk: Buffer) => void = () => {};
   private exit: (code: number | null, stderr: string) => void = () => {};
   private n = 100;
@@ -92,12 +98,15 @@ class FakeTmux {
       },
       end: () => {
         this.ended++;
+        if (this.silent) return;
         setImmediate(() => {
           this.send("%exit\n");
           this.exit(0, "");
         });
       },
-      kill: () => {},
+      kill: () => {
+        this.killed++;
+      },
       onData: (listener) => {
         this.data = listener;
       },
@@ -123,12 +132,17 @@ class FakeTmux {
   }
 
   private answer(line: string): void {
+    if (this.silent) return;
     const n = ++this.n;
     let body: string[] = [];
-    if (line.startsWith("display-message")) body = [`%3 ${this.history.length} 4 1 ${this.screen.length}`];
-    else if (line.startsWith("capture-pane") && line.includes("-E -1")) body = this.history;
+    let after = "";
+    if (line.startsWith("display-message") && line.includes("pane_id")) body = [`%3 ${this.history.length}`];
+    else if (line.startsWith("display-message")) {
+      body = [`4 1 ${this.screen.length}`];
+      after = this.afterCursor;
+    } else if (line.startsWith("capture-pane") && line.includes("-E -1")) body = this.history;
     else if (line.startsWith("capture-pane")) body = this.screen;
-    setImmediate(() => this.send(`%begin 2 ${n} 1\n${body.map((b) => `${b}\n`).join("")}%end 2 ${n} 1\n`));
+    setImmediate(() => this.send(`%begin 2 ${n} 1\n${body.map((b) => `${b}\n`).join("")}%end 2 ${n} 1\n${after}`));
   }
 }
 
@@ -142,9 +156,11 @@ describe("control attachment", () => {
     expect(tmux.spawned).toEqual([{ program: "tmux", args: ["-L", "klyro", "-C", "attach-session", "-t", `=${SESSION}`] }]);
     expect(tmux.lines).toEqual([
       "refresh-client -C 120x3",
-      `display-message -p -t '=${SESSION}:' '#{pane_id} #{history_size} #{cursor_x} #{cursor_y} #{pane_height}'`,
+      `display-message -p -t '=${SESSION}:' '#{pane_id} #{history_size}'`,
+      // Sent together, the cursor read right after the screen.
       "capture-pane -p -e -J -S -2000 -E -1 -t %3",
       "capture-pane -p -e -t %3",
+      "display-message -p -t %3 '#{cursor_x} #{cursor_y} #{pane_height}'",
     ]);
     expect(snapshot).toBe("\x1b[H\x1b[2Jold 1\r\nold 2\r\n\x1b[32m$\x1b[0m ls\r\na  b\r\n\x1b[2;5H");
     a.close();
@@ -182,6 +198,39 @@ describe("control attachment", () => {
     expect(exited).toHaveLength(1);
   });
 
+  it("keeps output that comes in the same chunk right after the capture's last block", async () => {
+    const tmux = new FakeTmux();
+    tmux.afterCursor = "%output %3 AFTER\\015\\012\n";
+    const a = new ControlAttachment({ spawn: tmux.spawn, env: {}, session: SESSION, cols: 80, rows: 3 });
+    await a.ready;
+    const seen: string[] = [];
+    a.onOutput((d) => seen.push(d.toString()));
+    expect(seen).toEqual(["AFTER\r\n"]);
+    a.close();
+  });
+
+  it("fails ready when tmux does not answer in time, and kills a client that does not exit after the detach", async () => {
+    const tmux = new FakeTmux();
+    tmux.silent = true;
+    const timers: Array<{ ms: number; fn: () => void }> = [];
+    const after = (ms: number, fn: () => void) => {
+      const timer = { ms, fn };
+      timers.push(timer);
+      return () => {
+        if (timers.includes(timer)) timers.splice(timers.indexOf(timer), 1);
+      };
+    };
+    const a = new ControlAttachment({ spawn: tmux.spawn, env: {}, session: SESSION, cols: 80, rows: 24, after });
+    expect(timers.map((t) => t.ms)).toEqual([10_000]);
+    timers.shift()?.fn();
+    await expect(a.ready).rejects.toThrow("tmux did not answer within 10 seconds");
+    expect(tmux.ended).toBe(1);
+    expect(tmux.killed).toBe(0);
+    expect(timers.map((t) => t.ms)).toEqual([2_000]);
+    timers.shift()?.fn();
+    expect(tmux.killed).toBe(1);
+  });
+
   it("refuses a name that is not a session name, and fails ready when tmux cannot attach", async () => {
     const tmux = new FakeTmux();
     expect(() => new ControlAttachment({ spawn: tmux.spawn, env: {}, session: "x; kill-server", cols: 1, rows: 1 })).toThrow(/not a session name/);
@@ -201,7 +250,7 @@ afterEach(async () => {
   for (const s of remoteServers.splice(0)) await s.close();
 });
 
-async function setup() {
+async function setup(options: { maxBuffered?: number } = {}) {
   const dir = await tempDir();
   const clock = new FakeClock();
   const tracks = new TrackRegistry(join(dir, "tracks.json"));
@@ -222,8 +271,11 @@ async function setup() {
     spawn: tmux.spawn,
     after: (_ms, fn) => {
       timers.push(fn);
-      return () => timers.splice(timers.indexOf(fn), 1);
+      return () => {
+        if (timers.includes(fn)) timers.splice(timers.indexOf(fn), 1);
+      };
     },
+    ...(options.maxBuffered !== undefined ? { maxBuffered: options.maxBuffered } : {}),
   });
   const passkeys = new PasskeyStore(join(dir, "passkey.json"));
   const remoteKeys = new RemoteKeyStore(join(dir, "remote-keys.json"), clock);
@@ -259,8 +311,8 @@ async function setup() {
   return { dir, clock, terminal, tmux, runs, timers, inbox, passkeys, remoteKeys, settings, views, uiDir };
 }
 
-async function local() {
-  const s = await setup();
+async function local(options: { maxBuffered?: number } = {}) {
+  const s = await setup(options);
   const server = await startInboxServer({ inbox: s.inbox, passkeys: s.passkeys, clock: s.clock, port: 0, views: s.views, settings: s.settings, uiDir: s.uiDir, terminal: s.terminal });
   inboxServers.push(server);
   const origin = `http://localhost:${server.port}`;
@@ -353,7 +405,7 @@ describe("web terminal socket", () => {
     for (const name of ["klyro-unknown", "owner-own-session"]) {
       const t = await open(server.port, `/api/v1/sessions/${name}/terminal`, { Host: `localhost:${server.port}`, Origin: origin });
       t.ws.send(JSON.stringify({ cols: 80, rows: 24 }));
-      expect(await t.closed).toBe(1008);
+      expect(await t.closed).toBe(4404);
       expect(JSON.parse(t.messages[0]?.text ?? "{}")).toEqual({ error: `no Klyro session named ${name}` });
     }
     expect(tmux.spawned).toHaveLength(0);
@@ -372,7 +424,7 @@ describe("web terminal socket", () => {
     const t = await open(server.port, path, headers);
     while (timers.length === 0) await tick();
     timers[0]?.();
-    expect(await t.closed).toBe(1008);
+    expect(await t.closed).toBe(1011);
     expect(JSON.parse(t.messages[0]?.text ?? "{}").error).toMatch(/did not come within 10 seconds/);
     expect(tmux.spawned).toHaveLength(0);
   });
@@ -382,15 +434,73 @@ describe("web terminal socket", () => {
     tmux.failAttach = "can't find session";
     const t = await open(server.port, `/api/sessions/${SESSION}/terminal`, { Host: `localhost:${server.port}`, Origin: origin });
     t.ws.send(JSON.stringify({ cols: 80, rows: 24 }));
-    expect(await t.closed).toBe(1008);
+    expect(await t.closed).toBe(1011);
     expect(JSON.parse(t.messages[0]?.text ?? "{}").error).toContain("can't find session");
+  });
+
+  it("opens at most 16 terminals, even when upgrades come at once, and frees a slot when one closes", async () => {
+    const { server, origin } = await local();
+    const headers = { Host: `localhost:${server.port}`, Origin: origin };
+    const path = `/api/v1/sessions/${SESSION}/terminal`;
+    const results = await Promise.allSettled(Array.from({ length: MAX_TERMINALS + 1 }, () => open(server.port, path, headers)));
+    const opened = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+    const refused = results.flatMap((r) => (r.status === "rejected" ? [r.reason as { status?: number }] : []));
+    expect(opened).toHaveLength(MAX_TERMINALS);
+    expect(refused.map((r) => r.status)).toEqual([503]);
+    opened[0]?.ws.close();
+    await opened[0]?.closed;
+    let again: Opened | undefined;
+    for (let i = 0; i < 50 && again === undefined; i++) again = await open(server.port, path, headers).catch(async () => (await tick(), undefined));
+    expect(again).toBeDefined();
+    for (const t of [...opened, again]) t?.ws.close();
+  });
+
+  it("closes a socket that sends more than 1 MiB at once", async () => {
+    const { server, origin, tmux } = await local();
+    const t = await open(server.port, `/api/v1/sessions/${SESSION}/terminal`, { Host: `localhost:${server.port}`, Origin: origin });
+    t.ws.send(JSON.stringify({ cols: 80, rows: 24 }));
+    await t.next(1);
+    t.ws.send(Buffer.alloc(MAX_INPUT_BYTES + 1, 0x61), { binary: true });
+    expect(await t.closed).toBe(1009);
+    expect(tmux.lines.some((l) => l.startsWith("send-keys"))).toBe(false);
+  });
+
+  it("closes a page that leaves too much output unread", async () => {
+    const { server, origin, tmux } = await local({ maxBuffered: -1 });
+    const t = await open(server.port, `/api/v1/sessions/${SESSION}/terminal`, { Host: `localhost:${server.port}`, Origin: origin });
+    t.ws.send(JSON.stringify({ cols: 80, rows: 24 }));
+    await t.next(1);
+    tmux.output("more");
+    expect(await t.closed).toBe(1011);
+    expect(JSON.parse(t.messages[1]?.text ?? "{}").error).toMatch(/does not keep up/);
+  });
+
+  it("refuses an upgrade that does not come from this machine", async () => {
+    const { terminal } = await setup();
+    const socket = new PassThrough();
+    let written = "";
+    socket.on("data", (c: Buffer) => (written += c.toString()));
+    const req = {
+      socket: { remoteAddress: "192.168.1.5" },
+      url: `/api/v1/sessions/${SESSION}/terminal`,
+      headers: { host: "localhost:6767", origin: "http://localhost:6767", upgrade: "websocket" },
+    } as unknown as IncomingMessage;
+    await terminal.upgrade(req, socket, Buffer.alloc(0), 6767);
+    await tick();
+    expect(written).toMatch(/^HTTP\/1\.1 403 Forbidden\r\n/);
+    expect(written).toContain("only this machine may open a terminal");
   });
 
   it("answers a plain GET of the terminal with 426, and serves the /sessions page", async () => {
     const { origin } = await local();
     const plain = await fetch(`${origin}/api/v1/sessions/${SESSION}/terminal`, { headers: { "X-Klyro": "1" } });
     expect(plain.status).toBe(426);
-    expect((await fetch(`${origin}/sessions`)).status).toBe(200);
+    const page = await fetch(`${origin}/sessions`);
+    expect(page.status).toBe(200);
+    // Only the localhost page allows the inline styles xterm.js writes; its API answers stay strict.
+    expect(page.headers.get("content-security-policy")).toBe(LOCAL_PAGE_CSP);
+    expect(LOCAL_PAGE_CSP).toContain("script-src 'self';");
+    expect(plain.headers.get("content-security-policy")).toBe(SECURITY_HEADERS["Content-Security-Policy"]);
   });
 });
 
@@ -463,6 +573,17 @@ describe("web terminal over Tailscale", () => {
     expect((await get(`/api/v1/sessions/${SESSION}/terminal`)).status).toBe(403);
     await expect(open(server.port, `/api/v1/sessions/${SESSION}/terminal`, { ...headers, Origin: `https://${HOST}` })).rejects.toMatchObject({ status: 403 });
     expect(tmux.spawned).toHaveLength(0);
+    // The Tailscale page keeps the strict policy: it shows the screen as plain text, without xterm.js.
+    const page = await new Promise<string | undefined>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port: server.port, path: "/sessions", headers }, (res) => {
+        res.resume();
+        resolve(res.headers["content-security-policy"] as string | undefined);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(page).toBe(SECURITY_HEADERS["Content-Security-Policy"]);
+    expect(page).not.toContain("unsafe-inline");
   });
 
   it("documents the routes' remote rules in the OpenAPI document", () => {

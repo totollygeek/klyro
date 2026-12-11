@@ -60,12 +60,32 @@ export function groupByTrack(rows: readonly SessionRow[]): TrackGroup[] {
 
 export const STORED_SESSION = "klyro.session";
 
-/** The session to show: `?session=` first, else the one last shown, while it is still listed. */
+/** The session to show: `?session=` first, else the one last shown, each only while it is listed. */
 export function chooseSession(rows: readonly SessionRow[], search: string, stored: string | null): string | undefined {
+  const listed = (name: string | null) => name !== null && rows.some((r) => r.name === name);
   const asked = new URLSearchParams(search).get("session");
-  if (asked !== null && asked !== "") return asked;
-  return stored !== null && rows.some((r) => r.name === stored) ? stored : undefined;
+  if (listed(asked)) return asked ?? undefined;
+  return listed(stored) ? (stored ?? undefined) : undefined;
 }
+
+/** Opens a link from the terminal only when it is http or https, in a new tab that cannot reach this page. */
+export function openLink(uri: string, open: (url: string, target: string, features: string) => unknown = (u, t, f) => window.open(u, t, f)): boolean {
+  let url: URL;
+  try {
+    url = new URL(uri);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  open(url.href, "_blank", "noopener,noreferrer");
+  return true;
+}
+
+/**
+ * Close codes after which the page stops trying: the session is not Klyro's
+ * (4404), or the server refused what the page sent (1008). Mirrors src/web/terminal.ts.
+ */
+export const FINAL_CLOSE_CODES: ReadonlySet<number> = new Set([4404, 1008]);
 
 /** A text message from the server: `{"error": …}` before it closes. */
 export function serverError(text: string): string | undefined {

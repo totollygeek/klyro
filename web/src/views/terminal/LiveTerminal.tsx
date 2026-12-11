@@ -6,9 +6,14 @@ import "@xterm/xterm/css/xterm.css";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type { SessionScreen } from "../../../../src/web/shared";
 import { api } from "../../api";
-import { backoff, chunks, SCREEN_POLL_MS, screenPath, serverError, terminalUrl } from "./protocol";
+import { backoff, chunks, FINAL_CLOSE_CODES, openLink, SCREEN_POLL_MS, screenPath, serverError, terminalUrl } from "./protocol";
 
-type Link = { readonly kind: "live" } | { readonly kind: "connecting" } | { readonly kind: "retrying"; readonly inSeconds: number; readonly why?: string } | { readonly kind: "read-only"; readonly why?: string };
+type Link =
+  | { readonly kind: "live" }
+  | { readonly kind: "connecting" }
+  | { readonly kind: "retrying"; readonly inSeconds: number; readonly why?: string }
+  | { readonly kind: "stopped"; readonly why: string }
+  | { readonly kind: "read-only"; readonly why?: string };
 
 /** A screen as the terminal draws it: from the top left, lines ended with CR LF. */
 function drawn(screen: string): string {
@@ -41,12 +46,14 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       fontSize: 13,
       theme: { background: "#12151b", foreground: "#e6e9ef" },
+      // OSC 8 links from the session's output: http(s) only, never a confirm or a same-tab fallback.
+      linkHandler: { activate: (_event, text) => void openLink(text), allowNonHttpProtocols: false },
     });
     const fit = new FitAddon();
     const finder = new SearchAddon();
     term.loadAddon(fit);
     term.loadAddon(finder);
-    term.loadAddon(new WebLinksAddon((_event, uri) => window.open(uri, "_blank", "noopener,noreferrer")));
+    term.loadAddon(new WebLinksAddon((_event, uri) => void openLink(uri)));
     term.open(element);
     terminal.current = term;
     search.current = finder;
@@ -138,9 +145,16 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
         }
         term.write(new Uint8Array(event.data));
       };
-      ws.onclose = () => {
+      ws.onclose = (event: CloseEvent) => {
         if (stopped) return;
         streamed = false;
+        if (FINAL_CLOSE_CODES.has(event.code)) {
+          // Trying again cannot help: say why and show nothing more.
+          stopped = true;
+          stopPolling();
+          setLink({ kind: "stopped", why: why ?? `the server closed the terminal (${event.code})` });
+          return;
+        }
         const wait = backoff(attempt++);
         setLink({ kind: "retrying", inSeconds: wait / 1000, ...(why !== undefined ? { why } : {}) });
         pollScreen();
@@ -218,6 +232,7 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
 export function statusText(name: string, remote: boolean, focused: boolean, link: Link): string {
   if (remote) return "Read-only over Tailscale: typing into a session works only on the localhost page of Klyro's machine.";
   if (link.kind === "retrying") return `Not connected${link.why !== undefined ? ` (${link.why})` : ""}; showing the screen every second and trying again in ${link.inSeconds} s.`;
+  if (link.kind === "stopped") return `Not connected: ${link.why}. Reload the page to try again.`;
   if (link.kind === "connecting") return `Connecting to ${name}…`;
   if (focused) return `Typing into ${name}: every key goes to it. Cmd/Ctrl+Escape or a click outside stops.`;
   return `Click the terminal to type into ${name}. Cmd/Ctrl+F finds text.`;

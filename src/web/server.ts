@@ -42,8 +42,7 @@ export const MAX_BODY = 256 * 1024;
 
 export const SECURITY_HEADERS: Record<string, string> = {
   "Content-Security-Policy":
-    // The web terminal (xterm.js) sizes and colours its cells with <style> elements it writes itself, so styles may be inline; scripts may not.
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "no-referrer",
@@ -170,7 +169,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
     // Passkeys are bound to the name "localhost", never to an address.
     if (host !== localhost) return redirect(res, `http://${localhost}${url.pathname === "/" ? "/now" : url.pathname}`);
     if (url.pathname === "/") return redirect(res, "/now");
-    return serveApp(res, url.pathname, deps.uiDir ?? DEFAULT_UI_DIR);
+    return serveApp(res, url.pathname, deps.uiDir ?? DEFAULT_UI_DIR, APP_ROUTES, LOCAL_PAGE_CSP);
   }
 
   // The API is for the page only: same origin, and a header a plain form or link cannot send.
@@ -355,6 +354,15 @@ export async function readJson(req: IncomingMessage): Promise<unknown> {
   }
 }
 
+/**
+ * The localhost page's own policy. The web terminal (xterm.js) sizes its cells
+ * with <style> elements and colours 24-bit text with style attributes it writes
+ * itself, so inline styles are allowed there; scripts still come only from this
+ * origin. Every other answer, and the Tailscale page, keep SECURITY_HEADERS.
+ */
+export const LOCAL_PAGE_CSP =
+  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
 export function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
@@ -365,7 +373,7 @@ export function send(res: ServerResponse, status: number, body: unknown): void {
  * Vite wrote. File names are checked against a strict pattern, so a request
  * never reaches outside the app's folder.
  */
-export async function serveApp(res: ServerResponse, path: string, uiDir: string, routes: ReadonlySet<string> = APP_ROUTES): Promise<void> {
+export async function serveApp(res: ServerResponse, path: string, uiDir: string, routes: ReadonlySet<string> = APP_ROUTES, pageCsp?: string): Promise<void> {
   let file: string;
   let type: string;
   let immutable = false;
@@ -396,6 +404,7 @@ export async function serveApp(res: ServerResponse, path: string, uiDir: string,
   }
   res.writeHead(200, {
     ...SECURITY_HEADERS,
+    ...(pageCsp !== undefined && type.startsWith("text/html") ? { "Content-Security-Policy": pageCsp } : {}),
     "Content-Type": type,
     ...(immutable ? { "Cache-Control": "public, max-age=31536000, immutable" } : {}),
   });

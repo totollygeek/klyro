@@ -2,7 +2,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { protectionGaps } from "../src/github/protection.js";
-import { formatReport, PROTECTION_CACHE_MS, runDoctor, SANDBOX_CACHE_MS, type DoctorDeps } from "../src/doctor.js";
+import { formatReport, PROTECTION_CACHE_MS, runDoctor, SANDBOX_CACHE_MS, tmuxTooOld, type DoctorDeps } from "../src/doctor.js";
 import { SearchCache } from "../src/github/search-cache.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { trackKey } from "../src/tracks/service.js";
@@ -14,7 +14,7 @@ const viewerBody = {
   data: { viewer: { login: "octo" }, rateLimit: { remaining: 4900, limit: 5000, resetAt: "2026-12-10T13:00:00Z" } },
 };
 
-const allToolsWork = (program: string) => ({ code: 0, stdout: program === "claude" ? "2.1.336 (Claude Code)\n" : `${program} 1.0\nmore` });
+const allToolsWork = (program: string) => ({ code: 0, stdout: program === "claude" ? "2.1.336 (Claude Code)\n" : program === "tmux" ? "tmux 3.5a\n" : `${program} 1.0\nmore` });
 
 async function deps(overrides: Partial<DoctorDeps> = {}): Promise<DoctorDeps> {
   return {
@@ -40,7 +40,14 @@ describe("runDoctor", () => {
     expect(results.find((r) => r.name === "github")?.detail).toBe(
       "signed in as octo (token from GITHUB_TOKEN); 4900/5000 API points left",
     );
-    expect(results.find((r) => r.name === "tmux")?.detail).toBe("tmux 1.0");
+    expect(results.find((r) => r.name === "tmux")?.detail).toBe("tmux 3.5a");
+  });
+
+  it("warns on a tmux older than 3.2, which the web terminal needs", async () => {
+    expect(["tmux 3.1c", "tmux 2.9", "tmux 1.0"].map(tmuxTooOld)).toEqual([true, true, true]);
+    expect(["tmux 3.2", "tmux 3.8a", "tmux 4.0", "tmux master", "tmux next-3.6"].map(tmuxTooOld)).toEqual([false, false, false, false, false]);
+    const d = await deps({ run: fakeRunner((program) => (program === "tmux" ? { code: 0, stdout: "tmux 3.1c\n" } : allToolsWork(program))).run });
+    expect((await runDoctor(d)).find((r) => r.name === "tmux")).toMatchObject({ status: "warn", detail: "tmux 3.1c: the Sessions page's terminal needs tmux 3.2 or newer" });
   });
 
   it("fails an old Node, a missing tool, a broken config and an unsupported platform", async () => {

@@ -19,7 +19,16 @@ export const HELLO_TIMEOUT_MS = 10_000;
 /** Terminal sockets open at once, across every session. */
 export const MAX_TERMINALS = 16;
 /** Output waiting for a browser that does not read it; past this the socket is closed. */
-const MAX_BUFFERED = 16 * 1024 * 1024;
+export const MAX_BUFFERED = 16 * 1024 * 1024;
+
+/**
+ * Close codes: GONE says the session is not Klyro's (the page stops trying),
+ * 1008 a message the protocol does not allow (the page stops too), and 1011
+ * a terminal that could not attach or ended (the page tries again).
+ */
+export const CLOSE_GONE = 4404;
+export const CLOSE_REFUSED = 1008;
+export const CLOSE_FAILED = 1011;
 
 export interface SessionTerminalsDeps {
   /** Klyro's session registry: only a session in it is ever shown or attached. */
@@ -32,6 +41,8 @@ export interface SessionTerminalsDeps {
   /** Runs `fn` after `ms` and returns a cancel; tests pass their own timers. */
   readonly after?: (ms: number, fn: () => void) => () => void;
   readonly log?: (line: string) => void;
+  /** Tests lower the output a slow page may leave unread. */
+  readonly maxBuffered?: number;
 }
 
 const realAfter = (ms: number, fn: () => void): (() => void) => {
@@ -48,6 +59,8 @@ const realAfter = (ms: number, fn: () => void): (() => void) => {
 export class SessionTerminals {
   private readonly sockets = new WebSocketServer({ noServer: true, maxPayload: MAX_INPUT_BYTES, perMessageDeflate: false });
   private readonly env: NodeJS.ProcessEnv;
+  /** Terminal sockets open or being opened; taken before any await, so upgrades at once cannot pass the cap together. */
+  private open = 0;
 
   constructor(private readonly deps: SessionTerminalsDeps) {
     this.env = sessionEnv(deps.env);
@@ -84,10 +97,19 @@ export class SessionTerminals {
       return refuseUpgrade(socket, 404, "not found");
     }
     const name = match.params.name ?? "";
-    if (this.sockets.clients.size >= MAX_TERMINALS) return refuseUpgrade(socket, 503, "too many terminals are open");
+    if (this.open >= MAX_TERMINALS) return refuseUpgrade(socket, 503, "too many terminals are open");
+    this.open++;
+    let released = false;
+    // The upgraded WebSocket uses this same connection, so its end frees the slot whatever happened.
+    socket.once("close", () => {
+      if (released) return;
+      released = true;
+      this.open--;
+    });
     const record = await this.deps.registry.get(name).catch(() => undefined);
+    if (socket.destroyed) return;
     this.sockets.handleUpgrade(req, socket, head, (ws) => {
-      if (record === undefined) return refuse(ws, `no Klyro session named ${name}`);
+      if (record === undefined) return refuse(ws, `no Klyro session named ${name}`, CLOSE_GONE);
       this.serve(ws, record);
     });
   }
@@ -102,7 +124,7 @@ export class SessionTerminals {
     let attachment: ControlAttachment | undefined;
     let closed = false;
     const cancelHello = (this.deps.after ?? realAfter)(HELLO_TIMEOUT_MS, () => {
-      if (attachment === undefined) refuse(ws, "the terminal's size did not come within 10 seconds");
+      if (attachment === undefined) refuse(ws, "the terminal's size did not come within 10 seconds", CLOSE_FAILED);
     });
     ws.on("close", () => {
       closed = true;
@@ -120,23 +142,36 @@ export class SessionTerminals {
       if (size === undefined) return refuse(ws, "a text message must be the terminal's size: {cols, rows}, each 1 to 1000");
       if (attachment !== undefined) return attachment.resize(size.cols, size.rows);
       cancelHello();
-      const opened = new ControlAttachment({ spawn: this.deps.spawn ?? spawnControl, env: this.env, session: record.name, cols: size.cols, rows: size.rows });
+      let opened: ControlAttachment;
+      try {
+        opened = new ControlAttachment({
+          spawn: this.deps.spawn ?? spawnControl,
+          env: this.env,
+          session: record.name,
+          cols: size.cols,
+          rows: size.rows,
+          ...(this.deps.after !== undefined ? { after: this.deps.after } : {}),
+        });
+      } catch (error) {
+        this.deps.log?.(`terminal for ${record.name} could not start: ${(error as Error).message}`);
+        return refuse(ws, `could not attach to ${record.name}: ${(error as Error).message}`, CLOSE_FAILED);
+      }
       attachment = opened;
       opened.onExit((reason) => {
-        if (!closed) refuse(ws, `the terminal closed: ${reason}`);
+        if (!closed) refuse(ws, `the terminal closed: ${reason}`, CLOSE_FAILED);
       });
       opened.ready.then(
         (snapshot) => {
           if (closed) return;
           ws.send(snapshot, { binary: true });
           opened.onOutput((chunk) => {
-            if (ws.bufferedAmount > MAX_BUFFERED) return refuse(ws, "the page does not keep up with the session's output; reload it");
+            if (ws.bufferedAmount > (this.deps.maxBuffered ?? MAX_BUFFERED)) return refuse(ws, "the page does not keep up with the session's output; reload it", CLOSE_FAILED);
             ws.send(chunk, { binary: true });
           });
         },
         (error: unknown) => {
           this.deps.log?.(`terminal for ${record.name} failed: ${(error as Error).message}`);
-          refuse(ws, `could not attach to ${record.name}: ${(error as Error).message}`);
+          refuse(ws, `could not attach to ${record.name}: ${(error as Error).message}`, CLOSE_FAILED);
         },
       );
     });
@@ -153,8 +188,8 @@ function parseSize(text: string): { cols: number; rows: number } | undefined {
 }
 
 /** Says why in one text message, then closes. */
-function refuse(ws: WebSocket, error: string): void {
+function refuse(ws: WebSocket, error: string, code = CLOSE_REFUSED): void {
   if (ws.readyState !== ws.OPEN) return;
   ws.send(JSON.stringify({ error }));
-  ws.close(1008, "refused");
+  ws.close(code, "refused");
 }

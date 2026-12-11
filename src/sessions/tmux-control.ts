@@ -148,6 +148,18 @@ const PANE_ID = /^%\d+$/;
 /** Input goes in as `send-keys -H` with this many bytes per command. */
 const KEYS_PER_COMMAND = 256;
 const HISTORY_LINES = 2000;
+/** tmux must answer the attach and the captures within this, or the attach fails. */
+export const ATTACH_TIMEOUT_MS = 10_000;
+/** After a detach, tmux is killed if it has not exited within this. */
+export const KILL_AFTER_MS = 2_000;
+
+type Block = { readonly error: boolean; readonly lines: readonly Buffer[] };
+
+const realAfter = (ms: number, fn: () => void): (() => void) => {
+  const timer = setTimeout(fn, ms);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
 
 export interface AttachOptions {
   readonly spawn: ControlSpawn;
@@ -156,6 +168,8 @@ export interface AttachOptions {
   readonly session: string;
   readonly cols: number;
   readonly rows: number;
+  /** Runs `fn` after `ms` and returns a cancel; tests pass their own timers. */
+  readonly after?: (ms: number, fn: () => void) => () => void;
 }
 
 export class ControlError extends Error {
@@ -174,7 +188,9 @@ export class ControlError extends Error {
 export class ControlAttachment {
   private readonly process: ControlProcess;
   private readonly parser = new ControlParser();
-  private readonly pending: Array<(block: { error: boolean; lines: readonly Buffer[] }) => void> = [];
+  /** Called in order, one per command block, synchronously as the block's %end is read. */
+  private readonly pending: Array<(block: Block) => void> = [];
+  private readonly after: (ms: number, fn: () => void) => () => void;
   private pane: string | undefined;
   private streaming = false;
   private exited = false;
@@ -188,11 +204,25 @@ export class ControlAttachment {
 
   constructor(private readonly options: AttachOptions) {
     if (!SAFE_NAME.test(options.session)) throw new ControlError(`not a session name: ${options.session}`);
+    this.after = options.after ?? realAfter;
     this.process = options.spawn("tmux", ["-L", TMUX_SOCKET, "-C", "attach-session", "-t", `=${options.session}`], { env: options.env });
     let failed: (error: Error) => void = () => {};
     this.ready = new Promise<Buffer>((resolve, reject) => {
       failed = reject;
-      this.start().then(resolve, reject);
+      const cancel = this.after(ATTACH_TIMEOUT_MS, () => {
+        reject(new ControlError(`tmux did not answer within ${ATTACH_TIMEOUT_MS / 1000} seconds`));
+        this.close();
+      });
+      this.start().then(
+        (snapshot) => {
+          cancel();
+          resolve(snapshot);
+        },
+        (error: unknown) => {
+          cancel();
+          reject(error);
+        },
+      );
     });
     // Nobody may be waiting yet; the caller's own await reports it.
     this.ready.catch(() => {});
@@ -227,45 +257,60 @@ export class ControlAttachment {
     }
   }
 
-  /** The browser's size; with several viewers, the last one to resize sets the window's size. */
+  /** The browser's size; with several viewers, tmux sizes the window to the one most recently active (`window-size latest`). */
   resize(cols: number, rows: number): void {
     if (this.exited) return;
     this.command(`refresh-client -C ${cols}x${rows}`);
   }
 
-  /** Detaches; the session keeps running. */
+  /** Detaches; the session keeps running. A client that does not exit soon after is killed. */
   close(): void {
     if (this.exited || this.ending) return;
     this.ending = true;
     this.process.end();
+    this.after(KILL_AFTER_MS, () => {
+      if (!this.exited) this.process.kill();
+    });
   }
 
   private async start(): Promise<Buffer> {
     const target = `'=${this.options.session}:'`;
     this.resize(this.options.cols, this.options.rows);
-    const info = await this.run(`display-message -p -t ${target} '#{pane_id} #{history_size} #{cursor_x} #{cursor_y} #{pane_height}'`);
-    const [pane = "", history = "0", x = "0", y = "0", height = "0"] = (info[0] ?? Buffer.alloc(0)).toString("latin1").trim().split(" ");
+    const info = await this.run(`display-message -p -t ${target} '#{pane_id} #{history_size}'`);
+    const [pane = "", history = "0"] = (info[0] ?? Buffer.alloc(0)).toString("latin1").trim().split(" ");
     if (!PANE_ID.test(pane)) throw new ControlError(`tmux named no pane for ${this.options.session}`);
     this.pane = pane;
-    // History joined as the lines were written, so the browser wraps them to its own width; the screen as it is.
-    const past = Number(history) > 0 ? await this.run(`capture-pane -p -e -J -S -${HISTORY_LINES} -E -1 -t ${pane}`) : [];
-    const screen = await this.run(`capture-pane -p -e -t ${pane}`);
-    // From here on, every %output follows what the capture above already holds.
-    this.streaming = true;
-    const lines = [...past, ...screen.slice(0, Number(height) || screen.length)];
+    // Sent together, so tmux runs them back to back: the history (joined as the lines were written,
+    // so the browser wraps them to its own width), the screen as it is, and the cursor right after it.
+    // Streaming starts as the last block's %end is read, before any %output that follows it in the
+    // same chunk: that output is newer than the screen captured.
+    const past = Number(history) > 0 ? this.run(`capture-pane -p -e -J -S -${HISTORY_LINES} -E -1 -t ${pane}`) : Promise.resolve([]);
+    const screen = this.run(`capture-pane -p -e -t ${pane}`);
+    const cursor = this.run(`display-message -p -t ${pane} '#{cursor_x} #{cursor_y} #{pane_height}'`, () => {
+      this.streaming = true;
+    });
+    const [pastLines, screenLines, cursorLine] = await Promise.all([past, screen, cursor]);
+    const [x = "0", y = "0", height = "0"] = (cursorLine[0] ?? Buffer.alloc(0)).toString("latin1").trim().split(" ");
+    const lines = [...pastLines, ...screenLines.slice(0, Number(height) || screenLines.length)];
     const text = Buffer.concat(lines.flatMap((line, i) => (i === 0 ? [line] : [Buffer.from("\r\n"), line])));
-    const cursor = Buffer.from(`\x1b[${(Number(y) || 0) + 1};${(Number(x) || 0) + 1}H`);
-    return Buffer.concat([Buffer.from("\x1b[H\x1b[2J"), text, cursor]);
+    const at = Buffer.from(`\x1b[${(Number(y) || 0) + 1};${(Number(x) || 0) + 1}H`);
+    return Buffer.concat([Buffer.from("\x1b[H\x1b[2J"), text, at]);
   }
 
-  /** Sends a command and waits for its output block; rejects on %error. */
-  private async run(command: string): Promise<readonly Buffer[]> {
-    const block = await new Promise<{ error: boolean; lines: readonly Buffer[] }>((resolve) => {
+  /**
+   * Sends a command and waits for its output block; rejects on %error.
+   * `onBlock` runs synchronously when the block ends, before any later line is read.
+   */
+  private async run(command: string, onBlock?: () => void): Promise<readonly Buffer[]> {
+    const block = await new Promise<Block>((resolve) => {
       if (this.exited) {
         resolve({ error: true, lines: [Buffer.from("tmux has exited")] });
         return;
       }
-      this.pending.push(resolve);
+      this.pending.push((done) => {
+        if (!done.error) onBlock?.();
+        resolve(done);
+      });
       this.process.write(command);
     });
     if (block.error) throw new ControlError(block.lines.map((l) => l.toString("utf8")).join(" ").trim() || `tmux refused: ${command.split(" ")[0]}`);

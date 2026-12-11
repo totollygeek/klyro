@@ -5,6 +5,7 @@ import { api } from "../../api";
 import { usePoll } from "../../usePoll";
 import { SessionTable } from "../Sessions";
 import { LiveTerminal } from "./LiveTerminal";
+import { ScreenView } from "./ScreenView";
 import { chooseSession, groupByTrack, refLinks, STORED_SESSION } from "./protocol";
 import "./terminal.css";
 
@@ -24,13 +25,18 @@ function stored(): string | null {
 export function SessionsWorkspace({ remote }: { remote: boolean }) {
   const polled = usePoll(() => api<SessionsResponse>("/api/sessions"), 15_000);
   const data = polled.data;
-  const [selected, setSelected] = useState<string | undefined>(() => new URLSearchParams(location.search).get("session") || undefined);
+  // Chosen once the list is in: a ?session= or remembered name that is not listed is not opened.
+  const [selected, setSelected] = useState<string | undefined>();
+  const [chosen, setChosen] = useState(false);
 
   useEffect(() => {
-    if (selected === undefined && data !== undefined) setSelected(chooseSession(data.sessions, location.search, stored()));
-  }, [data, selected]);
+    if (chosen || data === undefined) return;
+    setChosen(true);
+    setSelected(chooseSession(data.sessions, location.search, stored()));
+  }, [data, chosen]);
 
   const select = (name: string) => {
+    setChosen(true);
     setSelected(name);
     try {
       localStorage.setItem(STORED_SESSION, name);
@@ -65,7 +71,7 @@ export function SessionsWorkspace({ remote }: { remote: boolean }) {
         ) : (
           <>
             <PaneBar name={selected} row={row} />
-            <LiveTerminal key={selected} name={selected} remote={remote} />
+            {remote ? <ScreenView key={selected} name={selected} /> : <LiveTerminal key={selected} name={selected} remote={false} />}
           </>
         )}
       </div>
