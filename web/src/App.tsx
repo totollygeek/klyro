@@ -2,13 +2,14 @@ import { type MouseEvent, useEffect, useState } from "react";
 import { Decisions } from "./views/Decisions";
 import { Now } from "./views/Now";
 import { Settings } from "./views/Settings";
-import { Sessions } from "./views/Sessions";
 import { Shipped } from "./views/Shipped";
 import { Updates } from "./views/Updates";
+import { SessionsWorkspace } from "./views/terminal/SessionsWorkspace";
 
 export const VIEWS = [
   { path: "/now", label: "Now" },
   { path: "/decisions", label: "Decisions" },
+  { path: "/sessions", label: "Sessions" },
   { path: "/shipped", label: "Shipped" },
   { path: "/settings", label: "Settings" },
   { path: "/updates", label: "Updates" },
@@ -50,6 +51,8 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
 
   const go = (event: MouseEvent<HTMLAnchorElement>, to: ViewPath) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+    // On the localhost page, only /sessions is served with the policy its terminal needs: load it, and leave it, as a page.
+    if (!remote && (to === "/sessions" || path === "/sessions")) return;
     event.preventDefault();
     if (to !== path) history.pushState(null, "", to);
     setPath(to);
@@ -73,7 +76,7 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
         {path === "/shipped" && <Shipped />}
         {path === "/settings" && <Settings />}
         {path === "/updates" && <Updates />}
-        {path === "/sessions" && <Sessions />}
+        {path === "/sessions" && <SessionsWorkspace remote={remote} />}
       </main>
     </div>
   );

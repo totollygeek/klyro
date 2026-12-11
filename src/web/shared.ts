@@ -105,6 +105,8 @@ export interface SessionRow {
   readonly startedAt: string;
   readonly attach: string;
   readonly activity?: ActivityJson;
+  /** The track it works for, as `owner/repo#n`: a manager's own ref, a worker's track when the runner started it. */
+  readonly track?: string;
 }
 
 export interface NowView {
@@ -369,4 +371,22 @@ export interface UpdatesView {
   readonly fetchFailed?: boolean;
   /** The last lines of the last update's output. */
   readonly log: readonly string[];
+}
+
+/**
+ * How the server closes a terminal socket, and so whether the page tries again:
+ * gone (the session is not Klyro's) and refused (a message the protocol does
+ * not allow) are final; failed (it could not attach, or it ended) is retried.
+ */
+export const TERMINAL_CLOSE = { gone: 4404, refused: 1008, failed: 1011 } as const;
+
+/** Close codes after which the page stops trying. */
+export const FINAL_TERMINAL_CLOSE: ReadonlySet<number> = new Set([TERMINAL_CLOSE.gone, TERMINAL_CLOSE.refused]);
+
+/** A session's visible screen, for the web terminal's first draw and its read-only view. */
+export interface SessionScreen {
+  readonly name: string;
+  readonly screen: string;
+  readonly ansi: boolean;
+  readonly at: string;
 }

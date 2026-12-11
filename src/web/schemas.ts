@@ -38,6 +38,7 @@ const sessionRow = z
     startedAt: iso,
     attach: z.string(),
     activity: activity.optional(),
+    track: z.string().optional(),
   })
   .meta({ id: "SessionRow" });
 const health = z.strictObject({ name: z.string(), status: z.enum(["ok", "warn", "fail"]), detail: z.string() }).meta({ id: "HealthItem" });

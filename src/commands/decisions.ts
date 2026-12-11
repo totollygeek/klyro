@@ -5,7 +5,7 @@ import { Tailscale } from "../remote/tailscale.js";
 import { startRemoteServer } from "../web/remote.js";
 import { systemClock } from "../clock.js";
 import { loadConfig } from "../config.js";
-import { type ContextDeps, createInbox, createWebViews, enrollmentStore, eventBus, rolesSource, serveRecordStore, settingsService, trackRegistry, updatesService } from "../context.js";
+import { type ContextDeps, createInbox, createWebViews, enrollmentStore, eventBus, rolesSource, serveRecordStore, sessionTerminals, settingsService, trackRegistry, updatesService } from "../context.js";
 import { LiveFeed } from "../web/feed.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
@@ -142,7 +142,8 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       const settings = settingsService(deps);
       // One feed for both pages: it reads the files only while a client listens.
       const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, log: print });
-      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed });
+      const terminal = sessionTerminals(deps, print);
+      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed, terminal });
       print(`Serving Klyro's web app at ${running.url}`);
       // The remote settings and the serve record are read again on every tick, so
       // `klyro remote setup` and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.
@@ -161,6 +162,7 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
             remoteKeys,
             enrollment: enrollmentStore(deps),
             feed,
+            terminal,
             clock,
             port: Number(new URL(record.backend).port),
             host: record.host,

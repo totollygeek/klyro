@@ -33,6 +33,7 @@ import { SettingsService } from "./settings.js";
 import { rolesView } from "./roles.js";
 import type { RolesView } from "./web/shared.js";
 import { WebViews } from "./web/views.js";
+import { SessionTerminals } from "./web/terminal.js";
 import { UpdatesService } from "./updates.js";
 import { CLONE_ROOT } from "./root.js";
 import { cleanEndedSession, Janitor } from "./janitor/janitor.js";
@@ -50,6 +51,16 @@ export interface ContextDeps {
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
   /** Whether the owner types in a terminal; tests stand in for it. */
   readonly isTerminal?: () => boolean;
+}
+
+/** The sessions Klyro started, `<state>/sessions.json`. */
+export function sessionRegistry(paths: KlyroPaths): SessionRegistry {
+  return new SessionRegistry(join(paths.stateDir, "sessions.json"));
+}
+
+/** The web terminal: sessions' screens and their WebSocket, for the registry's sessions only. */
+export function sessionTerminals(deps: ContextDeps, log?: (line: string) => void): SessionTerminals {
+  return new SessionTerminals({ registry: sessionRegistry(deps.paths), run: deps.run, env: deps.env, clock: deps.clock ?? systemClock, ...(log !== undefined ? { log } : {}) });
 }
 
 export function trackRegistry(paths: KlyroPaths): TrackRegistry {
@@ -164,7 +175,7 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
   return new SessionService({
     tmux: new Tmux(deps.run, clock, deps.env),
     workspaces: new Workspaces(deps.run, deps.paths.stateDir),
-    registry: new SessionRegistry(join(deps.paths.stateDir, "sessions.json")),
+    registry: sessionRegistry(deps.paths),
     config,
     stateDir: deps.paths.stateDir,
     clock,
@@ -299,7 +310,7 @@ export async function createJanitor(deps: ContextDeps): Promise<{ janitor: Janit
     clock,
     config: config.janitor,
     sessions: await createSessionService(deps),
-    registry: new SessionRegistry(join(deps.paths.stateDir, "sessions.json")),
+    registry: sessionRegistry(deps.paths),
     clerkState: () => new ClerkStateStore(join(deps.paths.stateDir, "clerk.json")).read(),
     events: eventBus(deps),
   });

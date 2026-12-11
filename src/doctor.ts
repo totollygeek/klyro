@@ -53,6 +53,18 @@ export interface DoctorDeps {
 
 const MIN_NODE: readonly [number, number] = [26, 0];
 
+/** The web terminal's tmux control mode needs this (command flags in %begin, `refresh-client -C WxH`). */
+const MIN_TMUX: readonly [number, number] = [3, 2];
+
+/** True for a `tmux -V` line older than MIN_TMUX; a version it cannot read (`tmux master`, `next-3.6`) passes. */
+export function tmuxTooOld(versionLine: string): boolean {
+  const m = /^tmux (\d+)\.(\d+)/.exec(versionLine.trim());
+  if (m === null) return false;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  return major < MIN_TMUX[0] || (major === MIN_TMUX[0] && minor < MIN_TMUX[1]);
+}
+
 /** Tools Klyro runs, with the argument that makes each print its version. */
 const TOOLS: ReadonlyArray<readonly [string, string, string]> = [
   ["git", "--version", "needed for worktrees"],
@@ -73,7 +85,9 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       guard(tool, async () => {
         const result = await deps.run(tool, [flag], { timeoutMs: 15_000 });
         if (result.code !== 0) return { status: "fail", detail: `not found or not working (${why})` };
-        return { status: "ok", detail: firstLine(result.stdout || result.stderr) };
+        const detail = firstLine(result.stdout || result.stderr);
+        if (tool === "tmux" && tmuxTooOld(detail)) return { status: "warn", detail: `${detail}: the Sessions page's terminal needs tmux ${MIN_TMUX.join(".")} or newer` };
+        return { status: "ok", detail };
       }),
     ),
     guard("config", async () => {

@@ -193,12 +193,17 @@ class KlyroBuild extends Build {
 
   /**
    * The settings both reviewers share, so they cannot drift apart.
-   * Reviewers never approve a pull request (no `.approve()`): Klyro's clerk
-   * merges a PR once someone other than its author approves it, so a bot's
-   * approval would merge on the AI review alone.
+   * On a comment-started run (`@totollybot review`), which runs the default
+   * branch's build with the App's key, a clean review approves the pull
+   * request as totollybot and open findings request changes; that approval is
+   * the one the `main` ruleset requires. The run on a push executes the pull
+   * request's own build, so it never holds the key and never decides. Klyro's
+   * clerk counts the approval too: on a track with `auto_merge` on a green PR
+   * merges on the AI review alone; with it off (the default) the clerk asks
+   * the owner first.
    */
   #reviewer(r: Reviewer): Reviewer {
-    return (
+    const configured = (
       r
         .provider("claude-code")
         .apiKey(this.claudeCodeToken)
@@ -222,6 +227,8 @@ class KlyroBuild extends Build {
         // review and `@totollybot accept <id> <reason>` accepts a finding.
         .discussion((d) => d.threads().commands("@totollybot"))
     );
+    // Only a comment-started run (ZUKE_REVIEW_PR set) runs main's build with the App's key.
+    return EnvTasks.get("ZUKE_REVIEW_PR") === undefined ? configured : configured.approve((a) => a.requestChanges(true));
   }
 
   securityReview = securityReviewer((r) => this.#reviewer(r));
@@ -270,6 +277,7 @@ class KlyroBuild extends Build {
     reviewers: [this.securityReview, this.generalReview],
     baseBranch: "main",
     fetchBase: false,
+    // The App's key goes only to the comment-started job, which runs the default branch's build.
     command: (c) => c.secrets(this.botAppId, this.botAppKey),
     egress: "block",
     allowedEndpoints: [
