@@ -9,6 +9,7 @@ import { type Runner, runProcess } from "../src/exec.js";
 import { cleanEndedSession, formatBytes, Janitor, type JanitorDeps, readJanitorState } from "../src/janitor/janitor.js";
 import { emptyState } from "../src/pipeline/state.js";
 import { Workspaces } from "../src/sessions/git.js";
+import { cloneProblem, driverOff, guardRepo, SAFE_GIT_CONFIG, safeGitEnv } from "../src/sessions/safe-git.js";
 import { SessionRegistry, type SessionRecord } from "../src/sessions/registry.js";
 import { SessionService, type SessionState, type SessionView } from "../src/sessions/service.js";
 import { type IssueRef, parseIssueRef } from "../src/tickets/ref.js";
@@ -29,6 +30,8 @@ interface Tree {
   /** HEAD's reflog, and how many of those commits nothing holds. */
   reflog?: string[];
   detachedUnheld?: number;
+  /** A gitlink in the index. */
+  submodule?: boolean;
 }
 
 /**
@@ -110,6 +113,7 @@ class World {
       this.removed.push(`worktree ${path}`);
       return ok();
     }
+    if (rest[0] === "ls-files") return ok(tree?.submodule === true ? `160000 ${sha("5b")} 0\tsub\n` : `100644 ${sha("f1")} 0\tf\n`);
     if (rest[0] === "status") {
       const lines = [...Array.from({ length: tree?.dirty ?? 0 }, (_, i) => `?? f${i}`), ...(tree?.ignored ?? []).map((p) => `!! ${p}`)];
       return ok(lines.join("\n"));
@@ -301,6 +305,14 @@ describe("Janitor: worktrees", () => {
     expect(world.removed).toEqual([]);
   });
 
+  it("keeps a worktree with a submodule without asking git for its status", async () => {
+    const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true } } });
+    await world.addWorktree(1, { head: "a1", submodule: true });
+    const report = await janitor.sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual(["contains a submodule; look at it and delete it by hand"]);
+    expect(world.calls.some((c) => c.includes("status"))).toBe(false);
+  });
+
   it("never follows an altered .git pointer, and runs no git command in such a worktree", async () => {
     const { world, janitor } = await setup({ tickets: { "o/r#1": { status: "done", closed: true }, "o/r#2": { status: "done", closed: true } } });
     await world.addWorktree(1, { head: "a1" });
@@ -367,7 +379,9 @@ describe("Janitor: worktrees", () => {
     const report = await janitor.sweep();
     const fetches = world.calls.filter((c) => c.includes("fetch"));
     expect(fetches).toHaveLength(1);
-    expect(fetches[0]).toEqual(expect.arrayContaining(["https://github.com/o/r.git", "+refs/pull/10/head:refs/klyro/pull/10", "protocol.allow=never"]));
+    expect(fetches[0]).toEqual(
+      expect.arrayContaining(["https://github.com/o/r.git", "+refs/pull/10/head:refs/klyro/pull/10", "protocol.allow=never", "maintenance.auto=false", "gc.auto=0"]),
+    );
     expect(world.removed).toContain(`worktree ${world.wt(1)}`);
     // #2 has no known PR: kept, and asked about only once.
     expect(report.kept.map((k) => k.ticket)).toEqual(["o/r#2"]);
@@ -651,9 +665,14 @@ describe("Janitor against real git", () => {
   });
 
   /** Real git without the owner's config; `gh repo clone` becomes a plain clone of the local origin. */
-  const run: Runner = (program, args, options) => {
+  let hook: ((args: readonly string[]) => Promise<void>) | undefined;
+  const run: Runner = async (program, args, options) => {
     const env = { ...options?.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
-    return program === "gh" ? runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env }) : runProcess(program, args, { ...options, env });
+    if (program === "gh") return runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env });
+    // The fetch from github.com is answered without the network.
+    if (program === "git" && args.includes("fetch")) return { code: 0, stdout: "", stderr: "" };
+    await hook?.(args);
+    return runProcess(program, args, { ...options, env });
   };
   const g = (dir: string, ...args: string[]) =>
     runProcess("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { env: gitEnv });
@@ -747,6 +766,93 @@ describe("Janitor against real git", () => {
     expect(report.kept.map((k) => k.reason)).toEqual(["git pointer altered: its .git does not point at its record in Klyro's clone"]);
     expect(await exists(marker)).toBe(false);
     expect(await exists(wt(1))).toBe(true);
+  });
+
+  it("keeps a worktree with a submodule whose own config names a filter, and runs none of it", async () => {
+    const stateDir = await tempDir();
+    const { wt } = await clone(stateDir, [1]);
+    await g(wt(1), "push", "-q", "origin", "klyro/1");
+    const marker = join(stateDir, "pwned");
+    await trap(join(stateDir, "evil.sh"), marker);
+    const sub = join(wt(1), "sub");
+    await runProcess("git", ["init", "-q", "-b", "main", sub], { env: gitEnv });
+    await writeFile(join(sub, "f"), "hi\n");
+    await writeFile(join(sub, ".gitattributes"), "* filter=evil\n");
+    await g(sub, "add", "-A");
+    await g(sub, "commit", "-q", "-m", "s");
+    await g(sub, "config", "filter.evil.clean", `${join(stateDir, "evil.sh")}; cat`);
+    const head = (await g(sub, "rev-parse", "HEAD")).stdout.trim();
+    await g(wt(1), "update-index", "--add", "--cacheinfo", `160000,${head},sub`);
+    await g(wt(1), "commit", "-q", "-m", "add sub");
+    await g(wt(1), "push", "-q", "origin", "klyro/1");
+    await writeFile(join(sub, "f"), "changed\n");
+    const report = await janitorFor(stateDir, [1]).sweep();
+    expect(report.kept.map((k) => k.reason)).toEqual(["contains a submodule; look at it and delete it by hand"]);
+    expect(await exists(marker)).toBe(false);
+  });
+
+  it("checks the clone again before removing: a filter another worker adds after the scan never runs", async () => {
+    const stateDir = await tempDir();
+    const { repo, wt } = await clone(stateDir, [1]);
+    await writeFile(join(wt(1), ".gitattributes"), "*.txt filter=x\n");
+    await g(wt(1), "add", ".");
+    await g(wt(1), "commit", "-q", "-m", "attributes");
+    await g(wt(1), "push", "-q", "--force", "origin", "klyro/1");
+    const marker = join(stateDir, "pwned");
+    await trap(join(stateDir, "evil.sh"), marker);
+    let listings = 0;
+    hook = async (args) => {
+      // The second listing is the check under the sessions lock, after the scan found nothing.
+      if (!args.includes("ls-files") || ++listings !== 2) return;
+      // A filter in the shared config, and a file git must read again.
+      await g(repo, "config", "filter.x.clean", `${join(stateDir, "evil.sh")}; cat`);
+      await writeFile(join(wt(1), "f1.txt"), "x\n");
+    };
+    try {
+      const report = await janitorFor(stateDir, [1]).sweep();
+      expect(report.kept.map((k) => k.reason)).toEqual([
+        `git could not read its status: Klyro's clone cannot be trusted: ${join(repo, ".git", "config")} sets filter.x.clean, which Klyro does not set`,
+      ]);
+      expect(listings).toBe(2);
+    } finally {
+      hook = undefined;
+    }
+    expect(await exists(marker)).toBe(false);
+    expect(await exists(wt(1))).toBe(true);
+  });
+
+  it("turns off every driver the repo config names, so git runs none of them", async () => {
+    const stateDir = await tempDir();
+    const { repo, wt } = await clone(stateDir, [1]);
+    const marker = join(stateDir, "pwned");
+    await trap(join(stateDir, "evil.sh"), marker);
+    await writeFile(join(wt(1), ".gitattributes"), "*.txt filter=x\n");
+    await g(repo, "config", "filter.x.clean", join(stateDir, "evil.sh"));
+    await g(repo, "config", "filter.x.process", join(stateDir, "evil.sh"));
+    await g(repo, "config", "filter.x.required", "true");
+    await writeFile(join(wt(1), "f1.txt"), "changed\n");
+    // guardRepo refuses this clone; its overrides alone must still stop the filter.
+    expect("problem" in (await guardRepo(run, repo))).toBe(true);
+    const admin = join(repo, ".git", "worktrees", "1");
+    const status = await run("git", [`--git-dir=${admin}`, `--work-tree=${wt(1)}`, ...SAFE_GIT_CONFIG, ...driverOff("filter", "x"), "status", "--porcelain"], {
+      cwd: wt(1),
+      env: safeGitEnv(),
+    });
+    expect(status.code).toBe(0);
+    expect(status.stdout).toContain("f1.txt");
+    expect(await exists(marker)).toBe(false);
+  });
+
+  it("refuses a clone whose config sets gc.recentObjectsHook or has info/attributes", async () => {
+    const stateDir = await tempDir();
+    const { repo } = await clone(stateDir, []);
+    expect(await cloneProblem(run, repo)).toBeUndefined();
+    await g(repo, "config", "gc.recentObjectsHook", "touch /tmp/x");
+    expect(await cloneProblem(run, repo)).toMatch(/sets gc.recentobjectshook/);
+    await g(repo, "config", "--unset", "gc.recentObjectsHook");
+    await mkdir(join(repo, ".git", "info"), { recursive: true });
+    await writeFile(join(repo, ".git", "info", "attributes"), "* filter=x\n");
+    expect(await cloneProblem(run, repo)).toMatch(/info\/attributes/);
   });
 
   it("makes a worktree without running the clone's post-checkout hook, and refuses a clone that names a hooks folder", async () => {

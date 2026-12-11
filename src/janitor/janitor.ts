@@ -10,7 +10,7 @@ import { isNotFound, writeFileAtomic } from "../fsutil.js";
 import { LockTimeoutError, withLock } from "../lock.js";
 import type { ClerkState } from "../pipeline/state.js";
 import type { SessionRecord, SessionRegistry } from "../sessions/registry.js";
-import { cloneProblem, readPlain, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv, unexpectedConfig } from "../sessions/safe-git.js";
+import { cloneProblem, driverOff, GH_CREDENTIALS, guardRepo, readPlain, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv, unexpectedConfig } from "../sessions/safe-git.js";
 import { SessionService, type SessionState, type SessionView } from "../sessions/service.js";
 import { parseIssueRef } from "../tickets/ref.js";
 import { DANGLING_AFTER_MS, type DockerItem, DockerJanitor } from "./docker.js";
@@ -156,6 +156,8 @@ interface Trusted {
 }
 
 interface GitTarget {
+  /** Klyro's clone, checked again before each call. */
+  readonly repoDir: string;
   readonly gitDir: string;
   readonly workTree?: string;
 }
@@ -363,8 +365,12 @@ export class Janitor {
    * HEAD that no branch, remote branch or PR head holds.
    */
   private async checkWork(c: Candidate, trusted: Trusted, clerk: Tickets): Promise<{ reason?: string; head?: string; unpushed?: boolean }> {
-    const at = { gitDir: trusted.admin, workTree: c.path };
-    const status = await this.git(at, ["status", "--porcelain", "--untracked-files=normal", "--ignored"]);
+    const at = { repoDir: this.repoDir(c.owner, c.repo), gitDir: trusted.admin, workTree: c.path };
+    // A submodule's own repo (its config, its attributes) is the worker's: git is never let near it.
+    const files = await this.git(at, ["ls-files", "--stage"]);
+    if (files.code !== 0) return { reason: `git could not list its files: ${firstLine(files.stderr)}` };
+    if (files.stdout.split("\n").some((l) => l.startsWith("160000 "))) return { reason: "contains a submodule; look at it and delete it by hand" };
+    const status = await this.git(at, ["status", "--porcelain", "--untracked-files=normal", "--ignored", "--ignore-submodules=all"]);
     if (status.code !== 0) return { reason: `git could not read its status: ${firstLine(status.stderr)}` };
     const lines = status.stdout.split("\n").filter((l) => l.trim() !== "");
     const changed = lines.filter((l) => !l.startsWith("!! ")).length;
@@ -429,8 +435,7 @@ export class Janitor {
         this.cloneTarget(c.owner, c.repo),
         [
           ...SAFE_GIT_NETWORK,
-          "-c", "credential.helper=",
-          "-c", "credential.helper=!gh auth git-credential",
+          ...GH_CREDENTIALS,
           "fetch", "--no-tags", "--no-recurse-submodules", "--no-write-fetch-head",
           `https://github.com/${c.owner}/${c.repo}.git`,
           `+refs/pull/${n}/head:${PULL_REFS}/${n}`,
@@ -647,7 +652,7 @@ export class Janitor {
   }
 
   private cloneTarget(owner: string, repo: string): GitTarget {
-    return { gitDir: join(this.repoDir(owner, repo), ".git") };
+    return { repoDir: this.repoDir(owner, repo), gitDir: join(this.repoDir(owner, repo), ".git") };
   }
 
   /** Klyro's clones, `<state>/repos/<owner>/<repo>`; never a checkout of the owner's own. */
@@ -731,12 +736,19 @@ export class Janitor {
     return sizes;
   }
 
-  /** Every call: an explicit git dir (and work tree), no hooks, fsmonitor, untracked cache or filters, no GIT_* variables. */
+  /**
+   * Every call: the clone checked again just before it (another worker may
+   * have changed it since the scan), an explicit git dir (and work tree), no
+   * hooks, fsmonitor, untracked cache, submodules, gc or filters, no GIT_*
+   * variables.
+   */
   private async git(at: GitTarget, args: readonly string[], timeoutMs = 10 * 60_000) {
     const filters = await this.ownerFilters();
+    const guard = await guardRepo(this.deps.run, at.repoDir, at.workTree !== undefined ? at.gitDir : undefined);
+    if ("problem" in guard) return { code: 1, stdout: "", stderr: `Klyro's clone cannot be trusted: ${guard.problem}` };
     return this.deps.run(
       "git",
-      [`--git-dir=${at.gitDir}`, ...(at.workTree !== undefined ? [`--work-tree=${at.workTree}`] : []), ...SAFE_GIT_CONFIG, ...filters, ...args],
+      [`--git-dir=${at.gitDir}`, ...(at.workTree !== undefined ? [`--work-tree=${at.workTree}`] : []), ...SAFE_GIT_CONFIG, ...filters, ...guard.args, ...args],
       { timeoutMs, env: safeGitEnv(), cwd: at.workTree ?? at.gitDir },
     );
   }
@@ -760,7 +772,7 @@ export class Janitor {
         if (match?.[1] !== undefined) drivers.add(match[1]);
       }
     }
-    this.filters = [...drivers].flatMap((d) => ["-c", `filter.${d}.clean=`, "-c", `filter.${d}.smudge=`, "-c", `filter.${d}.process=`, "-c", `filter.${d}.required=false`]);
+    this.filters = [...drivers].flatMap((d) => driverOff("filter", d));
     return this.filters;
   }
 }

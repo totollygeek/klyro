@@ -7,7 +7,7 @@ import { type Role, SessionRegistry } from "../sessions/registry.js";
 import type { SessionView } from "../sessions/service.js";
 import { formatIssueRef, type IssueRef, parseIssueRef } from "../tickets/ref.js";
 import { activityText } from "../web/shared.js";
-import { SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv } from "../sessions/safe-git.js";
+import { GH_CREDENTIALS, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv } from "../sessions/safe-git.js";
 import type { CommandIo } from "./tracks.js";
 
 export interface SessionCommandIo extends CommandIo {
@@ -154,8 +154,7 @@ export function registerWorkerCommands(program: Command, deps: ContextDeps, io: 
 const SAFE_GIT = [
   ...SAFE_GIT_CONFIG,
   ...SAFE_GIT_NETWORK,
-  "-c", "credential.helper=",
-  "-c", "credential.helper=!gh auth git-credential",
+  ...GH_CREDENTIALS,
 ];
 
 type WorkerGitDeps = Pick<ContextDeps, "env" | "run">;

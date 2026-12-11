@@ -397,11 +397,20 @@ describe("Workspaces against real git", () => {
     await rm(origin, { recursive: true, force: true });
   });
 
-  /** Runs real git without the owner's git config; `gh repo clone` becomes a plain clone of the local origin. */
-  const runner: Runner = (program, args, options) =>
-    program === "gh"
-      ? runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env: gitEnv })
-      : runProcess(program, args, { ...options, env: gitEnv });
+  const fetches: string[][] = [];
+  /**
+   * Runs real git without the owner's git config; `gh repo clone` becomes a
+   * plain clone of the local origin, and the fetch from github.com is noted
+   * and answered without the network.
+   */
+  const runner: Runner = async (program, args, options) => {
+    if (program === "gh") return runProcess("git", ["clone", "-q", origin, args[3] ?? ""], { ...options, env: gitEnv });
+    if (program === "git" && args.includes("fetch")) {
+      fetches.push([...args]);
+      return { code: 0, stdout: "", stderr: "" };
+    }
+    return runProcess(program, args, { ...options, env: gitEnv });
+  };
 
   it("clones once, makes a worktree on klyro/<n> from the default branch, and reuses it", async () => {
     const state = await tempDir();
@@ -415,6 +424,10 @@ describe("Workspaces against real git", () => {
     const upstream = await runProcess("git", ["-C", first.path, "rev-parse", "--abbrev-ref", "@{u}"], { env: gitEnv });
     expect(upstream.code).not.toBe(0);
     expect(await ws.ensureWorktree(ref)).toEqual(first);
+    // The second start fetched from the pinned GitHub URL, never origin's own, with gc and maintenance off.
+    const fetch = fetches.at(-1) ?? [];
+    expect(fetch).toEqual(expect.arrayContaining(["https://github.com/o/r.git", "+refs/heads/*:refs/remotes/origin/*", "maintenance.auto=false", "gc.auto=0", "protocol.allow=never"]));
+    expect(fetch).not.toContain("origin");
   });
 
   it("refuses to remove a worktree with uncommitted changes unless forced, and keeps the branch", async () => {
@@ -462,6 +475,10 @@ describe("klyro worker push and fetch", () => {
     "-c", "core.fsmonitor=",
     "-c", "core.untrackedCache=false",
     "-c", "core.attributesFile=/dev/null",
+    "-c", "diff.ignoreSubmodules=all",
+    "-c", "submodule.recurse=false",
+    "-c", "maintenance.auto=false",
+    "-c", "gc.auto=0",
     "-c", "protocol.allow=never",
     "-c", "protocol.https.allow=always",
     "-c", "credential.helper=",

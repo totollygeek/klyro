@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Runner } from "../exec.js";
 import { ensurePrivateDir } from "../fsutil.js";
 import type { IssueRef } from "../tickets/ref.js";
-import { cloneProblem, SAFE_GIT_CONFIG, safeGitEnv } from "./safe-git.js";
+import { cloneProblem, GH_CREDENTIALS, guardRepo, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv } from "./safe-git.js";
 
 export class GitError extends Error {
   constructor(action: string, stderr: string) {
@@ -49,7 +49,12 @@ export class Workspaces {
       // A worker's sandbox can write the clone's shared .git; git runs here outside it.
       const problem = await cloneProblem(this.run, dir);
       if (problem !== undefined) throw new GitError(`use Klyro's clone of ${owner}/${repo} (look at it, or delete ${dir} to clone again)`, problem);
-      const fetched = await this.git(dir, ["-c", "protocol.ext.allow=never", "fetch", "--prune", "--no-recurse-submodules", "origin"], 120_000);
+      // The URL is pinned: the clone's own remote.origin.url could name a helper program (`foo::...`).
+      const fetched = await this.git(
+        dir,
+        [...GH_CREDENTIALS, "fetch", "--prune", "--no-tags", "--no-recurse-submodules", githubUrl(owner, repo), "+refs/heads/*:refs/remotes/origin/*"],
+        120_000,
+      );
       if (fetched.code !== 0) throw new GitError(`fetch ${owner}/${repo}`, fetched.stderr);
       return dir;
     }
@@ -125,10 +130,20 @@ export class Workspaces {
       .map((line) => line.slice("worktree ".length));
   }
 
-  /** Every call runs outside the sandbox on a repo a worker can write to: no hooks, fsmonitor or GIT_* variables. */
-  private git(dir: string, args: readonly string[], timeoutMs = 30_000) {
-    return this.run("git", ["-C", dir, ...SAFE_GIT_CONFIG, ...args], { timeoutMs, env: safeGitEnv() });
+  /**
+   * Every call runs outside the sandbox on a repo a worker can write to, so
+   * the clone is checked again just before it: no hooks, fsmonitor, filters,
+   * gc, submodules or GIT_* variables, and the network over HTTPS only.
+   */
+  private async git(dir: string, args: readonly string[], timeoutMs = 30_000) {
+    const guard = await guardRepo(this.run, dir);
+    if ("problem" in guard) return { code: 1, stdout: "", stderr: `Klyro's clone cannot be trusted: ${guard.problem}` };
+    return this.run("git", ["-C", dir, ...SAFE_GIT_CONFIG, ...SAFE_GIT_NETWORK, ...guard.args, ...args], { timeoutMs, env: safeGitEnv() });
   }
+}
+
+function githubUrl(owner: string, repo: string): string {
+  return `https://github.com/${owner}/${repo}.git`;
 }
 
 async function exists(path: string): Promise<boolean> {

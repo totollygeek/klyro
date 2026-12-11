@@ -7,17 +7,26 @@ import type { Runner } from "../exec.js";
  * could write to (its worktree, and the shared `.git` of Klyro's clone). On
  * the command line it wins over the repo's own config, so the repo cannot
  * name a program for git to run: no hooks, no fsmonitor program, no untracked
- * cache, no global attributes file.
+ * cache, no global attributes file, no recursing into submodules (a nested
+ * repo's own config can name a filter), and no automatic gc or maintenance
+ * (`gc.recentObjectsHook` and friends run programs).
  */
 export const SAFE_GIT_CONFIG: readonly string[] = [
   "-c", "core.hooksPath=/dev/null",
   "-c", "core.fsmonitor=",
   "-c", "core.untrackedCache=false",
   "-c", "core.attributesFile=/dev/null",
+  "-c", "diff.ignoreSubmodules=all",
+  "-c", "submodule.recurse=false",
+  "-c", "maintenance.auto=false",
+  "-c", "gc.auto=0",
 ];
 
 /** Network calls reach GitHub over HTTPS only, never `ext::` or `file://` transports a config could name. */
 export const SAFE_GIT_NETWORK: readonly string[] = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always"];
+
+/** gh's credentials only, whatever helper a repo config names. */
+export const GH_CREDENTIALS: readonly string[] = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
 
 /**
  * The environment for such a call: the caller's without any `GIT_*`
@@ -45,7 +54,8 @@ const ALLOWED_KEYS: readonly RegExp[] = [
   /^extensions\.(objectformat|worktreeconfig)$/,
   /^user\.(name|email)$/,
   /^(pull\.(rebase|ff)|fetch\.prune|rebase\.(autosquash|autostash|updaterefs)|rerere\.enabled|init\.defaultbranch|push\.(default|autosetupremote))$/,
-  /^(gc|pack|index)\.[a-z0-9]+$/,
+  // Named keys only: other gc keys (gc.recentObjectsHook) run programs.
+  /^gc\.(auto|autodetach)$/,
 ];
 
 /** The first config key no allowed pattern covers, or undefined. Reads the file with `git config --file`, which runs nothing. */
@@ -63,7 +73,8 @@ export async function unexpectedConfig(run: Runner, file: string): Promise<strin
 /**
  * Why a Klyro clone's `.git` cannot be trusted for an unsandboxed git call,
  * or undefined. `.git` must be a real folder (not a link or a pointer file),
- * with no `commondir` (which would send git to another repo's config), and a
+ * with no `commondir` (which would send git to another repo's config), no
+ * `info/attributes` (which could name a filter for every file), and a
  * config of allowed keys only.
  */
 export async function cloneProblem(run: Runner, repoDir: string): Promise<string | undefined> {
@@ -71,6 +82,9 @@ export async function cloneProblem(run: Runner, repoDir: string): Promise<string
   const info = await lstat(gitDir).catch(() => undefined);
   if (info === undefined || !info.isDirectory()) return `${gitDir} is not a plain folder`;
   if (await lstat(join(gitDir, "commondir")).then(() => true, () => false)) return `${gitDir}/commondir points git at another repo`;
+  const attributes = await readPlain(join(gitDir, "info", "attributes"));
+  if (attributes !== undefined && attributes !== "") return `${gitDir}/info/attributes sets attributes, which Klyro does not set`;
+  if ((await lstat(join(gitDir, "info", "attributes")).then((i) => !i.isFile(), () => false))) return `${gitDir}/info/attributes is not a plain file`;
   for (const file of ["config", "config.worktree"]) {
     const key = await unexpectedConfig(run, join(gitDir, file));
     if (key !== undefined) return `${join(gitDir, file)} sets ${key}, which Klyro does not set`;
@@ -83,4 +97,47 @@ export async function readPlain(path: string): Promise<string | undefined> {
   const info = await lstat(path).catch(() => undefined);
   if (info === undefined || !info.isFile()) return undefined;
   return (await readFile(path, "utf8").catch(() => undefined))?.trim();
+}
+
+/**
+ * Checks a clone again right before a git call and returns the options that
+ * call needs: the clone may have changed since the last check (another live
+ * worker writes the same `.git`). Besides refusing an unexpected key, every
+ * filter, diff or merge driver the repo's config (or the worktree's own
+ * `config.worktree`, in `admin`) names at this moment is turned off on the
+ * command line, so a driver added after this read and before git runs is
+ * the only window left.
+ */
+export async function guardRepo(run: Runner, repoDir: string, admin?: string): Promise<{ problem: string } | { args: string[] }> {
+  const problem = await cloneProblem(run, repoDir);
+  if (problem !== undefined) return { problem };
+  if (admin !== undefined) {
+    const key = await unexpectedConfig(run, join(admin, "config.worktree"));
+    if (key !== undefined) return { problem: `${join(admin, "config.worktree")} sets ${key}, which Klyro does not set` };
+  }
+  const args: string[] = [];
+  const seen = new Set<string>();
+  for (const file of [join(repoDir, ".git", "config"), ...(admin !== undefined ? [join(admin, "config.worktree")] : [])]) {
+    if (!(await lstat(file).then(() => true, () => false))) continue;
+    const listed = await run("git", ["config", "--file", file, "--no-includes", "--name-only", "--get-regexp", "^(filter|diff|merge)\\."], {
+      env: safeGitEnv(),
+      timeoutMs: 30_000,
+    });
+    for (const key of listed.stdout.split("\n").map((k) => k.trim())) {
+      const match = /^(filter|diff|merge)\.(.+)\.[^.]+$/i.exec(key);
+      const [, section = "", name = ""] = match ?? [];
+      const id = `${section.toLowerCase()}.${name}`;
+      if (match === null || seen.has(id)) continue;
+      seen.add(id);
+      args.push(...driverOff(section.toLowerCase(), name));
+    }
+  }
+  return { args };
+}
+
+/** Command-line config that turns a named filter, diff or merge driver into one that runs nothing. */
+export function driverOff(section: string, name: string): string[] {
+  const keys =
+    section === "filter" ? ["clean=", "smudge=", "process=", "required=false"] : section === "diff" ? ["textconv=", "command="] : ["driver="];
+  return keys.flatMap((k) => ["-c", `${section}.${name}.${k}`]);
 }
