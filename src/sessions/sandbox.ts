@@ -115,6 +115,8 @@ export const CLONE_PROTECTED: readonly string[] = [
   "info/**",
   "hooks",
   "hooks/**",
+  "objects/info/alternates",
+  "objects/info/http-alternates",
   "worktrees/*/config.worktree",
   "worktrees/*/gitdir",
   "worktrees/*/commondir",
@@ -248,15 +250,18 @@ export interface SessionSettingsInput {
   readonly allowDomains: readonly string[];
   /** Folders the owner added (`sessions.sandbox.writable`). */
   readonly writable: readonly string[];
+  /** `stateDir` and `configDir` mapped to their real paths, where a symlink makes them differ. */
+  readonly realPaths?: Readonly<Record<string, string>>;
 }
 
 /** The settings JSON passed to `claude --settings` for one session. */
 export function buildSessionSettings(input: SessionSettingsInput): Record<string, unknown> {
+  // Each Klyro path by the name it was given and, behind a symlink, by its real one: the sandbox matches real paths.
+  const both = (dir: string) => unique([dir, input.realPaths?.[dir] ?? dir]).map(trimSlash);
+  const states = both(input.stateDir);
   const klyroSecrets = [
-    `//${trimSlash(input.stateDir)}/decisions/**`,
-    `//${trimSlash(input.stateDir)}/passkey.json`,
-    `//${trimSlash(input.stateDir)}/clerk.json`,
-    `//${trimSlash(input.configDir)}/**`,
+    ...states.flatMap((d) => [`//${d}/decisions/**`, `//${d}/passkey.json`, `//${d}/clerk.json`]),
+    ...both(input.configDir).map((d) => `//${d}/**`),
   ];
   const credentials = CREDENTIAL_PATHS.flatMap((p) => [p, `${p}/**`]);
   const deny = [
@@ -268,7 +273,7 @@ export function buildSessionSettings(input: SessionSettingsInput): Record<string
     // The generated plugin copies (src/roles.ts) hold the hooks every later session runs.
     `Edit(//${trimSlash(input.stateDir)}/role-plugin/**)`,
     ...(input.role === "worker" ? WORKER_DENY : []),
-    ...(input.role === "worker" ? CLONE_PROTECTED.map((p) => `Edit(//${trimSlash(input.stateDir)}/repos/*/*/.git/${p})`) : []),
+    ...(input.role === "worker" ? states.flatMap((d) => CLONE_PROTECTED.map((p) => `Edit(//${d}/repos/*/*/.git/${p})`)) : []),
   ];
   if (!input.sandbox) return { permissions: { deny } };
   return {

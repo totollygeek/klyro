@@ -1,5 +1,5 @@
-import { appendFile, lstat, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { appendFile, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
+import { join } from "node:path";
 import { z } from "zod";
 import { sentFile } from "../away.js";
 import type { Clock } from "../clock.js";
@@ -10,7 +10,7 @@ import { isNotFound, writeFileAtomic } from "../fsutil.js";
 import { LockTimeoutError, withLock } from "../lock.js";
 import type { ClerkState } from "../pipeline/state.js";
 import type { SessionRecord, SessionRegistry } from "../sessions/registry.js";
-import { cloneProblem, driverOff, GH_CREDENTIALS, guardRepo, readPlain, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv, unexpectedConfig } from "../sessions/safe-git.js";
+import { cloneProblem, driverOff, GH_CREDENTIALS, guardRepo, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv, type TrustedWorktree, trustWorktree } from "../sessions/safe-git.js";
 import { SessionService, type SessionState, type SessionView } from "../sessions/service.js";
 import { parseIssueRef } from "../tickets/ref.js";
 import { DANGLING_AFTER_MS, type DockerItem, DockerJanitor } from "./docker.js";
@@ -149,11 +149,7 @@ interface Candidate {
   readonly session: string;
 }
 
-/** Where git keeps a linked worktree's own files in the clone, once its pointers check out. */
-interface Trusted {
-  readonly admin: string;
-  readonly branch?: string;
-}
+type Trusted = TrustedWorktree;
 
 interface GitTarget {
   /** Klyro's clone, checked again before each call. */
@@ -326,31 +322,7 @@ export class Janitor {
     const repoDir = this.repoDir(c.owner, c.repo);
     const problem = await this.cloneProblem(repoDir);
     if (problem !== undefined) return `Klyro's clone cannot be trusted: ${problem}`;
-    const commonDir = join(repoDir, ".git");
-    const real = await realpath(c.path).catch(() => c.path);
-    const pointers = new Set([join(c.path, ".git"), join(real, ".git")]);
-    const admins: string[] = [];
-    for (const id of await dirs(join(commonDir, "worktrees"))) {
-      const admin = join(commonDir, "worktrees", id);
-      const gitdir = await readPlain(join(admin, "gitdir"));
-      if (gitdir !== undefined && pointers.has(gitdir)) admins.push(admin);
-    }
-    if (admins.length === 0) return "it is not a worktree of Klyro's clone; look at it and delete it by hand";
-    const [admin] = admins;
-    if (admins.length > 1 || admin === undefined) return "git pointer altered: several worktree records name it";
-    const realAdmin = await realpath(admin).catch(() => admin);
-    const pointer = await readPlain(join(c.path, ".git"));
-    if (pointer !== `gitdir: ${admin}` && pointer !== `gitdir: ${realAdmin}`) return "git pointer altered: its .git does not point at its record in Klyro's clone";
-    const adminInfo = await lstat(admin).catch(() => undefined);
-    const common = await readPlain(join(admin, "commondir"));
-    const realCommon = await realpath(commonDir).catch(() => commonDir);
-    const commonReal = common === undefined ? undefined : await realpath(resolve(admin, common)).catch(() => undefined);
-    if (adminInfo?.isDirectory() !== true || commonReal !== realCommon) return "git pointer altered: its record does not point back at Klyro's clone";
-    const key = await unexpectedConfig(this.deps.run, join(admin, "config.worktree"));
-    if (key !== undefined) return `its git config sets ${key}, which Klyro does not set`;
-    const head = await readPlain(join(admin, "HEAD"));
-    const branch = head?.startsWith("ref: refs/heads/") === true ? head.slice("ref: refs/heads/".length) : undefined;
-    return { admin, ...(branch !== undefined ? { branch } : {}) };
+    return trustWorktree(this.deps.run, repoDir, c.path);
   }
 
   private async cloneProblem(repoDir: string): Promise<string | undefined> {

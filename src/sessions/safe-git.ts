@@ -1,5 +1,5 @@
-import { lstat, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { lstat, readdir, readFile, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import type { Runner } from "../exec.js";
 
 /**
@@ -23,7 +23,13 @@ export const SAFE_GIT_CONFIG: readonly string[] = [
 ];
 
 /** Network calls reach GitHub over HTTPS only, never `ext::` or `file://` transports a config could name. */
-export const SAFE_GIT_NETWORK: readonly string[] = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always"];
+export const SAFE_GIT_NETWORK: readonly string[] = [
+  "-c", "protocol.allow=never",
+  "-c", "protocol.https.allow=always",
+  // TLS stays verified and github.com resolves as DNS says (an empty value clears the list).
+  "-c", "http.sslVerify=true",
+  "-c", "http.curloptResolve=",
+];
 
 /** gh's credentials only, whatever helper a repo config names. */
 export const GH_CREDENTIALS: readonly string[] = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"];
@@ -85,6 +91,12 @@ export async function cloneProblem(run: Runner, repoDir: string): Promise<string
   const attributes = await readPlain(join(gitDir, "info", "attributes"));
   if (attributes !== undefined && attributes !== "") return `${gitDir}/info/attributes sets attributes, which Klyro does not set`;
   if ((await lstat(join(gitDir, "info", "attributes")).then((i) => !i.isFile(), () => false))) return `${gitDir}/info/attributes is not a plain file`;
+  // Alternates make fetch and push read another repo's objects, and run core.alternateRefsCommand.
+  for (const file of ["alternates", "http-alternates"]) {
+    const text = await readPlain(join(gitDir, "objects", "info", file));
+    const there = await lstat(join(gitDir, "objects", "info", file)).then(() => true, () => false);
+    if (there && (text === undefined || text !== "")) return `${gitDir}/objects/info/${file} names other object stores, which Klyro does not set`;
+  }
   for (const file of ["config", "config.worktree"]) {
     const key = await unexpectedConfig(run, join(gitDir, file));
     if (key !== undefined) return `${join(gitDir, file)} sets ${key}, which Klyro does not set`;
@@ -140,4 +152,47 @@ export function driverOff(section: string, name: string): string[] {
   const keys =
     section === "filter" ? ["clean=", "smudge=", "process=", "required=false"] : section === "diff" ? ["textconv=", "command="] : ["driver="];
   return keys.flatMap((k) => ["-c", `${section}.${name}.${k}`]);
+}
+
+/** Where git keeps a linked worktree's own files in Klyro's clone, once its pointers check out. */
+export interface TrustedWorktree {
+  readonly admin: string;
+  readonly branch?: string;
+}
+
+/**
+ * A worktree's folder in Klyro's clone, found from the clone's side and
+ * checked both ways; or why it cannot be trusted. Its own `.git` file, which
+ * a sandboxed worker can rewrite, is only compared, never followed. Runs
+ * git only to read config files, which starts no program.
+ */
+export async function trustWorktree(run: Runner, repoDir: string, path: string): Promise<TrustedWorktree | string> {
+  const problem = await cloneProblem(run, repoDir);
+  if (problem !== undefined) return `Klyro's clone cannot be trusted: ${problem}`;
+  const commonDir = join(repoDir, ".git");
+  const real = await realpath(path).catch(() => path);
+  const pointers = new Set([join(path, ".git"), join(real, ".git")]);
+  const admins: string[] = [];
+  const ids = await readdir(join(commonDir, "worktrees"), { withFileTypes: true }).catch(() => []);
+  for (const id of ids.filter((e) => e.isDirectory()).map((e) => e.name).sort()) {
+    const admin = join(commonDir, "worktrees", id);
+    const gitdir = await readPlain(join(admin, "gitdir"));
+    if (gitdir !== undefined && pointers.has(gitdir)) admins.push(admin);
+  }
+  if (admins.length === 0) return "it is not a worktree of Klyro's clone; look at it and delete it by hand";
+  const [admin] = admins;
+  if (admins.length > 1 || admin === undefined) return "git pointer altered: several worktree records name it";
+  const realAdmin = await realpath(admin).catch(() => admin);
+  const pointer = await readPlain(join(path, ".git"));
+  if (pointer !== `gitdir: ${admin}` && pointer !== `gitdir: ${realAdmin}`) return "git pointer altered: its .git does not point at its record in Klyro's clone";
+  const adminInfo = await lstat(admin).catch(() => undefined);
+  const common = await readPlain(join(admin, "commondir"));
+  const realCommon = await realpath(commonDir).catch(() => commonDir);
+  const commonReal = common === undefined ? undefined : await realpath(resolve(admin, common)).catch(() => undefined);
+  if (adminInfo?.isDirectory() !== true || commonReal !== realCommon) return "git pointer altered: its record does not point back at Klyro's clone";
+  const key = await unexpectedConfig(run, join(admin, "config.worktree"));
+  if (key !== undefined) return `its git config sets ${key}, which Klyro does not set`;
+  const head = await readPlain(join(admin, "HEAD"));
+  const branch = head?.startsWith("ref: refs/heads/") === true ? head.slice("ref: refs/heads/".length) : undefined;
+  return { admin, ...(branch !== undefined ? { branch } : {}) };
 }

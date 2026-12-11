@@ -38,13 +38,23 @@ describe("buildSessionSettings", () => {
       expect(deny).toContain(`Edit(${git}/${p})`);
     }
     const clone = deny.filter((rule) => rule.includes("/repos/"));
-    for (const writable of ["objects", "refs", "logs", "index", "HEAD", "packed-refs"]) {
-      expect(clone.some((rule) => rule.includes(`/.git/${writable}`) || rule.includes(`/worktrees/*/${writable}`))).toBe(false);
+    for (const writable of ["objects", "objects/**", "refs", "refs/**", "logs/**", "index", "HEAD", "packed-refs"]) {
+      expect(clone.some((rule) => rule.endsWith(`/.git/${writable})`) || rule.endsWith(`/worktrees/*/${writable})`))).toBe(false);
     }
+    expect(deny).toContain(`Edit(${git}/objects/info/alternates)`);
     // The worker's playbook never asks for a repo config write.
     const skill = readFileSync(join(import.meta.dirname, "..", "plugin", "skills", "worker", "SKILL.md"), "utf8");
     expect(skill).toContain("read-only to you");
     expect(skill).not.toMatch(/`git config (?:--\S+ )*[\w.-]+ \S/);
+    // Behind a symlink, every Klyro path is denied by its real name too.
+    const linked = (
+      buildSessionSettings({ ...base, role: "worker", sandbox: true, failIfUnavailable: true, realPaths: { [base.stateDir]: "/private/state" } }).permissions as {
+        deny: string[];
+      }
+    ).deny;
+    for (const rule of ["Edit(//private/state/repos/*/*/.git/config)", `Edit(${git}/config)`, "Read(//private/state/passkey.json)", "Edit(//private/state/decisions/**)"]) {
+      expect(linked).toContain(rule);
+    }
     const manager = (buildSessionSettings({ ...base, role: "manager", sandbox: false, failIfUnavailable: false }).permissions as { deny: string[] }).deny;
     expect(manager.some((rule) => rule.includes("/repos/"))).toBe(false);
   });

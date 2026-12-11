@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { recordSent } from "../away.js";
-import { rm } from "node:fs/promises";
+import { realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { Clock } from "../clock.js";
 import type { KlyroConfig } from "../config.js";
@@ -493,10 +493,16 @@ async function sessionSettings(deps: SessionServiceDeps, name: string, role: Rol
       );
     }
   }
+  // Seatbelt matches real paths: a state or config folder behind a symlink is denied by both names.
+  const real = async (path: string) => {
+    const resolved = await realpath(path).catch(() => path);
+    return resolved !== path ? { [path]: resolved } : {};
+  };
   const settings = buildSessionSettings({
     role,
     stateDir,
     configDir: host.configDir,
+    realPaths: { ...(await real(stateDir)), ...(await real(host.configDir)) },
     sandbox,
     failIfUnavailable,
     allowDomains: config.sessions.network.allow,

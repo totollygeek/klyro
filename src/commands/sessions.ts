@@ -7,7 +7,7 @@ import { type Role, SessionRegistry } from "../sessions/registry.js";
 import type { SessionView } from "../sessions/service.js";
 import { formatIssueRef, type IssueRef, parseIssueRef } from "../tickets/ref.js";
 import { activityText } from "../web/shared.js";
-import { GH_CREDENTIALS, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv } from "../sessions/safe-git.js";
+import { GH_CREDENTIALS, guardRepo, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv, trustWorktree } from "../sessions/safe-git.js";
 import type { CommandIo } from "./tracks.js";
 
 export interface SessionCommandIo extends CommandIo {
@@ -143,7 +143,7 @@ export function registerWorkerCommands(program: Command, deps: ContextDeps, io: 
     .command("fetch")
     .description("Fetch origin's branches over HTTPS with gh's sign-in; then rebase as its own command")
     .action(async () => {
-      print(await workerFetch(deps, {}));
+      print(await workerFetch(deps));
     });
 }
 
@@ -157,19 +157,42 @@ const SAFE_GIT = [
   ...GH_CREDENTIALS,
 ];
 
-type WorkerGitDeps = Pick<ContextDeps, "env" | "run">;
+type WorkerGitDeps = Pick<ContextDeps, "env" | "run" | "paths">;
 
 /**
  * Checks this is a worker on a ticket branch whose origin is a github.com
  * repo, and returns what an unsandboxed git call needs: the branch, the
  * repo's HTTPS URL (from origin, never from the model), and an environment
  * without GIT_* variables (GIT_SSH_COMMAND and friends run programs).
+ *
+ * The worktree comes from the session's record, never the working folder,
+ * and its `.git` file (which the sandboxed worker can rewrite to point at a
+ * repo of its own) is checked against Klyro's clone, never followed. Every
+ * call names the clone's git folder and the worktree, and checks the clone
+ * again just before it runs.
  */
-async function workerGit(deps: WorkerGitDeps, cwd: string) {
-  if (deps.env.KLYRO_ROLE !== "worker") throw new Error("`klyro worker push` and `fetch` run only inside a Klyro worker session");
+async function workerGit(deps: WorkerGitDeps) {
+  const session = deps.env.KLYRO_SESSION;
+  if (deps.env.KLYRO_ROLE !== "worker" || session === undefined || session === "") {
+    throw new Error("`klyro worker push` and `fetch` run only inside a Klyro worker session");
+  }
+  const record = await new SessionRegistry(join(deps.paths.stateDir, "sessions.json")).get(session);
+  const worktree = record?.role === "worker" ? record.worktree : undefined;
+  if (worktree === undefined) throw new Error(`Klyro has no worktree on record for ${session}`);
+  const trusted = await trustWorktree(deps.run, worktree.repoDir, worktree.path);
+  if (typeof trusted === "string") throw new Error(`Klyro runs no git in ${worktree.path}: ${trusted}`);
   const env = safeGitEnv({ ...process.env, ...deps.env });
+  const raw = async (args: readonly string[], timeoutMs = 30_000) => {
+    const guard = await guardRepo(deps.run, worktree.repoDir, trusted.admin);
+    if ("problem" in guard) throw new Error(`Klyro's clone cannot be trusted: ${guard.problem}`);
+    return deps.run("git", [`--git-dir=${trusted.admin}`, `--work-tree=${worktree.path}`, ...SAFE_GIT, ...guard.args, ...args], {
+      cwd: worktree.path,
+      env,
+      timeoutMs,
+    });
+  };
   const git = async (args: readonly string[]) => {
-    const result = await deps.run("git", [...SAFE_GIT, ...args], { cwd, env, timeoutMs: 30_000 });
+    const result = await raw(args);
     if (result.code !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim() || result.stdout.trim()}`);
     return result.stdout.trim();
   };
@@ -177,7 +200,7 @@ async function workerGit(deps: WorkerGitDeps, cwd: string) {
   const repo = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(origin);
   if (repo === null) throw new Error(`origin is ${origin}, not a github.com repo; Klyro pushes only to GitHub`);
   const url = `https://github.com/${repo[1]}/${repo[2]}.git`;
-  return { env, git, url };
+  return { raw, git, url };
 }
 
 /**
@@ -188,20 +211,18 @@ async function workerGit(deps: WorkerGitDeps, cwd: string) {
  * command. It never force-pushes (only `--force-with-lease`), never pushes
  * the default branch or a detached head, and pushes only to origin's repo.
  */
-export async function workerPush(deps: WorkerGitDeps, options: { forceWithLease?: boolean; cwd?: string }): Promise<string> {
-  const cwd = options.cwd ?? process.cwd();
-  const { env, git, url } = await workerGit(deps, cwd);
+export async function workerPush(deps: WorkerGitDeps, options: { forceWithLease?: boolean }): Promise<string> {
+  const { raw, git, url } = await workerGit(deps);
   const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"]);
   if (branch === "HEAD" || branch === "") throw new Error("HEAD is detached; check out your ticket's branch first");
-  const head = await deps.run("git", [...SAFE_GIT, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"], { cwd, env });
+  const head = await raw(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]);
   const defaultBranch = head.code === 0 ? head.stdout.trim().replace(/^origin\//, "") : "";
   if (["main", "master", defaultBranch].includes(branch)) throw new Error(`${branch} is the default branch; push your ticket's own branch and open a PR`);
   const lease = options.forceWithLease === true ? [`--force-with-lease=refs/heads/${branch}:refs/remotes/origin/${branch}`] : [];
-  const args = [...SAFE_GIT, "push", "--no-verify", ...lease, url, `refs/heads/${branch}:refs/heads/${branch}`];
-  const result = await deps.run("git", args, { cwd, env, timeoutMs: 10 * 60_000 });
+  const result = await raw(["push", "--no-verify", ...lease, url, `refs/heads/${branch}:refs/heads/${branch}`], 10 * 60_000);
   if (result.code !== 0) throw new Error(`the push of ${branch} failed: ${result.stderr.trim() || result.stdout.trim()}`);
   // The push named a URL, not origin, so move origin/<branch> by hand; a later lease compares with it.
-  await deps.run("git", [...SAFE_GIT, "update-ref", `refs/remotes/origin/${branch}`, `refs/heads/${branch}`], { cwd, env });
+  await raw(["update-ref", `refs/remotes/origin/${branch}`, `refs/heads/${branch}`]);
   return `Pushed ${branch} to ${url}.${result.stderr.trim() !== "" ? `\n${result.stderr.trim()}` : ""}`;
 }
 
@@ -211,11 +232,9 @@ export async function workerPush(deps: WorkerGitDeps, options: { forceWithLease?
  * repo. No hooks, no submodules, no tags. Rebase afterwards as its own
  * sandboxed command.
  */
-export async function workerFetch(deps: WorkerGitDeps, options: { cwd?: string }): Promise<string> {
-  const cwd = options.cwd ?? process.cwd();
-  const { env, url } = await workerGit(deps, cwd);
-  const args = [...SAFE_GIT, "fetch", "--no-tags", "--no-recurse-submodules", "--prune", url, "+refs/heads/*:refs/remotes/origin/*"];
-  const result = await deps.run("git", args, { cwd, env, timeoutMs: 10 * 60_000 });
+export async function workerFetch(deps: WorkerGitDeps): Promise<string> {
+  const { raw, url } = await workerGit(deps);
+  const result = await raw(["fetch", "--no-tags", "--no-recurse-submodules", "--prune", url, "+refs/heads/*:refs/remotes/origin/*"], 10 * 60_000);
   if (result.code !== 0) throw new Error(`the fetch from ${url} failed: ${result.stderr.trim() || result.stdout.trim()}`);
   return `Fetched ${url} into origin/*.`;
 }
