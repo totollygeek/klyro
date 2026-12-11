@@ -33,17 +33,17 @@ export interface AwayState {
   readonly since?: string;
 }
 
+/** `<state>/away`: present while away mode is on. */
+export function awayFile(stateDir: string): string {
+  return join(stateDir, "away");
+}
+
 /**
  * Away mode: the owner set it with `klyro away on`, or it is
  * inside their away hours and they have typed nothing for half an hour.
  * Files under the state directory hold both, so every session and job reads
  * the same answer.
  */
-/** `<state>/away`: present while away mode is on. */
-export function awayFile(stateDir: string): string {
-  return join(stateDir, "away");
-}
-
 export class AwayMode {
   constructor(
     private readonly deps: { readonly stateDir: string; readonly clock: Clock; readonly config: () => Promise<KlyroConfig> },

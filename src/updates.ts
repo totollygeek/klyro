@@ -9,10 +9,10 @@ import type { UpdateStatus, UpdatesView } from "./web/shared.js";
 
 export type { UpdateStatus, UpdatesView };
 
-/** Where every `klyro update` run, from the CLI or the page, leaves its status and its output. */
 /** The files an update run and the page's request write in the update folder. */
 export const UPDATE_FILES = { status: "status.json", requested: "requested.json", log: "update.log" } as const;
 
+/** Where every `klyro update` run, from the CLI or the page, leaves its status and its output. */
 export function updateDir(stateDir: string): string {
   return join(stateDir, "update");
 }
