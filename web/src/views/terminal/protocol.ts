@@ -81,12 +81,6 @@ export function openLink(uri: string, open: (url: string, target: string, featur
   return true;
 }
 
-/**
- * Close codes after which the page stops trying: the session is not Klyro's
- * (4404), or the server refused what the page sent (1008). Mirrors src/web/terminal.ts.
- */
-export const FINAL_CLOSE_CODES: ReadonlySet<number> = new Set([4404, 1008]);
-
 /** A text message from the server: `{"error": …}` before it closes. */
 export function serverError(text: string): string | undefined {
   try {
@@ -95,4 +89,20 @@ export function serverError(text: string): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * xterm.js's own replies to queries in the output it draws: cursor position
+ * and status (CSI … R, CSI … n), device attributes (CSI … c), focus in and out
+ * (CSI I, CSI O), window reports (CSI … t), mode reports (CSI ? … $ y), colour
+ * and other OSC replies, and DCS replies. tmux already answers the pane's
+ * program, so these never go to the session. A modified F3 (CSI 1;m R) looks
+ * like a cursor report and is dropped with them.
+ */
+const REPORTS =
+  /^(?:\x1b\[\??[\d;]*[Rn]|\x1b\[[?>=]?[\d;]*c|\x1b\[[IO]|\x1b\[[\d;]*t|\x1b\[\?[\d;]*\$y|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/;
+
+/** Whether data xterm.js gives is the owner's typing for the session: only while the terminal has focus, never a report. */
+export function forwardable(data: string, focused: boolean): boolean {
+  return focused && !REPORTS.test(data);
 }

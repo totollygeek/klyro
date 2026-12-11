@@ -497,8 +497,14 @@ describe("web terminal socket", () => {
     expect(plain.status).toBe(426);
     const page = await fetch(`${origin}/sessions`);
     expect(page.status).toBe(200);
-    // Only the localhost page allows the inline styles xterm.js writes; its API answers stay strict.
+    // Only the localhost Sessions page allows the inline styles xterm.js writes; other pages and the API stay strict.
     expect(page.headers.get("content-security-policy")).toBe(LOCAL_PAGE_CSP);
+    for (const other of ["/now", "/decisions", "/settings", "/inbox"]) {
+      const strict = await fetch(`${origin}${other}`);
+      expect(strict.status).toBe(200);
+      expect(strict.headers.get("content-security-policy")).toBe(SECURITY_HEADERS["Content-Security-Policy"]);
+    }
+    expect(SECURITY_HEADERS["Content-Security-Policy"]).not.toContain("unsafe-inline");
     expect(LOCAL_PAGE_CSP).toContain("script-src 'self';");
     expect(plain.headers.get("content-security-policy")).toBe(SECURITY_HEADERS["Content-Security-Policy"]);
   });

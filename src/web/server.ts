@@ -169,7 +169,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
     // Passkeys are bound to the name "localhost", never to an address.
     if (host !== localhost) return redirect(res, `http://${localhost}${url.pathname === "/" ? "/now" : url.pathname}`);
     if (url.pathname === "/") return redirect(res, "/now");
-    return serveApp(res, url.pathname, deps.uiDir ?? DEFAULT_UI_DIR, APP_ROUTES, LOCAL_PAGE_CSP);
+    // Only the Sessions page runs the terminal; every other page keeps the strict policy.
+    return serveApp(res, url.pathname, deps.uiDir ?? DEFAULT_UI_DIR, APP_ROUTES, url.pathname === "/sessions" ? LOCAL_PAGE_CSP : undefined);
   }
 
   // The API is for the page only: same origin, and a header a plain form or link cannot send.
@@ -355,10 +356,10 @@ export async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 /**
- * The localhost page's own policy. The web terminal (xterm.js) sizes its cells
+ * The localhost Sessions page's own policy. The web terminal (xterm.js) sizes its cells
  * with <style> elements and colours 24-bit text with style attributes it writes
  * itself, so inline styles are allowed there; scripts still come only from this
- * origin. Every other answer, and the Tailscale page, keep SECURITY_HEADERS.
+ * origin. Every other page and answer, and the Tailscale page, keep SECURITY_HEADERS.
  */
 export const LOCAL_PAGE_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; style-src-elem 'self' 'unsafe-inline'; style-src-attr 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";

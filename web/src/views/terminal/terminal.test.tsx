@@ -2,9 +2,9 @@
 // @vitest-environment-options {"url": "http://localhost:6767/sessions"}
 import { cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionRow } from "../../../../src/web/shared";
+import { FINAL_TERMINAL_CLOSE, type SessionRow, TERMINAL_CLOSE } from "../../../../src/web/shared";
 import { statusText } from "./LiveTerminal";
-import { backoff, chooseSession, chunks, FINAL_CLOSE_CODES, groupByTrack, openLink, refLinks, serverError, STORED_SESSION, terminalUrl } from "./protocol";
+import { backoff, chooseSession, chunks, forwardable, groupByTrack, openLink, refLinks, serverError, STORED_SESSION, terminalUrl } from "./protocol";
 import { SessionsWorkspace } from "./SessionsWorkspace";
 
 // xterm.js needs a real browser's layout; the page around it is what is tested here.
@@ -82,11 +82,25 @@ describe("terminal helpers", () => {
   });
 
   it("stops trying after a refusal that will not change, and tries again after a failure", () => {
-    expect(FINAL_CLOSE_CODES.has(4404)).toBe(true);
-    expect(FINAL_CLOSE_CODES.has(1008)).toBe(true);
-    expect(FINAL_CLOSE_CODES.has(1011)).toBe(false);
-    expect(FINAL_CLOSE_CODES.has(1006)).toBe(false);
+    expect(FINAL_TERMINAL_CLOSE.has(4404)).toBe(true);
+    expect(FINAL_TERMINAL_CLOSE.has(1008)).toBe(true);
+    expect(FINAL_TERMINAL_CLOSE.has(1011)).toBe(false);
+    expect(FINAL_TERMINAL_CLOSE.has(1006)).toBe(false);
     expect(statusText("s", false, false, { kind: "stopped", why: "no Klyro session named s" })).toBe("Not connected: no Klyro session named s. Reload the page to try again.");
+  });
+
+  it("sends only the owner's typing while the terminal has focus, never xterm's own replies", () => {
+    expect(forwardable("ls\r", true)).toBe(true);
+    expect(forwardable("\x1b[A", true)).toBe(true); // arrow up
+    expect(forwardable("\x1b[200~pasted\x1b[201~", true)).toBe(true);
+    expect(forwardable("ls\r", false)).toBe(false);
+    for (const report of ["\x1b[12;40R", "\x1b[0n", "\x1b[?1;2c", "\x1b[>0;276;0c", "\x1b[I", "\x1b[O", "\x1b[8;24;80t", "\x1b[?2004;1$y", "\x1b]11;rgb:1212/1515/1b1b\x1b\\", "\x1b]10;rgb:e6e6/e9e9/efef\x07", "\x1bP1$r0m\x1b\\", "\x1b[12;40R\x1b[0n"]) {
+      expect(forwardable(report, true)).toBe(false);
+    }
+  });
+
+  it("shares the close codes with the server", () => {
+    expect(TERMINAL_CLOSE).toEqual({ gone: 4404, refused: 1008, failed: 1011 });
   });
 
   it("reads the server's refusal", () => {

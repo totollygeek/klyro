@@ -51,6 +51,8 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
 
   const go = (event: MouseEvent<HTMLAnchorElement>, to: ViewPath) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.button !== 0) return;
+    // On the localhost page, only /sessions is served with the policy its terminal needs: load it, and leave it, as a page.
+    if (!remote && (to === "/sessions" || path === "/sessions")) return;
     event.preventDefault();
     if (to !== path) history.pushState(null, "", to);
     setPath(to);

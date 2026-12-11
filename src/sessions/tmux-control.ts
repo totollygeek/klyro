@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { type After, realAfter } from "../clock.js";
 import { TMUX_SOCKET } from "./tmux.js";
 
 /**
@@ -155,11 +156,6 @@ export const KILL_AFTER_MS = 2_000;
 
 type Block = { readonly error: boolean; readonly lines: readonly Buffer[] };
 
-const realAfter = (ms: number, fn: () => void): (() => void) => {
-  const timer = setTimeout(fn, ms);
-  timer.unref();
-  return () => clearTimeout(timer);
-};
 
 export interface AttachOptions {
   readonly spawn: ControlSpawn;
@@ -169,7 +165,7 @@ export interface AttachOptions {
   readonly cols: number;
   readonly rows: number;
   /** Runs `fn` after `ms` and returns a cancel; tests pass their own timers. */
-  readonly after?: (ms: number, fn: () => void) => () => void;
+  readonly after?: After;
 }
 
 export class ControlError extends Error {
@@ -190,7 +186,7 @@ export class ControlAttachment {
   private readonly parser = new ControlParser();
   /** Called in order, one per command block, synchronously as the block's %end is read. */
   private readonly pending: Array<(block: Block) => void> = [];
-  private readonly after: (ms: number, fn: () => void) => () => void;
+  private readonly after: After;
   private pane: string | undefined;
   private streaming = false;
   private exited = false;

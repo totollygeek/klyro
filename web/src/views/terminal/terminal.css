@@ -10,8 +10,8 @@
 .table tr.selected td { background: var(--accent-soft); }
 button.link { background: none; border: none; padding: 0; color: var(--accent); cursor: pointer; text-align: left; }
 .terminal { display: flex; flex-direction: column; gap: 0.4rem; }
-.terminal-screen { height: 70vh; min-height: 260px; background: #12151b; border-radius: var(--radius); padding: 0.4rem; overflow: hidden; }
-.terminal-plain { margin: 0; color: #e6e9ef; font-family: var(--mono); font-size: 13px; line-height: 1.2; overflow: auto; white-space: pre; }
+.terminal-screen { height: 70vh; min-height: 260px; background: var(--term-bg); border-radius: var(--radius); padding: 0.4rem; overflow: hidden; }
+.terminal-plain { margin: 0; color: var(--term-fg); font-family: var(--mono); font-size: 13px; line-height: 1.2; overflow: auto; white-space: pre; }
 .terminal-status { margin: 0; font-size: 0.85rem; color: var(--muted); }
 .terminal-status.typing { color: var(--warn); font-weight: 600; }
 .terminal-find { display: flex; gap: 0.4rem; }

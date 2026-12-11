@@ -4,9 +4,9 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import type { SessionScreen } from "../../../../src/web/shared";
+import { FINAL_TERMINAL_CLOSE, type SessionScreen } from "../../../../src/web/shared";
 import { api } from "../../api";
-import { backoff, chunks, FINAL_CLOSE_CODES, openLink, SCREEN_POLL_MS, screenPath, serverError, terminalUrl } from "./protocol";
+import { backoff, chunks, forwardable, openLink, SCREEN_POLL_MS, screenPath, serverError, terminalUrl } from "./protocol";
 
 type Link =
   | { readonly kind: "live" }
@@ -45,7 +45,7 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       disableStdin: remote,
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       fontSize: 13,
-      theme: { background: "#12151b", foreground: "#e6e9ef" },
+      theme: themeColours(element),
       // OSC 8 links from the session's output: http(s) only, never a confirm or a same-tab fallback.
       linkHandler: { activate: (_event, text) => void openLink(text), allowNonHttpProtocols: false },
     });
@@ -73,8 +73,16 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       return true;
     });
     const area = term.textarea;
-    const onFocus = () => setFocused(true);
-    const onBlur = () => setFocused(false);
+    // Keys go to the session only in typing mode, while the terminal has focus.
+    let hasFocus = false;
+    const onFocus = () => {
+      hasFocus = true;
+      setFocused(true);
+    };
+    const onBlur = () => {
+      hasFocus = false;
+      setFocused(false);
+    };
     area?.addEventListener("focus", onFocus);
     area?.addEventListener("blur", onBlur);
     const fitNow = () => {
@@ -117,8 +125,12 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       if (socket?.readyState !== WebSocket.OPEN || !streamed) return;
       for (const piece of chunks(bytes)) socket.send(piece);
     };
-    const dataSub = term.onData((data) => send(encoder.encode(data)));
-    const binarySub = term.onBinary((data) => send(Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff)));
+    const dataSub = term.onData((data) => {
+      if (forwardable(data, hasFocus)) send(encoder.encode(data));
+    });
+    const binarySub = term.onBinary((data) => {
+      if (forwardable(data, hasFocus)) send(Uint8Array.from(data, (c) => c.charCodeAt(0) & 0xff));
+    });
     const resizeSub = term.onResize(({ cols, rows }) => {
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ cols, rows }));
     });
@@ -148,7 +160,7 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       ws.onclose = (event: CloseEvent) => {
         if (stopped) return;
         streamed = false;
-        if (FINAL_CLOSE_CODES.has(event.code)) {
+        if (FINAL_TERMINAL_CLOSE.has(event.code)) {
           // Trying again cannot help: say why and show nothing more.
           stopped = true;
           stopPolling();
@@ -227,6 +239,12 @@ export function LiveTerminal({ name, remote }: { name: string; remote: boolean }
       </p>
     </div>
   );
+}
+
+/** The terminal's colours from the page's --term-bg and --term-fg, which follow light and dark mode. */
+function themeColours(element: HTMLElement): { background: string; foreground: string } {
+  const style = getComputedStyle(element);
+  return { background: style.getPropertyValue("--term-bg").trim() || "#12151b", foreground: style.getPropertyValue("--term-fg").trim() || "#e6e9ef" };
 }
 
 export function statusText(name: string, remote: boolean, focused: boolean, link: Link): string {

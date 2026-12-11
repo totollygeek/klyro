@@ -14,6 +14,8 @@
   --bad: #c0332b;
   --bad-soft: #fde8e6;
   --radius: 10px;
+  --term-bg: #fbfbfc;
+  --term-fg: #1b1f27;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: light dark;
   font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
@@ -37,6 +39,8 @@
     --warn-soft: #3a2c12;
     --bad: #ff7b72;
     --bad-soft: #3d1a19;
+    --term-bg: #0d1016;
+    --term-fg: #e6e9ef;
   }
 }
 
