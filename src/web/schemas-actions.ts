@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { NEED_ACTIONS } from "./shared-actions.js";
 import type { ActionResult, AwayResult, AwayView } from "./shared-actions.js";
+import type { Assert, Matches } from "./schema-checks.js";
 
 /**
  * Bodies and answers of the owner's action routes (tracks, sessions, tickets,
@@ -55,16 +56,7 @@ export const awaySchema = z
   .meta({ id: "AwayView" });
 export const awayResultSchema = z.strictObject({ command: z.string(), away: awaySchema }).meta({ id: "AwayResult" });
 
-// Compile-time checks, as in schemas.ts: each answer schema describes the type the page reads.
-type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
-type Flat<T> = { [K in keyof T]: T[K] };
-type Mutable<T> = T extends readonly (infer U)[]
-  ? Mutable<U>[]
-  : T extends object
-    ? Flat<{ -readonly [K in Exclude<keyof T, OptionalKeys<T>>]: Mutable<T[K]> } & { -readonly [K in OptionalKeys<T>]?: Mutable<Exclude<T[K], undefined>> | undefined }>
-    : T;
-type Matches<S, T> = [Mutable<S>] extends [Mutable<T>] ? ([Mutable<T>] extends [Mutable<S>] ? true : false) : false;
-type Assert<T extends true> = T;
+// Compile-time checks (schema-checks.ts): each answer schema describes the type the page reads.
 export type ActionSchemaChecks = [
   Assert<Matches<z.infer<typeof actionResultSchema>, ActionResult>>,
   Assert<Matches<z.infer<typeof awaySchema>, AwayView>>,

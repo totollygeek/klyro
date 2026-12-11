@@ -21,8 +21,9 @@ export interface Polled<T> {
  * (polling is the fallback). A reload the stream or the timer asks for is
  * skipped while the owner has text in the field they are typing in, so a
  * note is never lost; one after the owner's own action always runs.
+ *
+ * @param always keeps the timer running while the stream is open too, for data no stream event reports.
  */
-/** `always` keeps the timer running while the stream is open, for data no stream event reports. */
 export function usePoll<T>(load: () => Promise<T>, everyMs: number, key = "", always = false): Polled<T> {
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string>();

@@ -16,6 +16,7 @@ import {
   WEB_CONFIG_KEYS,
 } from "./shared.js";
 import { awayAction, ownerActionSchema } from "./schemas-actions.js";
+import type { Assert, Matches, Mutable } from "./schema-checks.js";
 
 /**
  * The API's bodies and answers as zod schemas: the server parses requests
@@ -304,16 +305,6 @@ export const registeredSchema = z.strictObject({ registered: z.literal(true) }).
 
 // ---- compile-time checks: each answer schema describes the type the server sends ----
 
-type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
-type Flat<T> = { [K in keyof T]: T[K] };
-/** Drops readonly and lets an optional field hold undefined, the way zod infers it, all the way down. */
-type Mutable<T> = T extends readonly (infer U)[]
-  ? Mutable<U>[]
-  : T extends object
-    ? Flat<{ -readonly [K in Exclude<keyof T, OptionalKeys<T>>]: Mutable<T[K]> } & { -readonly [K in OptionalKeys<T>]?: Mutable<Exclude<T[K], undefined>> | undefined }>
-    : T;
-type Matches<S, T> = [Mutable<S>] extends [Mutable<T>] ? ([Mutable<T>] extends [Mutable<S>] ? true : false) : false;
-type Assert<T extends true> = T;
 export type SchemaChecks = [
   Assert<Matches<z.infer<typeof nowSchema>, NowView>>,
   Assert<Matches<z.infer<typeof shippedSchema>, ShippedView>>,

@@ -36,9 +36,6 @@ export interface AwayControl {
   set(on: boolean): Promise<AwayView>;
 }
 
-/** The first start in a repo waits at Claude Code's folder-trust prompt; the page says so and links to the terminal. */
-export const TRUST_NOTE = "The first session in a repo stops at Claude Code's folder-trust prompt until you answer it; the session then shows as waiting for you to trust its folder.";
-
 /** The page's actions on this machine, built from the same context the CLI uses. */
 export function portalActions(deps: ContextDeps): PortalActions {
   const tracks = () => createTrackService(deps);
@@ -67,13 +64,13 @@ export function portalActions(deps: ContextDeps): PortalActions {
       const trackRef = role === "worker" && track !== undefined ? parseIssueRef(track) : undefined;
       const started = role === "worker" ? await svc.startWorker(ref, trackRef !== undefined ? { track: trackRef } : {}) : await svc.startManager(ref);
       const request = { kind: "session-start", role, issue: formatIssueRef(ref), ...(trackRef !== undefined ? { track: formatIssueRef(trackRef) } : {}) } as const;
-      return result(request, `Started ${started.record.name}. ${TRUST_NOTE}`, { session: started.record.name });
+      return result(request, `Started ${started.record.name}.`, { session: started.record.name });
     },
     claimTicket: async (issue) => {
       const ref = parseIssueRef(issue);
       // The session the runner started, by the name it got, not one rebuilt here.
       const claimed = await claimTicket(deps, ref);
-      return result({ kind: "ticket-claim", issue: formatIssueRef(ref) }, `${claimed.text}. ${TRUST_NOTE}`, { session: claimed.session });
+      return result({ kind: "ticket-claim", issue: formatIssueRef(ref) }, `${claimed.text}.`, { session: claimed.session });
     },
     stopSession: async (session, options) => {
       const stopped = await (await sessions()).stop(session, options);
