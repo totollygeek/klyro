@@ -15,6 +15,8 @@ const recordSchema = z.strictObject({
   worktree: z.strictObject({ repoDir: z.string(), path: z.string(), branch: z.string() }).optional(),
   /** A worker's track, as `owner/repo#n`, when the runner started it. */
   track: z.string().optional(),
+  /** The generated plugin folder it loaded (src/roles.ts), kept while it runs. */
+  plugin: z.string().optional(),
   startedAt: z.iso.datetime(),
 });
 

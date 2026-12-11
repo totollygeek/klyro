@@ -12,6 +12,8 @@ const timeZone = z.string().refine(isValidTimeZone, "must be an IANA time zone s
 /** Claude Code's `--permission-mode` choices. */
 export const PERMISSION_MODES = ["acceptEdits", "auto", "bypassPermissions", "manual", "dontAsk", "plan"] as const;
 export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+/** Models a helper agent's frontmatter may be switched to (src/roles.ts). */
+export const AGENT_MODELS = ["haiku", "sonnet", "opus", "fable"] as const;
 
 /** Model and effort for one role; unset leaves Claude Code's own default. */
 const roleSettings = z
@@ -39,6 +41,13 @@ export const configSchema = z.strictObject({
       plugin: z.boolean().default(true),
       manager: roleSettings,
       worker: roleSettings,
+      /** The daily triage session; a field left unset uses the manager's. */
+      triage: roleSettings,
+      /**
+       * A model per helper agent (`plugin/agents/<name>.md`), replacing its
+       * frontmatter's; an agent left out keeps the shipped one (src/roles.ts).
+       */
+      agents: z.record(z.string().regex(/^klyro-[a-z0-9-]+$/, "must be a Klyro helper agent such as klyro-lookup"), z.enum(AGENT_MODELS)).default({}),
       sandbox: z
         .strictObject({
           /**

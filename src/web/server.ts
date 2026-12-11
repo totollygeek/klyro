@@ -12,7 +12,8 @@ import { isNotFound } from "../fsutil.js";
 import type { SettingsService } from "../settings.js";
 import { RegistryError } from "../tracks/registry.js";
 import { IssueRefError } from "../tickets/ref.js";
-import { SWITCHES, WEB_CONFIG_KEYS } from "./shared.js";
+import { checkAdditions, RoleError } from "../roles.js";
+import { type RolesView, SWITCHES, WEB_CONFIG_KEYS } from "./shared.js";
 import type { WebViews } from "./views.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
 
@@ -58,12 +59,18 @@ const settingsBody = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("switch"), track: z.string().max(300), name: z.enum(SWITCHES), value: z.string().max(20) }),
 ]);
 
+const roleSetBody = z.strictObject({ kind: z.literal("set"), role: z.string().max(80), key: z.enum(["model", "effort"]), value: z.string().max(200) });
+const promptChallengeBody = z.strictObject({ role: z.string().max(80), text: z.string().max(16_000) });
+const promptBody = z.strictObject({ role: z.string().max(80), text: z.string().max(16_000), assertion: z.record(z.string(), z.unknown()).optional() });
+
 export interface InboxServerDeps {
   readonly inbox: Inbox;
   readonly passkeys: PasskeyStore;
   readonly clock: Clock;
   readonly views: WebViews;
   readonly settings: SettingsService;
+  /** The Roles section of the Settings view; absent, its routes answer 404. */
+  readonly roles?: { view(): Promise<RolesView> };
   /** The Updates view; absent, its routes answer 404. */
   readonly updates?: UpdatesService;
   /** 0 picks a free port (tests). */
@@ -174,6 +181,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
     if (method === "GET" && url.pathname === "/api/now") return send(res, 200, await deps.views.now({ refresh: url.searchParams.get("refresh") === "1" }));
     if (method === "GET" && url.pathname === "/api/shipped") return send(res, 200, await deps.views.shipped());
     if (method === "GET" && url.pathname === "/api/settings") return send(res, 200, await deps.views.settings());
+    if (method === "GET" && url.pathname === "/api/roles" && deps.roles !== undefined) return send(res, 200, await deps.roles.view());
     if (method === "GET" && url.pathname === "/api/updates" && deps.updates !== undefined) return send(res, 200, await deps.updates.view());
     if (method === "GET" && url.pathname === "/api/decisions") {
       const all = url.searchParams.get("all") === "1";
@@ -217,6 +225,27 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
           : await deps.settings.setSwitch(change.track, change.name, change.value, "page");
       return send(res, 200, { command: result.command, settings: await deps.views.settings() });
     }
+    if (url.pathname === "/api/roles" && deps.roles !== undefined) {
+      const change = parse(roleSetBody, body);
+      const result = await deps.settings.setRole(change.role, change.key, change.value, "page");
+      return send(res, 200, { command: result.command, roles: await deps.roles.view() });
+    }
+    // A prompt change is signed with the passkey once one is registered: the
+    // owner's additions reach every later session of that role.
+    if (url.pathname === "/api/roles/prompt/challenge" && deps.roles !== undefined) {
+      const input = parse(promptChallengeBody, body);
+      return send(res, 200, await deps.signer.promptOptions(input.role, checkAdditions(input.text)));
+    }
+    if (url.pathname === "/api/roles/prompt" && deps.roles !== undefined) {
+      const input = parse(promptBody, body);
+      const text = checkAdditions(input.text);
+      if (await deps.signer.registered()) {
+        if (input.assertion === undefined) throw new SignatureError("changing a role's prompt needs your passkey");
+        await deps.signer.verifyPrompt(input.role, text, input.assertion as never);
+      }
+      const result = await deps.settings.setPrompt(input.role, text, "page");
+      return send(res, 200, { command: result.command, added: result.added, removed: result.removed, roles: await deps.roles.view() });
+    }
     if (url.pathname === "/api/updates/check" && deps.updates !== undefined) {
       parse(emptyBody, body);
       return send(res, 200, await deps.updates.check());
@@ -237,7 +266,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: Handling)
     if (error instanceof HttpError) return send(res, error.status, { error: error.message });
     if (error instanceof SignatureError) return send(res, 403, { error: error.message });
     if (error instanceof DecisionError || error instanceof UpdateRefused) return send(res, 409, { error: error.message });
-    if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError) return send(res, 400, { error: error.message.replace(/^[^:]*config: /, "") });
+    if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError || error instanceof RoleError) return send(res, 400, { error: error.message.replace(/^[^:]*config: /, "") });
     throw error;
   }
 }

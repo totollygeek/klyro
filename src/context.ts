@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { type Clock, systemClock } from "./clock.js";
 import { type KlyroConfig, loadConfig } from "./config.js";
 import { runBlindPick } from "./decisions/blind.js";
@@ -27,6 +28,8 @@ import { runDoctor } from "./doctor.js";
 import { AwayMode } from "./away.js";
 import { detectPlatform, type Platform } from "./platform/index.js";
 import { SettingsService } from "./settings.js";
+import { rolesView } from "./roles.js";
+import type { RolesView } from "./web/shared.js";
 import { WebViews } from "./web/views.js";
 import { UpdatesService } from "./updates.js";
 import { CLONE_ROOT } from "./root.js";
@@ -38,6 +41,8 @@ export interface ContextDeps {
   readonly clock?: Clock;
   /** The clone Klyro runs from; tests pass a temporary one. */
   readonly root?: string;
+  /** Klyro's plugin folder; tests pass their own. */
+  readonly pluginDir?: string;
   /** Lets tests reach a fake GitHub. */
   readonly github?: Pick<GitHubClientOptions, "fetch" | "throttle">;
 }
@@ -56,13 +61,28 @@ export function awayMode(deps: Pick<ContextDeps, "paths" | "clock">): AwayMode {
 }
 
 /** Changes settings and switches, with a lock and a line in settings.log. */
-export function settingsService(deps: Pick<ContextDeps, "paths" | "clock">): SettingsService {
+export function settingsService(deps: Pick<ContextDeps, "paths" | "clock" | "pluginDir">): SettingsService {
   return new SettingsService({
     configFile: deps.paths.configFile,
     registry: trackRegistry(deps.paths),
     logFile: join(deps.paths.stateDir, "settings.log"),
     clock: deps.clock ?? systemClock,
+    configDir: deps.paths.configDir,
+    pluginDir: deps.pluginDir ?? pluginDir(),
   });
+}
+
+/** The Roles section of the Settings view: each role's parameters and prompts, read fresh each time. */
+export function rolesSource(deps: Pick<ContextDeps, "paths" | "pluginDir">, passkeys: PasskeyStore): { view(): Promise<RolesView> } {
+  return {
+    view: async () =>
+      rolesView({
+        pluginDir: deps.pluginDir ?? pluginDir(),
+        configDir: deps.paths.configDir,
+        config: (await loadConfig(deps.paths.configFile)).config,
+        passkey: (await passkeys.read()) !== undefined,
+      }),
+  };
 }
 
 /** What the web app's Updates view reads and does, for the clone Klyro runs from. */
@@ -143,8 +163,9 @@ export async function createSessionService(deps: ContextDeps): Promise<SessionSe
     config,
     stateDir: deps.paths.stateDir,
     clock,
-    pluginDir: pluginDir(),
+    pluginDir: deps.pluginDir ?? pluginDir(),
     node: process.execPath,
+    roles: { configDir: deps.paths.configDir, bin: fileURLToPath(new URL("./bin.js", import.meta.url)) },
     ...withKeepAwake(deps),
     sandbox: {
       configDir: deps.paths.configDir,

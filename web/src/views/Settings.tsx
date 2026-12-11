@@ -3,6 +3,7 @@ import type { SettingsChange, SettingsView, SwitchKey, SwitchValues, WebConfigKe
 import { EFFORTS, changeCommand } from "../../../src/web/shared";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
+import { Roles } from "./Roles";
 
 interface Result {
   readonly text: string;
@@ -47,6 +48,7 @@ export function Settings() {
       {view !== undefined && (
         <>
           <General settings={view.settings} apply={apply} />
+          <Roles settings={view.settings} apply={apply} />
           <section aria-labelledby="track-switches">
             <h2 id="track-switches">Track switches</h2>
             {view.tracks.length === 0 ? (
@@ -83,6 +85,7 @@ export function Settings() {
                 {view.log.map((entry, i) => (
                   <li key={i}>
                     <code>{entry.command}</code>
+                    {entry.note !== undefined && <span className="small">{entry.note}</span>}
                     <span className="muted small">
                       {entry.by === "page" ? "from this page" : "from the terminal"}, {ago(entry.at)}
                     </span>
@@ -97,7 +100,7 @@ export function Settings() {
   );
 }
 
-type Apply = (change: SettingsChange) => Promise<void>;
+export type Apply = (change: SettingsChange) => Promise<void>;
 
 function General({ settings, apply }: { settings: WebSettings; apply: Apply }) {
   const away = settings.awayHours;
@@ -108,16 +111,13 @@ function General({ settings, apply }: { settings: WebSettings; apply: Apply }) {
         <TextSetting label="Most working sessions" configKey="maxWorkingSessions" current={String(settings.maxWorkingSessions)} type="number" apply={apply} />
         <TextSetting label="Time zone" configKey="timeZone" current={settings.timeZone} apply={apply} />
         <AwayHours current={away} apply={apply} />
-        {(["manager", "worker"] as const).map((role) => (
-          <RoleSettings key={role} role={role} values={settings[role]} apply={apply} />
-        ))}
       </div>
     </section>
   );
 }
 
 /** One row: the control, then the command it will run and a Save button once changed. */
-function Row({ label, htmlFor, change, onSave, children }: { label: string; htmlFor: string; change?: SettingsChange; onSave: () => void; children: ReactNode }) {
+export function Row({ label, htmlFor, change, onSave, children }: { label: string; htmlFor: string; change?: SettingsChange; onSave: () => void; children: ReactNode }) {
   return (
     <div className="row">
       <label htmlFor={htmlFor}>{label}</label>
@@ -141,7 +141,7 @@ function Row({ label, htmlFor, change, onSave, children }: { label: string; html
  * The reset happens during render, not in an effect: an effect can run after the
  * owner has already typed, and would wipe the draft back to the saved value.
  */
-function useDraft(current: string): [string, (value: string) => void] {
+export function useDraft(current: string): [string, (value: string) => void] {
   const [draft, setDraft] = useState(current);
   const [seen, setSeen] = useState(current);
   if (seen !== current) {
@@ -192,22 +192,23 @@ function AwayHours({ current, apply }: { current: WebSettings["awayHours"]; appl
   );
 }
 
-function RoleSettings({ role, values, apply }: { role: "manager" | "worker"; values: WebSettings["manager"]; apply: Apply }) {
+export function RoleSettings({ role, values, apply }: { role: "manager" | "worker" | "triage"; values: WebSettings["manager"]; apply: Apply }) {
   const [model, setModel] = useDraft(values.model ?? "");
   const [effort, setEffort] = useDraft(values.effort ?? "");
   const modelChange: SettingsChange | undefined =
     model.trim() !== (values.model ?? "") ? { kind: "config", key: `sessions.${role}.model`, value: model.trim() === "" ? "null" : model.trim() } : undefined;
   const effortChange: SettingsChange | undefined =
     effort !== (values.effort ?? "") ? { kind: "config", key: `sessions.${role}.effort`, value: effort === "" ? "null" : effort } : undefined;
-  const title = role === "manager" ? "Manager" : "Worker";
+  const title = role === "manager" ? "Manager" : role === "worker" ? "Worker" : "Triage";
+  const fallback = role === "triage" ? "The manager's" : "Claude Code's default";
   return (
     <>
       <Row label={`${title} model`} htmlFor={`setting-${role}-model`} {...(modelChange ? { change: modelChange } : {})} onSave={() => modelChange && void apply(modelChange)}>
-        <input id={`setting-${role}-model`} type="text" placeholder="Claude Code's default" value={model} onChange={(e) => setModel(e.target.value)} />
+        <input id={`setting-${role}-model`} type="text" placeholder={fallback} value={model} onChange={(e) => setModel(e.target.value)} />
       </Row>
       <Row label={`${title} effort`} htmlFor={`setting-${role}-effort`} {...(effortChange ? { change: effortChange } : {})} onSave={() => effortChange && void apply(effortChange)}>
         <select id={`setting-${role}-effort`} value={effort} onChange={(e) => setEffort(e.target.value)}>
-          <option value="">Claude Code's default</option>
+          <option value="">{fallback}</option>
           {EFFORTS.map((level) => (
             <option key={level} value={level}>
               {level}

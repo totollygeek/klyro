@@ -191,6 +191,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${GIT}push\\b.*(?:\\s--force(?=\\s|$)|\\s-f(?=\\s|$)|\\s\\+\\S)`), "Force-push only with `--force-with-lease`."],
   [new RegExp(`${START}klyro\\s+decision\\s+answer\\b`), "Only the owner answers decisions."],
   [new RegExp(`${START}klyro\\s+passkey\\b`), "The passkey is the owner's."],
+  [new RegExp(`${START}klyro\\s+role\\s+(?:set|prompt)\\b`), "Only the owner changes a role's settings or prompt additions, in the terminal or on the Settings page."],
   [new RegExp(`${START}gh\\s+auth\\s+(?:token\\b|status\\b.*\\s(?:--show-token|-t)(?=\\s|$))`), "A session never prints the GitHub token; gh and git use it themselves."],
   [
     new RegExp(`${GIT}(?:push\\b.*|remote\\s+(?:add|set-url)\\b.*)\\s(?:\\w[\\w+.-]*:\\/\\/(?:[^\\/\\s@]*@)?|[\\w.-]+@)(?!github\\.com[\\/:])[\\w.-]`),
@@ -292,7 +293,7 @@ const WORKER_RULES: ReadonlyArray<readonly [RegExp, string]> = [
   [new RegExp(`${START}klyro\\s+decision\\s+(?:post|withdraw)\\b`), "A worker asks through its manager: `klyro worker ask \"<question>\"`."],
   [new RegExp(`${START}klyro\\s+session\\s+(?:choose|send)\\b`), "A worker never answers another session's prompts; its manager does."],
   [
-    new RegExp(`${START}klyro\\s+(?:track\\s+(?:add|remove|set)|config|away|remote|install|uninstall|update|decision|passkey|ticket|session|runner|clerk)\\b`),
+    new RegExp(`${START}klyro\\s+(?:track\\s+(?:add|remove|set)|config|away|remote|install|uninstall|update|decision|passkey|ticket|session|runner|clerk|role)\\b`),
     "A worker runs only `klyro worker`, `klyro brief show`, `klyro events`, `klyro friction`, `klyro check` and `klyro track list`; switches, away mode, remote access, the jobs and decisions are the owner's and the manager's.",
   ],
 ];
