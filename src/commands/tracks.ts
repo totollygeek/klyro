@@ -1,5 +1,6 @@
 import type { Command } from "commander";
 import { createTrackService, settingsService, trackRegistry, type ContextDeps } from "../context.js";
+import { parseBrief } from "../tickets/brief.js";
 import { whyNotStartable } from "../tickets/model.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
 import { isTicketStatus, STATUSES } from "../tickets/status.js";
@@ -73,7 +74,7 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
 
   track
     .command("set <issue> <switch> <value>")
-    .description("Set a track switch: autoMerge, requireSignature, scenarioBeforeMerge, paused, readyFloor")
+    .description("Set a track switch: autoMerge, requireSignature, scenarioBeforeMerge, requireBriefReview, paused, readyFloor")
     .action(async (issue: string, name: string, value: string) => {
       const ref = parseIssueRef(issue);
       const { switches } = await settingsService(deps).setSwitch(formatIssueRef(ref), name, value, "cli");
@@ -113,9 +114,22 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
         if (brief.brief === undefined) {
           throw new Error(
             brief.text === undefined
-              ? `${formatIssueRef(ref)} has no brief; write one with \`klyro brief write ${formatIssueRef(ref)} --file <file> --ready\``
+              ? `${formatIssueRef(ref)} has no brief; write one with \`klyro brief write ${formatIssueRef(ref)} --file <file> --reviewed <record> --ready\``
               : `${formatIssueRef(ref)}: ${brief.problem}`,
           );
+        }
+        // Readying a new ticket needs what `klyro brief write --ready` needs. A ticket
+        // sent back to ready from later on keeps the brief it was worked on.
+        if (brief.status === "new") {
+          parseBrief(brief.text ?? "", "write");
+          if (brief.review !== "current") {
+            throw new Error(
+              `${formatIssueRef(ref)}'s brief is not reviewed${
+                brief.review === "stale" ? " (it changed after its review)" : brief.review === "untrusted" ? " (someone other than the owner last edited the issue)" : ""
+              }; ` +
+                `check and review it (the klyro:brief skill), then \`klyro brief write ${formatIssueRef(ref)} --file <file> --reviewed <record> --ready\``,
+            );
+          }
         }
       }
       await svc.setStatus(ref, status);

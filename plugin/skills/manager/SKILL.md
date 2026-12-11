@@ -40,6 +40,7 @@ It blocks, costing nothing, until events arrive, then prints them and exits. Han
 | `pr-closed` | Find out why (the PR's last comments). Either the worker opens a new one, or the ticket goes back to `ready` or is closed. |
 | `worker-gone` | Check `klyro session list`. Start a new worker with `klyro session start worker <ticket>` only if the owner asked you to; otherwise set the ticket back to ready (`klyro ticket status <ticket> ready`) so the runner picks it up. |
 | `ready-low` | Brief more tickets (next section). |
+| `brief-not-reviewed` | The runner skips this ready ticket: its brief fails the write checks, was never reviewed, or changed after its review. Check and review it, then write it with `--reviewed` (see "Briefs"). |
 | `worker-question` | A worker asked you with `klyro worker ask`; the detail is its question. Answer it (see "Answering workers"). |
 | `worker-waiting` | A worker waits on a Claude Code prompt in its own screen. Read it (`klyro session peek <session>`) and clear it (see "Answering workers"). |
 | `worker-idle` | A worker ended its turn while its ticket has no ready PR. Peek at its last lines, then tell it what to do next with `klyro session send`. |
@@ -53,9 +54,10 @@ Never check PRs or CI in a loop. The clerk watches them and the events tell you.
 
 Keep at least the track's `readyFloor` tickets startable (`klyro track list` shows the switch). Load the `klyro:brief` skill before writing one. Then:
 
-1. Write the brief to a file in your folder.
-2. `klyro brief write <ticket> --file <file> --ready` puts it into the issue and moves the ticket from new to ready. A brief that does not parse is refused with every problem listed.
-3. To revise a published brief, run the same with `--note "<what changed and why>"`. A ticket a worker already claimed gets a new ticket instead, unless the change is a correction the worker needs: then also send it to the worker.
+1. Write the brief to a file in your folder, with its `## Security` section.
+2. Check its facts with the `klyro:klyro-premise-checker` agent and review it with the `klyro:klyro-brief-reviewer` agent, then fix or decline each finding and write the review record (the `klyro:brief` skill, "Before publishing").
+3. `klyro brief write <ticket> --file <file> --reviewed <record> --ready` puts it into the issue and moves the ticket from new to ready. A brief that does not parse, or a record for another brief text, is refused with every problem listed.
+4. To revise a published brief, check and review it again, then run `klyro brief write <ticket> --file <file> --reviewed <record> --note "<what changed and why>"`, without `--ready` (it moves only a new ticket). A ticket a worker already claimed gets a new ticket instead, unless the change is a correction the worker needs: then also send it to the worker.
 
 Tickets that touch the same code get a GitHub "blocked by" dependency, so they run one after the other.
 

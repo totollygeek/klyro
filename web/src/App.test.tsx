@@ -147,7 +147,7 @@ describe("Decisions", () => {
 
 const settingsView: SettingsView = {
   settings: { maxWorkingSessions: 3, timeZone: "UTC", awayHours: null, manager: { model: null, effort: null }, worker: { model: null, effort: "high" } },
-  tracks: [{ ref: "o/r#1", switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, paused: false, readyFloor: 2 } }],
+  tracks: [{ ref: "o/r#1", switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, requireBriefReview: true, paused: false, readyFloor: 2 } }],
   log: [],
 };
 

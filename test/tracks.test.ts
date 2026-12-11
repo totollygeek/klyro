@@ -3,7 +3,17 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { createGitHubClient } from "../src/github/client.js";
-import { ensureKlyroLabels, fetchTicket, fetchTrack, IssueNotFoundError, setTicketStatus } from "../src/github/issues.js";
+import {
+  ensureKlyroLabels,
+  fetchIssueBrief,
+  fetchTicket,
+  fetchTrack,
+  ISSUE_BRIEF_QUERY,
+  IssueNotFoundError,
+  lastBodyEditor,
+  setTicketStatus,
+} from "../src/github/issues.js";
+import { briefHash, parseBrief, withBrief } from "../src/tickets/brief.js";
 import { nextStartable } from "../src/tickets/model.js";
 import { safeText } from "../src/text.js";
 import { formatTrack } from "../src/tracks/format.js";
@@ -198,6 +208,7 @@ describe("TrackRegistry", () => {
       autoMerge: false,
       requireSignature: true,
       scenarioBeforeMerge: false,
+      requireBriefReview: true,
       paused: false,
       readyFloor: 2,
     });
@@ -284,7 +295,7 @@ describe("formatTrack", () => {
     const entry = {
       ref: track.ref,
       addedAt: "2026-12-10T00:00:00.000Z",
-      switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, paused: false, readyFloor: 2 },
+      switches: { autoMerge: false, requireSignature: true, scenarioBeforeMerge: false, requireBriefReview: true, paused: false, readyFloor: 2 },
     };
     expect(formatTrack({ track, fresh: true, entry })).toContain("next: octo/lib#4\n");
     expect(formatTrack({ track, fresh: false, entry })).toContain("next: octo/lib#4 (from the cached copy; may be out of date)");
@@ -335,8 +346,22 @@ describe("klyro track and ticket commands", () => {
     expect(added).toContain("blocked by octo/app#9");
 
     await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/has no brief/);
+    // A new ticket needs what `klyro brief write --ready` needs: a brief with Security, and a current review.
     gh.issue("octo/app#5").body =
       "<!-- klyro:brief -->\n## Goal\n\nG\n\n## Acceptance\n\n- a\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.\n<!-- /klyro:brief -->";
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/"## Security" is missing/);
+    const brief = parseBrief(
+      "## Goal\n\nG\n\n## Acceptance\n\n- `klyro x` prints y\n\n## Security\n\nNone: the change only rewords a help line.\n\n## Out of scope\n\nNone.\n\n## Accepted edge cases\n\nNone.",
+      "write",
+    );
+    gh.issue("octo/app#5").body = withBrief("", brief);
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/brief is not reviewed; check and review it/);
+    gh.issue("octo/app#5").body = withBrief("", brief, "0".repeat(64));
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/not reviewed \(it changed after its review\)/);
+    gh.issue("octo/app#5").body = withBrief("", brief, briefHash(brief, parseIssueRef("octo/app#5")));
+    gh.issue("octo/app#5").lastEditedBy = "mallory";
+    await expect(klyro("ticket", "status", "octo/app#5", "ready")).rejects.toThrow(/someone other than the owner last edited the issue/);
+    gh.issue("octo/app#5").lastEditedBy = "owner";
     expect(await klyro("ticket", "status", "octo/app#5", "ready")).toBe("octo/app#5 is now ready.\n");
     expect(gh.issue("octo/app#5").labels).toEqual(["klyro:ready"]);
 
@@ -355,5 +380,36 @@ describe("klyro track and ticket commands", () => {
   it("refuses an unknown status", async () => {
     const klyro = await cli(new FakeGitHub());
     await expect(klyro("ticket", "status", "octo/app#5", "shipped")).rejects.toThrow(/not a status/);
+  });
+});
+
+describe("who last edited an issue body", () => {
+  it("asks GitHub only for fields its Issue type has, in one request", () => {
+    // Issue has no lastEditedBy; these were checked against GitHub's live schema.
+    const issue = ISSUE_BRIEF_QUERY.replace(/\s+/g, " ");
+    expect(issue).toContain("viewer { login }");
+    expect(issue).toContain("author { login } lastEditedAt editor { login } userContentEdits(first: 1) { nodes { editor { login } } }");
+    expect(issue).not.toContain("lastEditedBy");
+  });
+
+  it("is refused by the fake when the query names a field GitHub does not have", async () => {
+    const gh = new FakeGitHub();
+    gh.addIssue("o/r#2");
+    const client = createGitHubClient({ token: "t", fetch: gh.fetch, throttle: false, onWarn: () => {} });
+    await expect(
+      client.graphql(ISSUE_BRIEF_QUERY.replace("lastEditedAt", "lastEditedBy { login }"), { owner: "o", repo: "r", number: 2 }),
+    ).rejects.toThrow(/Field 'lastEditedBy' doesn't exist on type 'Issue'/);
+    expect(await fetchIssueBrief(client, parseIssueRef("o/r#2"))).toMatchObject({ editor: "owner", viewer: "owner" });
+  });
+
+  it("is the author until the body is edited, then the editor GitHub's newest edit agrees on", () => {
+    const base = { author: { login: "filer" }, lastEditedAt: null, editor: null, userContentEdits: { nodes: [] } };
+    expect(lastBodyEditor(base)).toBe("filer");
+    const edited = { ...base, lastEditedAt: "2026-12-10T10:00:00Z", editor: { login: "owner" } };
+    expect(lastBodyEditor({ ...edited, userContentEdits: { nodes: [{ editor: { login: "Owner" } }, { editor: { login: "filer" } }] } })).toBe("owner");
+    // The two records disagree, or one is missing (a deleted account): nobody to trust.
+    expect(lastBodyEditor({ ...edited, userContentEdits: { nodes: [{ editor: { login: "mallory" } }] } })).toBeUndefined();
+    expect(lastBodyEditor({ ...edited, userContentEdits: { nodes: [] } })).toBeUndefined();
+    expect(lastBodyEditor({ ...edited, editor: null, userContentEdits: { nodes: [{ editor: { login: "owner" } }] } })).toBeUndefined();
   });
 });

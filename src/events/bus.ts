@@ -23,6 +23,8 @@ export const EVENT_TYPES = [
   "worker-gone",
   "ready-low",
   "decision-answered",
+  /** The runner skipped a ready ticket whose brief is not reviewed as it stands; once per ticket and brief text. */
+  "brief-not-reviewed",
   /** A worker asked its manager with `klyro worker ask`. */
   "worker-question",
   /** A worker waits on a permission prompt or a question in its own screen. */

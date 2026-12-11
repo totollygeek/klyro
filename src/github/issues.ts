@@ -318,6 +318,80 @@ export async function fetchIssueText(client: GitHubClient, ref: IssueRef): Promi
   }
 }
 
+export interface IssueBrief extends Omit<IssueText, "title"> {
+  /**
+   * Who last edited the issue body, or its author when nobody did; undefined
+   * for a deleted account, or when GitHub's two records of the last edit
+   * disagree. A brief counts as reviewed only when this is the owner, whose
+   * token Klyro writes with.
+   */
+  readonly editor?: string;
+  /** The login of the token Klyro reads with: the owner. */
+  readonly viewer: string;
+}
+
+/**
+ * GitHub's Issue has no `lastEditedBy`. `editor` is who made the last body
+ * edit and `lastEditedAt` when (null when the body was never edited; a title
+ * change moves neither). `userContentEdits` lists body edits newest first,
+ * so `first: 1` is the last one; both must name the same editor.
+ */
+export const ISSUE_BRIEF_QUERY = `
+query KlyroIssueBrief($owner: String!, $repo: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    issue(number: $number) {
+      body state
+      ${LABEL_FIELDS}
+      author { login }
+      lastEditedAt
+      editor { login }
+      userContentEdits(first: 1) { nodes { editor { login } } }
+    }
+  }
+}`;
+
+/** Reads an issue's body, labels and last editor, and the owner's login, in one GraphQL request. */
+export async function fetchIssueBrief(client: GitHubClient, ref: IssueRef): Promise<IssueBrief> {
+  const data = await query<{
+    viewer: { login: string };
+    repository: {
+      issue: {
+        body: string;
+        state: string;
+        labels: GqlLabels | null;
+        author: { login: string } | null;
+        lastEditedAt: string | null;
+        editor: { login: string } | null;
+        userContentEdits: { nodes: Array<{ editor: { login: string } | null } | null> | null } | null;
+      } | null;
+    } | null;
+  }>(client, ref, ISSUE_BRIEF_QUERY, { owner: ref.owner, repo: ref.repo, number: ref.number });
+  const issue = data.repository?.issue;
+  if (issue === null || issue === undefined) throw new IssueNotFoundError(ref);
+  const editor = lastBodyEditor(issue);
+  return {
+    body: issue.body,
+    closed: issue.state === "CLOSED",
+    labels: labelNames(issue.labels),
+    ...(editor !== undefined ? { editor } : {}),
+    viewer: data.viewer.login,
+  };
+}
+
+export function lastBodyEditor(issue: {
+  author: { login: string } | null;
+  lastEditedAt: string | null;
+  editor: { login: string } | null;
+  userContentEdits: { nodes: Array<{ editor: { login: string } | null } | null> | null } | null;
+}): string | undefined {
+  if (issue.lastEditedAt === null) return issue.author?.login;
+  const editor = issue.editor?.login;
+  const newest = issue.userContentEdits?.nodes?.[0]?.editor?.login;
+  if (editor === undefined || newest === undefined || editor.toLowerCase() !== newest.toLowerCase()) return undefined;
+  return editor;
+}
+
 export async function updateIssueBody(client: GitHubClient, ref: IssueRef, body: string): Promise<void> {
   await client.rest.issues.update({ owner: ref.owner, repo: ref.repo, issue_number: ref.number, body });
 }

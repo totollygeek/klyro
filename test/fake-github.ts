@@ -18,6 +18,9 @@ export interface FakeIssue {
   blockedBy: string[];
   /** Blockers GitHub counts but does not list, like ones in a repo the token cannot see. */
   hiddenBlockers: number;
+  author: string;
+  /** Who last edited the body; null until someone does. Klyro's own writes edit it as the viewer. */
+  lastEditedBy: string | null;
 }
 
 /** A pull request as the fake keeps it; `closes` lists the tickets it closes on merge. */
@@ -56,6 +59,8 @@ export class FakeGitHub {
   readonly pulls: FakePull[] = [];
   /** Bodies of merge requests, so tests can check the method and head sha. */
   readonly merges: Array<Record<string, unknown>> = [];
+  /** The login of the token the client reads with. */
+  viewer = "owner";
   /** When set, every request answers with this rate-limit error. */
   rateLimitedUntilEpochSeconds: number | undefined;
 
@@ -74,6 +79,8 @@ export class FakeGitHub {
       subIssues: fields.subIssues ?? [],
       blockedBy: fields.blockedBy ?? [],
       hiddenBlockers: fields.hiddenBlockers ?? 0,
+      author: fields.author ?? "owner",
+      lastEditedBy: fields.lastEditedBy ?? null,
     };
     this.issues.set(ref.toLowerCase(), issue);
     return issue;
@@ -149,6 +156,34 @@ export class FakeGitHub {
                 pageInfo: { hasNextPage },
                 nodes: page.map((sub) => this.ticketFields(sub)),
               },
+            },
+          },
+        },
+      });
+    }
+    if (operation === "KlyroIssueBrief") {
+      // Answer only fields real GitHub has, so a wrong field fails here as it would live.
+      const unknown = graphqlNames(body.query).filter((name) => !ISSUE_BRIEF_NAMES.has(name));
+      if (unknown.length > 0) {
+        return json(200, { errors: unknown.map((name) => ({ message: `Field '${name}' doesn't exist on type 'Issue'` })) });
+      }
+      if (issue === undefined) return json(200, {
+        data: { viewer: { login: this.viewer }, repository: { issue: null } },
+        errors: [{ type: "NOT_FOUND", path: ["repository", "issue"], message: `Could not resolve to an Issue with the number of ${v.number}.` }],
+      });
+      const edited = issue.lastEditedBy !== null;
+      return json(200, {
+        data: {
+          viewer: { login: this.viewer },
+          repository: {
+            issue: {
+              body: issue.body,
+              state: issue.state,
+              labels: { totalCount: issue.labels.length, nodes: issue.labels.map((name) => ({ name })) },
+              author: { login: issue.author },
+              lastEditedAt: edited ? "2026-12-10T10:00:00Z" : null,
+              editor: edited ? { login: issue.lastEditedBy } : null,
+              userContentEdits: { nodes: edited ? [{ editor: { login: issue.lastEditedBy } }, { editor: { login: issue.author } }] : [] },
             },
           },
         },
@@ -260,7 +295,10 @@ export class FakeGitHub {
       const issue = this.issues.get(`${m[1]}/${m[2]}#${m[3]}`.toLowerCase());
       if (issue === undefined) return json(404, { message: "Not Found" });
       if (body?.state === "closed") issue.state = "CLOSED";
-      if (typeof body?.body === "string") issue.body = body.body;
+      if (typeof body?.body === "string") {
+        issue.body = body.body;
+        issue.lastEditedBy = this.viewer;
+      }
       return json(200, { number: issue.number, state: issue.state.toLowerCase() });
     }
     m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)$/.exec(path);
@@ -318,4 +356,20 @@ export class FakeGitHub {
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
+}
+
+/**
+ * The names a KlyroIssueBrief query may use: its variables and types, and
+ * fields that exist on GitHub's Query, Repository, Issue, LabelConnection,
+ * Label, Actor and UserContentEdit types (checked against GitHub's schema).
+ */
+const ISSUE_BRIEF_NAMES = new Set([
+  "query", "KlyroIssueBrief", "owner", "repo", "number", "String", "Int", "name",
+  "viewer", "login", "repository", "issue", "body", "state", "labels", "first", "totalCount", "nodes",
+  "author", "lastEditedAt", "editor", "userContentEdits",
+]);
+
+/** Every name in a GraphQL document, minus `$`-variables and literal values. */
+function graphqlNames(query: string): string[] {
+  return [...query.replace(/\$\w+/g, "").matchAll(/[A-Za-z_]\w*/g)].map((m) => m[0]).filter((n) => !/^\d/.test(n));
 }

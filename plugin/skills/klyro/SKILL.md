@@ -14,8 +14,9 @@ Run `klyro <command> --help` for each command's options.
 | See one ticket, its blockers and its track | `klyro ticket show <owner/repo#n>` |
 | Read or check a brief | `klyro brief show <ticket>`, `klyro brief check <ticket>` |
 | Print the brief template | `klyro brief template` |
-| Publish a brief and make the ticket ready | `klyro brief write <ticket> --file <file> --ready` |
-| Revise a brief | `klyro brief write <ticket> --file <file> --note "<what changed>"` |
+| Hash a brief for its review record | `klyro brief hash <ticket> --file <file>` |
+| Publish a reviewed brief and make the ticket ready | `klyro brief write <ticket> --file <file> --reviewed <record> --ready` |
+| Revise a brief | `klyro brief write <ticket> --file <file> --reviewed <record> --note "<what changed>"` |
 | Set a ticket's status | `klyro ticket status <ticket> <new|ready|working|review|held|done>` |
 | Change a track switch | `klyro track set <track> <autoMerge|paused|readyFloor|...> <value>` |
 | Ask the owner | `klyro decision post --file <file>` (see the `klyro:decision-brief` skill) |

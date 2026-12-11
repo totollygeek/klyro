@@ -2,6 +2,7 @@ import type { Clock } from "../clock.js";
 import type { GitHubClient } from "../github/client.js";
 import {
   commentOnIssue,
+  fetchIssueBrief,
   fetchIssueText,
   fetchTicket,
   fetchTrack,
@@ -12,7 +13,8 @@ import {
   unmarkTrack,
   updateIssueBody,
 } from "../github/issues.js";
-import { type Brief, BriefMarkerError, extractBrief, parseBrief, withBrief } from "../tickets/brief.js";
+import { type Brief, BriefMarkerError, briefHash, extractBrief, parseBrief, withBrief } from "../tickets/brief.js";
+import type { ReviewRecord } from "../tickets/review.js";
 import { readStatus } from "../tickets/status.js";
 import type { SearchCache, SearchResult } from "../github/search-cache.js";
 import type { Track } from "../tickets/model.js";
@@ -96,17 +98,31 @@ export class TrackService {
 
   /**
    * Reads a ticket's brief. `brief` is undefined when the body has none;
-   * `problem` says why one that exists does not parse.
+   * `problem` says why one that exists does not parse. `review` says whether
+   * the brief as it stands now was reviewed: `stale` when it changed after,
+   * `untrusted` when someone other than the owner last edited the issue body
+   * (anyone can recompute the marker, so only the owner's own write counts).
+   * One GraphQL request reads the body, its last editor and the owner's login.
    */
-  async readBrief(ref: IssueRef): Promise<{ text?: string; brief?: Brief; problem?: string }> {
-    const issue = await fetchIssueText(this.deps.client, ref);
+  async readBrief(ref: IssueRef): Promise<{ text?: string; brief?: Brief; problem?: string; review?: BriefReview; status: TicketStatus }> {
+    const issue = await fetchIssueBrief(this.deps.client, ref);
+    const status = readStatus(issue.labels, issue.closed).status;
     const found = extractBrief(issue.body);
-    if (found.kind === "none") return {};
-    if (found.kind === "unterminated") return { text: "", problem: new BriefMarkerError().message };
+    if (found.kind === "none") return { status };
+    if (found.kind === "unterminated") return { text: "", problem: new BriefMarkerError().message, status };
     try {
-      return { text: found.text, brief: parseBrief(found.text) };
+      const brief = parseBrief(found.text);
+      const byOwner = issue.editor !== undefined && issue.editor.toLowerCase() === issue.viewer.toLowerCase();
+      const review: BriefReview = !byOwner
+        ? "untrusted"
+        : found.reviewed === undefined
+          ? "missing"
+          : found.reviewed === briefHash(brief, ref)
+            ? "current"
+            : "stale";
+      return { text: found.text, brief, review, status };
     } catch (error) {
-      return { text: found.text, problem: (error as Error).message };
+      return { text: found.text, problem: (error as Error).message, status };
     }
   }
 
@@ -115,26 +131,49 @@ export class TrackService {
    * that replaces another needs `note`, which goes into a comment saying what
    * changed. With `ready`, a ticket in `new` moves to `ready` afterwards.
    *
+   * The brief must pass the write checks (BriefMode). `review` is the
+   * manager's record of the premise check and review; it must name this
+   * brief's hash, and its hash is kept in the body. `ready` needs it, and so
+   * does revising a ticket that is already ready, so no ready ticket carries
+   * an unreviewed brief. A write without one drops the old review marker.
+   *
    * Every check runs before anything is written. GitHub has no conditional
    * update for issue bodies, so the body is read again just before the write
    * and the write is refused if it changed meanwhile; that narrows the window
    * for losing someone's edit to the moment of the write.
    */
-  async writeBrief(ref: IssueRef, text: string, options: { note?: string; ready?: boolean } = {}): Promise<{ revised: boolean; readied: boolean }> {
-    const brief = parseBrief(text);
-    const issue = await fetchIssueText(this.deps.client, ref);
+  async writeBrief(
+    ref: IssueRef,
+    text: string,
+    options: { note?: string; ready?: boolean; review?: ReviewRecord } = {},
+  ): Promise<{ revised: boolean; readied: boolean }> {
+    const brief = parseBrief(text, "write");
+    const hash = briefHash(brief, ref);
     const name = formatIssueRef(ref);
+    if (options.review !== undefined && options.review.briefSha256 !== hash) {
+      throw new Error(
+        `the review record is for another brief text (reviewed ${options.review.briefSha256.slice(0, 12)}, this brief ${hash.slice(0, 12)}); ` +
+          "the brief changed after its review, so check and review it again and write a new record",
+      );
+    }
+    if (options.ready === true && options.review === undefined) {
+      throw new Error(`--ready needs --reviewed <file>: the premise check and review of this brief (the klyro:brief skill)`);
+    }
+    const issue = await fetchIssueText(this.deps.client, ref);
     if (issue.closed) throw new Error(`${name} is closed; reopen it before briefing it`);
     const revised = extractBrief(issue.body).kind !== "none";
     const note = options.note?.trim() ?? "";
     if (revised && note === "") throw new Error(`${name} already has a brief; say what changed with --note, so the worker can see it`);
+    const status = readStatus(issue.labels, issue.closed);
     if (options.ready === true) {
-      const status = readStatus(issue.labels, issue.closed);
       if ((status.status !== "new" && status.status !== "ready") || status.problem !== undefined) {
         throw new Error(`${name} is ${status.status}${status.problem ? ` (${status.problem})` : ""}; --ready moves only a new ticket`);
       }
     }
-    const body = withBrief(issue.body, brief);
+    if (status.status === "ready" && options.review === undefined) {
+      throw new Error(`${name} is ready; a revised brief needs a new review before a worker picks it up: pass --reviewed <file>`);
+    }
+    const body = withBrief(issue.body, brief, options.review !== undefined ? hash : undefined);
     const again = await fetchIssueText(this.deps.client, ref);
     if (again.body !== issue.body) throw new Error(`${name}'s body changed while the brief was being written; run the command again`);
     await updateIssueBody(this.deps.client, ref, body);
@@ -161,6 +200,9 @@ export class TrackService {
     return { revised, readied };
   }
 }
+
+/** Whether the brief as it stands was reviewed: `stale` when it changed after its review. */
+export type BriefReview = "current" | "stale" | "missing" | "untrusted";
 
 function trackKey(ref: IssueRef): string {
   return `track:${formatIssueRef(ref).toLowerCase()}`;
