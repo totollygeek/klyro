@@ -195,6 +195,13 @@ describe("Health", () => {
     expect(s.launched.map((l) => l.args)).toEqual([["install"], ["uninstall"]]);
   });
 
+  it("starts only one of two installs sent at once", async () => {
+    const s = await serve();
+    const both = await Promise.all([s.api("/api/health/run", { action: "install" }), s.api("/api/health/run", { action: "uninstall" })]);
+    expect(both.map((r) => (r.body as { ok: boolean }).ok).sort()).toEqual([false, true]);
+    expect(s.launched).toHaveLength(1);
+  });
+
   it("reports a launch that fails, and leaves no started record", async () => {
     const s = await serve();
     s.launch.error = "systemd-run: not found";

@@ -26,6 +26,7 @@ import {
   type RemoteView,
 } from "./shared-admin.js";
 import { Refusal } from "../refusal.js";
+import { LockTimeoutError, withLock } from "../lock.js";
 
 /** The actions that run in this process and report their lines; install and uninstall run apart from it. */
 export type InProcessAction = Exclude<HealthAction, "install" | "uninstall">;
@@ -58,6 +59,7 @@ const JOBS_FILE = "jobs.json";
 const JOBS_LOG = "jobs.log";
 /** A second install or uninstall waits this long after the last one started. */
 const JOBS_BUSY_MS = 2 * 60_000;
+const JOBS_LOCK = "jobs.lock";
 const FRICTION_SHOWN = 200;
 const SCORECARD_MAX = 200_000;
 
@@ -81,21 +83,31 @@ export class AdminService {
     if (action === "install" || action === "uninstall") {
       const dir = join(this.deps.stateDir, JOBS_DIR);
       const log = join(dir, JOBS_LOG);
-      const last = await this.jobs();
-      const since = last === undefined ? Infinity : this.deps.clock.now() - Date.parse(last.startedAt);
-      if (since >= 0 && since < JOBS_BUSY_MS) {
-        return { command, ok: false, lines: [`\`${last?.command ?? command}\` started less than 2 minutes ago; wait for it, or read ${log}.`] };
-      }
-      await ensurePrivateDir(dir);
-      await writeFile(log, "", { mode: 0o600 });
-      const jobs = join(dir, JOBS_FILE);
-      await writeFileAtomic(jobs, `${JSON.stringify({ command, startedAt: new Date(this.deps.clock.now()).toISOString() })}\n`);
+      const busy = (started: string): ActionResult => ({ command, ok: false, lines: [`\`${started}\` started less than 2 minutes ago; wait for it, or read ${log}.`] });
+      // The check and the record are one step under a lock, so two clicks cannot both start a run.
+      let failed: ActionResult | undefined;
       try {
-        await this.deps.launch([action], log);
+        failed = await withLock(join(dir, JOBS_LOCK), { clock: this.deps.clock, waitMs: 0 }, async () => {
+          const last = await this.jobs();
+          const since = last === undefined ? Infinity : this.deps.clock.now() - Date.parse(last.startedAt);
+          if (since >= 0 && since < JOBS_BUSY_MS) return busy(last?.command ?? command);
+          await ensurePrivateDir(dir);
+          await writeFile(log, "", { mode: 0o600 });
+          const jobs = join(dir, JOBS_FILE);
+          await writeFileAtomic(jobs, `${JSON.stringify({ command, startedAt: new Date(this.deps.clock.now()).toISOString() })}\n`);
+          try {
+            await this.deps.launch([action], log);
+          } catch (error) {
+            await rm(jobs, { force: true });
+            return { command, ok: false, lines: [`\`${command}\` did not start: ${(error as Error).message}`] };
+          }
+          return undefined;
+        });
       } catch (error) {
-        await rm(jobs, { force: true });
-        return { command, ok: false, lines: [`\`${command}\` did not start: ${(error as Error).message}`] };
+        if (error instanceof LockTimeoutError) return busy(command);
+        throw error;
       }
+      if (failed !== undefined) return failed;
       const note = action === "install" ? "the page reloads once the inbox job is back" : "the inbox job stops too, so this page stops answering until you install the jobs again";
       return {
         command,

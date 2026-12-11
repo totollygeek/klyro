@@ -127,7 +127,8 @@ describe("runDoctor", () => {
     expect(result?.status).toBe("warn");
     expect(result?.detail).toBe("not installed: gitleaks (required: klyro/security cannot pass without it), semgrep (optional)");
     // Installing a program is the owner's to do: shown as commands to copy, with why.
-    expect(result?.fixes?.map((f) => (f.kind === "command" ? f.command : f.kind))).toEqual(["brew install gitleaks", "pipx install semgrep (or brew install semgrep)"]);
+    expect(result?.fixes?.map((f) => (f.kind === "command" ? f.command : f.kind))).toEqual(["brew install gitleaks", "pipx install semgrep"]);
+    expect(result?.fixes?.[1]).toMatchObject({ kind: "command", why: expect.stringContaining("(or `brew install semgrep`)") });
   });
 
   it("warns when the API points are nearly used up", async () => {

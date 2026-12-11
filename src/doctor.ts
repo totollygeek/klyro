@@ -19,7 +19,7 @@ import { newestSnapshot, SNAPSHOT_STALE_MS, SnapshotError, snapshotDir } from ".
 import { readBuildStamp, short } from "./update.js";
 import { FrictionLog } from "./friction.js";
 import { systemClock } from "./clock.js";
-import { INSTALL_HINTS, SCANNERS, VERSION_ARGS } from "./quality/scan.js";
+import { INSTALL_COMMANDS, SCANNERS, VERSION_ARGS } from "./quality/scan.js";
 import { DockerJanitor } from "./janitor/docker.js";
 import { formatBytes, readJanitorState } from "./janitor/janitor.js";
 import { claudeProjectsDir, readResumedAt, readTriageRuns, TRIAGE_SESSION, triagePause } from "./triage-cost.js";
@@ -197,7 +197,12 @@ async function checkScanners(deps: DoctorDeps): Promise<Omit<CheckResult, "name"
   const missing = probes.filter((p) => !p.found);
   if (missing.length === 0) return { status: "ok", detail: `${SCANNERS.join(", ")} installed` };
   const lines = missing.map((p) => `${p.tool} (${required.includes(p.tool) ? "required: klyro/security cannot pass without it" : "optional"})`);
-  const fixes: CheckFix[] = missing.map((p) => ({ kind: "command", command: INSTALL_HINTS[p.tool], why: "installs a program on your machine with your package manager, which Klyro does not run for you" }));
+  // One runnable command per tool; another way to install it goes in the why, so `fixText` never joins alternatives with "and".
+  const fixes: CheckFix[] = missing.map((p) => {
+    const [command = "", ...others] = INSTALL_COMMANDS[p.tool];
+    const or = others.length > 0 ? ` (or ${others.map((c) => `\`${c}\``).join(", ")})` : "";
+    return { kind: "command", command, why: `installs a program on your machine with your package manager, which Klyro does not run for you${or}` };
+  });
   return { status: "warn", detail: `not installed: ${lines.join(", ")}`, fixes };
 }
 
