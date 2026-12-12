@@ -160,6 +160,24 @@ interface TranscriptUsage extends TriageUsage {
   readonly firstAt: number;
 }
 
+/** What each transcript summed to, kept until the file changes: the Improve page asks on every load, and a transcript can be large. */
+const summed = new Map<string, { readonly mtimeMs: number; readonly size: number; readonly usage: TranscriptUsage | undefined }>();
+
+async function transcriptUsage(file: string, since: number): Promise<TranscriptUsage | undefined> {
+  const info = await stat(file).catch(() => undefined);
+  if (info === undefined || info.mtimeMs < since) {
+    summed.delete(file);
+    return undefined;
+  }
+  const kept = summed.get(file);
+  if (kept !== undefined && kept.mtimeMs === info.mtimeMs && kept.size === info.size) return kept.usage;
+  const text = await readFile(file, "utf8").catch(() => undefined);
+  if (text === undefined) return undefined;
+  const usage = summarise(text);
+  summed.set(file, { mtimeMs: info.mtimeMs, size: info.size, usage });
+  return usage;
+}
+
 /**
  * Sums the usage in Claude Code's transcripts for the triage folder. Claude
  * Code names a project's folder after its path with every other character
@@ -171,8 +189,7 @@ async function readTranscripts(projectsDir: string, cwd: string, since: number):
   const found: TranscriptUsage[] = [];
   for (const name of names) {
     for (const file of await transcriptFiles(join(projectsDir, name))) {
-      if ((await stat(file).then((s) => s.mtimeMs, () => 0)) < since) continue;
-      const usage = summarise(await readFile(file, "utf8").catch(() => ""));
+      const usage = await transcriptUsage(file, since);
       if (usage !== undefined) found.push(usage);
     }
   }

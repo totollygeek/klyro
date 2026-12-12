@@ -169,7 +169,13 @@ export function configChangeSigned(key: string): boolean {
 }
 
 /** Track switches whose change to this value weakens a safety check: signed once a passkey is registered. */
-export const SIGNED_SWITCHES: Readonly<Record<string, unknown>> = { requireSignature: false, qualityGate: false };
+export const SIGNED_SWITCHES: Readonly<Record<string, unknown>> = {
+  requireSignature: false,
+  autoMerge: true,
+  requireBriefReview: false,
+  qualityGate: false,
+  holdNewDependencies: false,
+};
 
 /** Parses a switch value the way the track registry does: JSON first, else the raw text. */
 function switchValue(value: string): unknown {

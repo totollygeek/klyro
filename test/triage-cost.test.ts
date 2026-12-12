@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { buildProgram } from "../src/cli.js";
@@ -72,6 +72,28 @@ describe("triage runs", () => {
     expect(runs[0]?.handled).toMatchObject({ pr: 1, duplicate: 1, fixed: 0 });
     expect(runs[1]).toMatchObject({ startedAt: second, acted: 0, handled: { declined: 1 } });
     expect(runs[1]?.usage).toBeUndefined();
+  });
+
+  it("reads a transcript again only when it changed", async () => {
+    const stateDir = await tempDir();
+    const projectsDir = await tempDir();
+    const at = Date.parse("2026-12-11T12:00:00Z");
+    await recordTriageStart(stateDir, at, 1);
+    const project = join(projectsDir, join(stateDir, "triage").replace(/[^A-Za-z0-9]/g, "-"));
+    await mkdir(project, { recursive: true });
+    const file = join(project, "one.jsonl");
+    const write = async (output: number, mtime: number) => {
+      await writeFile(file, assistant(at + 1000, "r1", { input_tokens: 1, output_tokens: output }));
+      await utimes(file, new Date(mtime), new Date(mtime));
+    };
+    const output = async () => (await readTriageRuns({ stateDir, friction: [], projectsDir }))[0]?.usage?.outputTokens;
+    await write(10, at);
+    expect(await output()).toBe(10);
+    // Same size and time: the kept sum, so the file was not read.
+    await write(20, at);
+    expect(await output()).toBe(10);
+    await write(20, at + 1000);
+    expect(await output()).toBe(20);
   });
 
   it("pauses after the set number of idle runs in a row, never with 0, and counts from the last resume", () => {

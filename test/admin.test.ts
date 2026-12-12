@@ -375,12 +375,18 @@ describe("All settings", () => {
     expect(JSON.parse(await readFile(s.configFile, "utf8").catch(() => "{}")).sessions?.sandbox).toBeUndefined();
   });
 
-  it("signs turning a track's passkey requirement or quality gate off once a passkey exists", async () => {
+  it("signs a track switch that loosens a safety check once a passkey exists", async () => {
     const s = await serve();
     const key = await s.register();
     const off = { kind: "switch", track: "o/r#1", name: "requireSignature", value: "false" };
     expect((await s.api("/api/settings", off)).status).toBe(403);
-    expect((await s.api("/api/settings", { ...off, name: "qualityGate" })).status).toBe(403);
+    for (const name of ["qualityGate", "requireBriefReview", "holdNewDependencies"]) {
+      expect((await s.api("/api/settings", { ...off, name })).status, name).toBe(403);
+      expect((await s.api("/api/settings", { ...off, name, value: "true" })).status, name).toBe(200);
+    }
+    // Merging without asking loosens a check when it is turned on.
+    expect((await s.api("/api/settings", { ...off, name: "autoMerge", value: "true" })).status).toBe(403);
+    expect((await s.api("/api/settings", { ...off, name: "autoMerge" })).status).toBe(200);
     expect((await s.api("/api/settings", { ...off, assertion: await s.sign(key, off) })).status).toBe(200);
     // Text that parses to false, as the registry parses it, is the same change.
     for (const value of [" false", "false\n", "\tfalse "]) {

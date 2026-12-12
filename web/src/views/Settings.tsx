@@ -30,7 +30,7 @@ export function Settings() {
 
   const apply = async (change: SettingsChange) => {
     try {
-      // Turning a track's passkey requirement or quality gate off is signed once a passkey is registered.
+      // A track switch set to a value that loosens a safety check is signed once a passkey is registered.
       const sign = change.kind === "switch" && switchChangeSigned(change.name, change.value) && remote?.passkey.registered === true;
       const assertion = sign ? await signChange(change) : undefined;
       const response = await api<{ command: string; settings: SettingsView }>("/api/settings", { ...change, ...(assertion !== undefined ? { assertion } : {}) });

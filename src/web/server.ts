@@ -311,9 +311,9 @@ function localHandlers(deps: Handling): Handlers {
     },
     postSettings: async ({ body }) => {
       const { assertion, ...change } = body as z.infer<typeof settingsBody>;
-      // Turning a track's passkey requirement or quality gate off is signed once a passkey is registered.
+      // A track switch set to a value that loosens a safety check is signed once a passkey is registered.
       if (change.kind === "switch" && switchChangeSigned(change.name, change.value)) {
-        await signed({ kind: "settings", change }, assertion, `turning ${change.name} off`);
+        await signed({ kind: "settings", change }, assertion, `setting ${change.name} to ${change.value.trim()}`);
       }
       // The schema allows only the page's own keys, none of them signed; the same check as /admin/config stands guard should that list grow.
       if (change.kind === "config" && configChangeSigned(change.key)) await signed({ kind: "settings", change }, assertion, `changing ${change.key}`);
