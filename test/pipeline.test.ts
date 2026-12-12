@@ -134,6 +134,7 @@ async function world(
     gh,
     dir,
     clock,
+    registry,
     clerk,
     inbox,
     passkeys,
@@ -179,6 +180,16 @@ describe("runner", () => {
     const paused = await world({ "o/r#2": ["klyro:ready"] }, { paused: "true" });
     await expect(paused.runner().claimTicket(parseIssueRef("o/r#2"))).rejects.toThrow(/o\/r#1 is paused/);
     expect(paused.labels("o/r#2")).toEqual(["klyro:ready"]);
+  });
+
+  it("claims a named ticket past a track that cannot be read, and names that track when the ticket is not found", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    // The track that is gone from GitHub is listed first.
+    await w.registry.remove(parseIssueRef(TRACK));
+    await w.registry.add(parseIssueRef("o/gone#1"), new Date(w.clock.now()));
+    await w.registry.add(parseIssueRef(TRACK), new Date(w.clock.now()));
+    await expect(w.runner().claimTicket(parseIssueRef("o/r#9"))).rejects.toThrow(/o\/r#9 was not found: o\/gone#1 could not be read/);
+    expect((await w.runner().claimTicket(parseIssueRef("o/r#2"))).session).toBe("w-2");
   });
 
   it("skips a blocked ticket and one that already has a live worker", async () => {

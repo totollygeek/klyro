@@ -140,8 +140,16 @@ export class PipelineRunner {
     if (live.some((v) => sameIssue(parseIssueRef(v.record.ref), ref))) throw new Refusal(`${name} already has a running worker`);
     const limit = this.deps.config.maxWorkingSessions;
     if (live.length >= limit) throw new Refusal(`${live.length} workers are running, the limit (${limit}); stop one or raise the limit`);
+    // Another track that cannot be read does not keep this ticket from starting.
+    const unread: string[] = [];
     for (const entry of await this.deps.registry.list()) {
-      const view = await this.deps.tracks.read(entry.ref);
+      let view;
+      try {
+        view = await this.deps.tracks.read(entry.ref);
+      } catch (error) {
+        unread.push(`${formatIssueRef(entry.ref)} could not be read (${(error as Error).message})`);
+        continue;
+      }
       const ticket = view.track.tickets.find((t) => sameIssue(t.ref, ref));
       if (ticket === undefined) continue;
       const track = formatIssueRef(entry.ref);
@@ -156,6 +164,7 @@ export class PipelineRunner {
       if ("failed" in result) throw new Refusal(`${name}: ${result.failed}`);
       return { track: entry.ref, ticket: ticket.ref, session: result.session };
     }
+    if (unread.length > 0) throw new Refusal(`${name} was not found: ${unread.join("; ")}`);
     throw new Refusal(`${name} is not a ticket of any track here`);
   }
 
