@@ -132,10 +132,10 @@ export async function runDoctor(deps: DoctorDeps): Promise<CheckResult[]> {
       }
       if (scheduler.survivesLogout !== undefined && !(await scheduler.survivesLogout())) {
         // The command itself is the fix below, so the detail does not repeat it.
-        warnings.push("these jobs stop when you log out, and after a reboot.");
+        warnings.push("these jobs stop when you log out, and after a reboot");
         fixes.push({ kind: "command", command: "loginctl enable-linger $USER", why: "systemd's own setting for your user; it may ask for your password, so only you can run it" });
       }
-      if (warnings.length > 0) return { status: "warn", detail: warnings.join(" "), ...(fixes.length > 0 ? { fixes } : {}) };
+      if (warnings.length > 0) return { status: "warn", detail: warnings.join("; "), ...(fixes.length > 0 ? { fixes } : {}) };
       return { status: "ok", detail: `${statuses.map((s) => s.name).join(", ")} scheduled` };
     }),
     guard("scanners", () => checkScanners(deps)),

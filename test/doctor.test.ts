@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { protectionGaps } from "../src/github/protection.js";
@@ -85,6 +85,12 @@ describe("runDoctor", () => {
     // The command is named once, in the fix, not again in the detail.
     expect(jobs?.detail).not.toContain("loginctl");
     expect(formatReport(jobs === undefined ? [] : [jobs]).match(/loginctl enable-linger/g)).toHaveLength(1);
+    // With a job missing too, the two warnings and the fixes read as one line.
+    await rm(join(units, "klyro-daily.service"));
+    const both = (await runDoctor({ ...d, home })).find((r) => r.name === "jobs");
+    expect(formatReport(both === undefined ? [] : [both])).toContain(
+      "daily not scheduled; these jobs stop when you log out, and after a reboot; run `klyro install` and `loginctl enable-linger $USER`",
+    );
     // Every command is needed, so the terminal joins them with "and".
     expect(fixText([{ kind: "command", command: "brew install gitleaks", why: "" }, { kind: "command", command: "brew install semgrep", why: "" }])).toBe("; run `brew install gitleaks` and `brew install semgrep`");
   });
