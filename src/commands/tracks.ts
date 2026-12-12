@@ -1,9 +1,8 @@
 import type { Command } from "commander";
 import { createTrackService, settingsService, trackRegistry, type ContextDeps } from "../context.js";
-import { parseBrief } from "../tickets/brief.js";
 import { whyNotStartable } from "../tickets/model.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
-import { isTicketStatus, STATUSES } from "../tickets/status.js";
+import { STATUSES } from "../tickets/status.js";
 import { safeText } from "../text.js";
 import { formatSwitches, formatTrack } from "../tracks/format.js";
 
@@ -105,34 +104,8 @@ export function registerTrackCommands(program: Command, deps: ContextDeps, io: C
     .command("status <issue> <status>")
     .description(`Set a ticket's status label: ${STATUSES.join(", ")}`)
     .action(async (issue: string, status: string) => {
-      if (!isTicketStatus(status)) throw new Error(`"${status}" is not a status; use one of ${STATUSES.join(", ")}`);
       const ref = parseIssueRef(issue);
-      const svc = await service();
-      if (status === "ready") {
-        // A worker can only deliver a ticket whose brief says what to do.
-        const brief = await svc.readBrief(ref);
-        if (brief.brief === undefined) {
-          throw new Error(
-            brief.text === undefined
-              ? `${formatIssueRef(ref)} has no brief; write one with \`klyro brief write ${formatIssueRef(ref)} --file <file> --reviewed <record> --ready\``
-              : `${formatIssueRef(ref)}: ${brief.problem}`,
-          );
-        }
-        // Readying a new ticket needs what `klyro brief write --ready` needs. A ticket
-        // sent back to ready from later on keeps the brief it was worked on.
-        if (brief.status === "new") {
-          parseBrief(brief.text ?? "", "write");
-          if (brief.review !== "current") {
-            throw new Error(
-              `${formatIssueRef(ref)}'s brief is not reviewed${
-                brief.review === "stale" ? " (it changed after its review)" : brief.review === "untrusted" ? " (someone other than the owner last edited the issue)" : ""
-              }; ` +
-                `check and review it (the klyro:brief skill), then \`klyro brief write ${formatIssueRef(ref)} --file <file> --reviewed <record> --ready\``,
-            );
-          }
-        }
-      }
-      await svc.setStatus(ref, status);
+      await (await service()).setStatusChecked(ref, status);
       print(`${formatIssueRef(ref)} is now ${status}.`);
     });
 }

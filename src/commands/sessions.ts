@@ -27,11 +27,15 @@ export function registerSessionCommands(program: Command, deps: ContextDeps, io:
     .command("start <role> <issue>")
     .description("Start a worker for a ticket (in its own git worktree) or a manager for a track")
     .option("--prompt <text>", "the first message, in place of the default")
-    .action(async (role: string, issue: string, options: { prompt?: string }) => {
+    .option("--track <issue>", "for a worker: the track its ticket belongs to, so `klyro worker ask` reaches its manager")
+    .action(async (role: string, issue: string, options: { prompt?: string; track?: string }) => {
       if (role !== "manager" && role !== "worker") throw new Error(`role must be manager or worker, not "${role}"; \`klyro triage\` starts the triage session`);
       const ref = parseIssueRef(issue);
       const svc = await service();
-      const start = { ...(options.prompt !== undefined ? { prompt: options.prompt } : {}) };
+      const start = {
+        ...(options.prompt !== undefined ? { prompt: options.prompt } : {}),
+        ...(options.track !== undefined ? { track: parseIssueRef(options.track) } : {}),
+      };
       const started = (role as Role) === "worker" ? await svc.startWorker(ref, start) : await svc.startManager(ref, start);
       print(`Started ${started.record.name} in ${started.record.cwd}.`);
       print(`Watch it with \`klyro session attach ${started.record.name}\`; detach with Ctrl-b d.`);

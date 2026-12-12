@@ -258,6 +258,18 @@ describe("remote server: what each route does", () => {
     // Without the remote keys, the signature is not one Klyro knows.
     expect(await checkSignedAnswer(await r.inbox.store.get("deploy"), r.passkeys)).toMatchObject({ state: "invalid" });
   });
+
+  it("withdraws a plain decision, and never one that needs a signed answer", async () => {
+    const r = await remote();
+    await r.inbox.post(sampleDecision({ id: "cache" }));
+    expect((await r.call("/api/v1/decisions/cache/withdraw", { body: { reason: "not needed" } })).status).toBe(200);
+    expect((await r.inbox.store.get("cache")).withdrawn?.reason).toBe("not needed");
+
+    await r.inbox.post(sampleDecision({ id: "deploy", askFirst: "production" }));
+    const refused = await r.call("/api/v1/decisions/deploy/withdraw", { body: { reason: "skip it" } });
+    expect(refused.status).toBe(403);
+    expect((await r.inbox.store.get("deploy")).withdrawn).toBeUndefined();
+  });
 });
 
 describe("remote passkeys: enrollment and binding", () => {

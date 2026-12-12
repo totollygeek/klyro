@@ -10,6 +10,7 @@ import { LiveFeed } from "../web/feed.js";
 import type { DecisionView } from "../decisions/inbox.js";
 import { optionLabel } from "../decisions/model.js";
 import { startInboxServer } from "../web/server.js";
+import { awayControl, portalActions } from "../web/actions.js";
 import type { BriefIo } from "./briefs.js";
 
 export interface DecisionIo extends BriefIo {
@@ -143,7 +144,8 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
       // One feed for both pages: it reads the files only while a client listens.
       const feed = new LiveFeed({ store: box.store, registry: trackRegistry(deps.paths), events: eventBus(deps), clock, log: print });
       const terminal = sessionTerminals(deps, print);
-      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed, terminal });
+      const away = awayControl(deps);
+      const running = await startInboxServer({ inbox: box, passkeys, clock, port, views, settings, updates, roles: rolesSource(deps, passkeys), feed, actions: portalActions(deps), away, terminal });
       print(`Serving Klyro's web app at ${running.url}`);
       // The remote settings and the serve record are read again on every tick, so
       // `klyro remote setup` and `klyro remote off` take effect within REBIND_EVERY_MS, with no restart.
@@ -163,6 +165,7 @@ export function registerDecisionCommands(program: Command, deps: ContextDeps, io
             enrollment: enrollmentStore(deps),
             feed,
             terminal,
+            away,
             clock,
             port: Number(new URL(record.backend).port),
             host: record.host,

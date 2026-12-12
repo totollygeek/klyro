@@ -13,6 +13,7 @@ import type { SessionRecord, SessionRegistry } from "../sessions/registry.js";
 import { cloneProblem, driverOff, GH_CREDENTIALS, guardRepo, SAFE_GIT_CONFIG, SAFE_GIT_NETWORK, safeGitEnv, type TrustedWorktree, trustWorktree } from "../sessions/safe-git.js";
 import { SessionService, type SessionState, type SessionView } from "../sessions/service.js";
 import { parseIssueRef } from "../tickets/ref.js";
+import { safeText } from "../text.js";
 import { DANGLING_AFTER_MS, type DockerItem, DockerJanitor } from "./docker.js";
 
 /** States in which a session counts as live: its worktree and containers are in use. */
@@ -839,4 +840,20 @@ export function formatBytes(bytes: number): string {
 /** A size, or "size unknown" when it could not be measured in time. */
 export function sizeText(bytes: number | undefined): string {
   return bytes === undefined ? "size unknown" : formatBytes(bytes);
+}
+
+/** The lines `klyro janitor run` and the clerk print for a sweep. */
+export function formatJanitorReport(report: JanitorReport, dry: boolean): string[] {
+  if (report.busy) return ["Another janitor is running; nothing to do."];
+  if (report.skipped !== undefined) return [];
+  const lines = report.actions.map(safeText);
+  for (const k of report.kept) lines.push(`kept ${k.path} (${sizeText(k.bytes)}): ${safeText(k.reason)}`);
+  for (const note of report.notes) lines.push(`  ${safeText(note)}`);
+  lines.push(`Janitor: ${janitorCounts(report.counts)}${dry ? " would be removed" : " removed"}.`);
+  return lines;
+}
+
+/** What a sweep removed, or every sweep so far, in one line. */
+export function janitorCounts(c: { worktrees: number; branches: number; sessionFiles: number; docker: number; bytes: number }): string {
+  return `${c.worktrees} worktrees, ${c.branches} branches, ${c.sessionFiles} session files, ${c.docker} Docker resources, ${formatBytes(c.bytes)}`;
 }

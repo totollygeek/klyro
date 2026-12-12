@@ -15,6 +15,8 @@ import {
   type UpdatesView,
   WEB_CONFIG_KEYS,
 } from "./shared.js";
+import { awayAction, ownerActionSchema } from "./schemas-actions.js";
+import type { Assert, Matches, Mutable } from "./schema-checks.js";
 
 /**
  * The API's bodies and answers as zod schemas: the server parses requests
@@ -41,13 +43,16 @@ const sessionRow = z
     track: z.string().optional(),
   })
   .meta({ id: "SessionRow" });
-const health = z.strictObject({ name: z.string(), status: z.enum(["ok", "warn", "fail"]), detail: z.string() }).meta({ id: "HealthItem" });
+const health = z
+  .strictObject({ name: z.string(), status: z.enum(["ok", "warn", "fail"]), detail: z.string(), actions: z.array(ownerActionSchema).optional() })
+  .meta({ id: "HealthItem" });
 const need = z
   .strictObject({
     kind: z.enum(["decision", "held", "session", "ticket", "health"]),
     text: z.string(),
     link: z.string().optional(),
     command: z.string().optional(),
+    actions: z.array(ownerActionSchema).optional(),
   })
   .meta({ id: "NeedItem" });
 const card = z
@@ -67,6 +72,7 @@ const board = z
     title: z.string(),
     url: z.string(),
     paused: z.boolean(),
+    requireSignature: z.boolean(),
     fresh: z.boolean(),
     fetchedAt: iso.optional(),
     error: z.string().optional(),
@@ -272,7 +278,7 @@ export const updateRunBody = z.strictObject({ assertion: webauthnResponse.option
 /** What a remote device asks to sign before a signed settings change or update. */
 export const signChallengeBody = z
   .strictObject({
-    action: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("settings"), change: settingsChange }), z.strictObject({ kind: z.literal("update") })]),
+    action: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("settings"), change: settingsChange }), z.strictObject({ kind: z.literal("update") }), awayAction]),
   })
   .meta({ id: "SignChallengeRequest" });
 /** Registering a passkey; over Tailscale, `code` is the one-time code from `klyro remote enroll`. */
@@ -299,16 +305,6 @@ export const registeredSchema = z.strictObject({ registered: z.literal(true) }).
 
 // ---- compile-time checks: each answer schema describes the type the server sends ----
 
-type OptionalKeys<T> = { [K in keyof T]-?: object extends Pick<T, K> ? K : never }[keyof T];
-type Flat<T> = { [K in keyof T]: T[K] };
-/** Drops readonly and lets an optional field hold undefined, the way zod infers it, all the way down. */
-type Mutable<T> = T extends readonly (infer U)[]
-  ? Mutable<U>[]
-  : T extends object
-    ? Flat<{ -readonly [K in Exclude<keyof T, OptionalKeys<T>>]: Mutable<T[K]> } & { -readonly [K in OptionalKeys<T>]?: Mutable<Exclude<T[K], undefined>> | undefined }>
-    : T;
-type Matches<S, T> = [Mutable<S>] extends [Mutable<T>] ? ([Mutable<T>] extends [Mutable<S>] ? true : false) : false;
-type Assert<T extends true> = T;
 export type SchemaChecks = [
   Assert<Matches<z.infer<typeof nowSchema>, NowView>>,
   Assert<Matches<z.infer<typeof shippedSchema>, ShippedView>>,

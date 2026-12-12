@@ -114,7 +114,14 @@ describe("Now view", () => {
       ["session", "klyro-worker-o-r-7 waits for you to trust its folder"],
       ["health", "jobs: clerk not scheduled; run `klyro install`"],
     ]);
+    // Buttons, not commands to type: the trust prompt is answered in the page's terminal.
     expect(now.needsYou[3]?.command).toBe("klyro session attach klyro-worker-o-r-7");
+    expect(now.needsYou[3]?.actions).toEqual([{ id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7", role: "worker" }]);
+    expect(now.needsYou[2]?.actions).toEqual([{ id: "set-status", label: "Set status", issue: "o/r#5", status: "review" }]);
+    // The track requires signatures (the default): the held ticket's approval is the signed answer on Decisions.
+    expect(now.needsYou[1]).toMatchObject({ link: "/decisions" });
+    expect(now.needsYou[1]?.actions).toBeUndefined();
+    expect(now.tracks[0]?.requireSignature).toBe(true);
     const board = now.tracks[0];
     expect(board?.columns.ready).toEqual([expect.objectContaining({ ref: "o/r#2", blocked: true })]);
     expect(board?.columns.done.map((t) => t.ref)).toEqual(["o/r#6"]);
@@ -159,8 +166,12 @@ describe("Now view", () => {
     expect(raised).toEqual([
       {
         kind: "session",
-        text: "o/r#7: worker quiet for 40 min; the manager has not cleared it in 20 min. Attach and check the command it runs; stop it if it hangs.",
-        command: "klyro session attach klyro-worker-o-r-7",
+        text: "o/r#7: worker quiet for 40 min; the manager has not cleared it in 20 min. Check the command it runs; stop it if it hangs.",
+        actions: [
+          { id: "peek", label: "Peek", session: "klyro-worker-o-r-7", role: "worker" },
+          { id: "open-terminal", label: "Open terminal", session: "klyro-worker-o-r-7", role: "worker" },
+          { id: "stop", label: "Stop", session: "klyro-worker-o-r-7", role: "worker" },
+        ],
       },
     ]);
     // It moved on: the item drops off before the clerk's next run.
@@ -177,9 +188,24 @@ describe("Now view", () => {
     expect(now.health.at(-1)).toEqual({
       name: "manager o/r#1",
       status: "warn",
-      detail: "klyro-manager-o-r-1 is waiting for an answer 5 min: Which cache?; it handles no events until this clears: `klyro session attach klyro-manager-o-r-1`",
+      detail: "klyro-manager-o-r-1 is waiting for an answer 5 min: Which cache?; it handles no events until this clears",
+      actions: [
+        { id: "open-terminal", label: "Open terminal", session: "klyro-manager-o-r-1", role: "manager" },
+        { id: "peek", label: "Peek", session: "klyro-manager-o-r-1", role: "manager" },
+        { id: "send", label: "Send message", session: "klyro-manager-o-r-1", role: "manager" },
+      ],
     });
+    // The Needs-you item carries the same buttons.
+    expect(now.needsYou.find((n) => n.text.startsWith("manager o/r#1:"))?.actions?.map((a) => a.id)).toEqual(["open-terminal", "peek", "send"]);
     expect(now.needsYou.some((n) => n.text.startsWith("manager o/r#1: klyro-manager-o-r-1 is waiting for an answer"))).toBe(true);
+  });
+
+  it("offers to approve a held ticket's merge on a track that does not require signatures", async () => {
+    const w = await world();
+    await w.registry.setSwitch(parseIssueRef("o/r#1"), "requireSignature", "false");
+    const now = await w.views.now();
+    expect(now.tracks[0]?.requireSignature).toBe(false);
+    expect(now.needsYou.find((n) => n.kind === "held")?.actions).toEqual([{ id: "approve-merge", label: "Approve merge", issue: "o/r#4" }]);
   });
 
   it("counts a manager's unhandled events, and warns when a track has no manager", async () => {
@@ -189,7 +215,7 @@ describe("Now view", () => {
     expect((await w.views.now()).health.at(-1)?.detail).toBe("listening; 1 event not handled yet");
     w.setSessions([]);
     const health = (await w.views.now()).health.at(-1);
-    expect(health).toMatchObject({ status: "warn", detail: expect.stringContaining("klyro session start manager o/r#1") });
+    expect(health).toEqual({ name: "manager o/r#1", status: "warn", detail: "no manager is running", actions: [{ id: "start-manager", label: "Start manager", issue: "o/r#1" }] });
   });
 
   it("reads each track from GitHub at most once a minute, and keeps the last good copy on an error", async () => {

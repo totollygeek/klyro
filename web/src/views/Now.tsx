@@ -1,8 +1,13 @@
 import { useEffect, useState } from "react";
-import type { NeedItem, NowView, TicketCard, TrackBoard } from "../../../src/web/shared";
+import type { HealthItem, NeedItem, NowView, SessionRow, TicketCard, TrackBoard } from "../../../src/web/shared";
 import { activityText, TICKET_STATUSES } from "../../../src/web/shared";
+import { ActionButton } from "../action-button";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
+import { AddTrack } from "./now/AddTrack";
+import { Jobs } from "./now/Jobs";
+import { Manager } from "./now/Manager";
+import { TicketMenu } from "./now/TicketMenu";
 import { SessionTable } from "./Sessions";
 
 /** Done tickets are many and old; the board shows the newest few. */
@@ -55,6 +60,7 @@ export function Now() {
         <h1>Now</h1>
         <div className="head-tools">
           {data !== undefined && <span className="muted">Updated {ago(data.at)}</span>}
+          <Jobs />
           <button type="button" className="secondary" disabled={polled.loading} onClick={() => void refresh()}>
             Refresh
           </button>
@@ -72,14 +78,11 @@ export function Now() {
 
           <section aria-labelledby="tracks">
             <h2 id="tracks">Tracks</h2>
-            {data.tracks.length === 0 && (
-              <p className="empty">
-                No tracks yet. Add one with <code>klyro track add owner/repo#n</code>.
-              </p>
-            )}
+            {data.tracks.length === 0 && <p className="empty">No tracks yet. Add a parent issue below to run it as a track.</p>}
             {data.tracks.map((t) => (
-              <Board key={t.ref} board={t} now={Date.parse(data.at)} />
+              <Board key={t.ref} board={t} sessions={data.sessions} now={Date.parse(data.at)} />
             ))}
+            <AddTrack />
           </section>
 
           <section aria-labelledby="sessions">
@@ -92,12 +95,7 @@ export function Now() {
             <h2 id="health">Health</h2>
             <ul className="health">
               {data.health.map((h) => (
-                <li key={h.name} className={`check check-${h.status}`}>
-                  <span className="dot" aria-hidden="true" />
-                  <span className="check-name">{h.name}</span>
-                  <span className="check-detail">{h.detail}</span>
-                  <span className="sr-only">{h.status}</span>
-                </li>
+                <Health key={h.name} item={h} />
               ))}
             </ul>
           </section>
@@ -118,12 +116,36 @@ function Need({ item }: { item: NeedItem }) {
       ) : (
         <span>{item.text}</span>
       )}
+      {item.actions !== undefined && item.actions.length > 0 && (
+        <span className="need-actions">
+          {item.actions.map((a, i) => (
+            <ActionButton key={i} action={a} />
+          ))}
+        </span>
+      )}
+      {/* The terminal's way to it, to copy, beside the buttons (a trust prompt is never a dead end). */}
       {item.command !== undefined && <code className="command">{item.command}</code>}
     </li>
   );
 }
 
-function Board({ board, now }: { board: TrackBoard; now: number }) {
+function Health({ item }: { item: HealthItem }) {
+  return (
+    <li className={`check check-${item.status}`}>
+      <span className="dot" aria-hidden="true" />
+      <span className="check-name">{item.name}</span>
+      <span className="check-detail">
+        {item.detail}
+        {item.actions?.map((a, i) => (
+          <ActionButton key={i} action={a} />
+        ))}
+      </span>
+      <span className="sr-only">{item.status}</span>
+    </li>
+  );
+}
+
+function Board({ board, sessions, now }: { board: TrackBoard; sessions: readonly SessionRow[]; now: number }) {
   return (
     <article className="board" aria-label={`Track ${board.ref}`}>
       <header className="board-head">
@@ -133,6 +155,7 @@ function Board({ board, now }: { board: TrackBoard; now: number }) {
         {board.paused && <span className="badge">paused</span>}
         {!board.fresh && board.error === undefined && <span className="badge disagree">rate limited; last good copy</span>}
         {board.error !== undefined && <span className="badge disagree">{board.error}</span>}
+        <Manager board={board} sessions={sessions} now={now} />
       </header>
       <div className="columns">
         {TICKET_STATUSES.map((status) => {
@@ -144,19 +167,22 @@ function Board({ board, now }: { board: TrackBoard; now: number }) {
                 {status} <span className="count">{cards.length}</span>
               </h3>
               {shown.map((c) => (
-                <a key={c.ref} className="ticket" href={c.url} target="_blank" rel="noreferrer">
-                  <span className="ticket-ref">{c.ref.replace(/^.*#/, "#")}</span> {c.title}
-                  {(c.blocked || c.askBeforeMerge || c.problem !== undefined || c.activity !== undefined) && (
-                    <span className="ticket-flags">
-                      {c.activity !== undefined && (
-                        <span className={`flag activity${stuck(c) ? " warn" : ""}`}>{activityText(c.activity, now)}</span>
-                      )}
-                      {c.blocked && <span className="flag">blocked</span>}
-                      {c.askBeforeMerge && <span className="flag">asks before merge</span>}
-                      {c.problem !== undefined && <span className="flag warn">{c.problem}</span>}
-                    </span>
-                  )}
-                </a>
+                <div key={c.ref} className="ticket-wrap">
+                  <a className="ticket" href={c.url} target="_blank" rel="noreferrer">
+                    <span className="ticket-ref">{c.ref.replace(/^.*#/, "#")}</span> {c.title}
+                    {(c.blocked || c.askBeforeMerge || c.problem !== undefined || c.activity !== undefined) && (
+                      <span className="ticket-flags">
+                        {c.activity !== undefined && (
+                          <span className={`flag activity${stuck(c) ? " warn" : ""}`}>{activityText(c.activity, now)}</span>
+                        )}
+                        {c.blocked && <span className="flag">blocked</span>}
+                        {c.askBeforeMerge && <span className="flag">asks before merge</span>}
+                        {c.problem !== undefined && <span className="flag warn">{c.problem}</span>}
+                      </span>
+                    )}
+                  </a>
+                  <TicketMenu card={c} status={status} board={board} />
+                </div>
               ))}
               {cards.length > shown.length && (
                 <p className="muted small">

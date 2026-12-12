@@ -1,6 +1,6 @@
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { EventBus, type KlyroEvent } from "../src/events/bus.js";
 import { createGitHubClient } from "../src/github/client.js";
@@ -20,7 +20,7 @@ import type { PullFile } from "../src/pipeline/dependencies.js";
 import type { JobSpec, Scheduler } from "../src/platform/types.js";
 import type { SessionView } from "../src/sessions/service.js";
 import { briefHash, parseBrief, withBrief } from "../src/tickets/brief.js";
-import { parseIssueRef, type IssueRef } from "../src/tickets/ref.js";
+import { formatIssueRef, parseIssueRef, type IssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
 import { TrackService } from "../src/tracks/service.js";
 import { FakeGitHub } from "./fake-github.js";
@@ -65,13 +65,16 @@ async function world(
   const events = new EventBus({ dir: join(dir, "events"), clock, waitForChange: async () => {} });
   const sessions: SessionView[] = [];
   const started: IssueRef[] = [];
+  /** The track each worker was started on, as `owner/repo#n`. */
+  const startedOn: Array<string | undefined> = [];
   let startError: Error | undefined;
   let githubDown = false;
   const sessionHost = {
     list: async () => sessions,
-    startWorker: async (ref: IssueRef) => {
+    startWorker: async (ref: IssueRef, options: { track?: IssueRef } = {}) => {
       if (startError) throw startError;
       started.push(ref);
+      startedOn.push(options.track !== undefined ? formatIssueRef(options.track) : undefined);
       const view: SessionView = {
         record: { name: `w-${ref.number}`, role: "worker", ref: `${ref.owner}/${ref.repo}#${ref.number}`, cwd: "/w", startedAt: new Date(clock.now()).toISOString() },
         state: "running",
@@ -131,6 +134,7 @@ async function world(
     gh,
     dir,
     clock,
+    registry,
     clerk,
     inbox,
     passkeys,
@@ -138,6 +142,7 @@ async function world(
     log,
     sessions,
     started,
+    startedOn,
     setGithubDown: (down: boolean) => {
       githubDown = down;
     },
@@ -157,6 +162,34 @@ describe("runner", () => {
     expect(w.labels("o/r#3")).toEqual(["klyro:working"]);
     expect(w.labels("o/r#4")).toEqual(["klyro:ready"]);
     expect((await w.log()).map((e) => [e.type, e.ticket])).toEqual([["claimed", "o/r#3"]]);
+  });
+
+  it("claims one named ticket with a run's checks, and says why it refuses one", async () => {
+    const w = await world({ "o/r#2": ["klyro:new"], "o/r#3": ["klyro:ready"], "o/r#4": ["klyro:ready"] });
+    await expect(w.runner().claimTicket(parseIssueRef("o/r#2"))).rejects.toThrow(/o\/r#2 cannot start/);
+    await expect(w.runner().claimTicket(parseIssueRef("o/r#9"))).rejects.toThrow(/not a ticket of any track here/);
+    // Not the top ticket: the one the owner named.
+    expect(await w.runner().claimTicket(parseIssueRef("o/r#4"))).toEqual({ track: parseIssueRef(TRACK), ticket: parseIssueRef("o/r#4"), session: "w-4" });
+    expect(w.labels("o/r#4")).toEqual(["klyro:working"]);
+    expect(w.labels("o/r#3")).toEqual(["klyro:ready"]);
+    expect(w.startedOn).toEqual([TRACK]);
+    expect((await w.log()).map((e) => [e.type, e.ticket])).toEqual([["claimed", "o/r#4"]]);
+    await expect(w.runner().claimTicket(parseIssueRef("o/r#4"))).rejects.toThrow(/already has a running worker/);
+    await expect(w.runner(1).claimTicket(parseIssueRef("o/r#3"))).rejects.toThrow(/1 workers are running, the limit \(1\)/);
+
+    const paused = await world({ "o/r#2": ["klyro:ready"] }, { paused: "true" });
+    await expect(paused.runner().claimTicket(parseIssueRef("o/r#2"))).rejects.toThrow(/o\/r#1 is paused/);
+    expect(paused.labels("o/r#2")).toEqual(["klyro:ready"]);
+  });
+
+  it("claims a named ticket past a track that cannot be read, and names that track when the ticket is not found", async () => {
+    const w = await world({ "o/r#2": ["klyro:ready"] });
+    // The track that is gone from GitHub is listed first.
+    await w.registry.remove(parseIssueRef(TRACK));
+    await w.registry.add(parseIssueRef("o/gone#1"), new Date(w.clock.now()));
+    await w.registry.add(parseIssueRef(TRACK), new Date(w.clock.now()));
+    await expect(w.runner().claimTicket(parseIssueRef("o/r#9"))).rejects.toThrow(/o\/r#9 was not found: o\/gone#1 could not be read/);
+    expect((await w.runner().claimTicket(parseIssueRef("o/r#2"))).session).toBe("w-2");
   });
 
   it("skips a blocked ticket and one that already has a live worker", async () => {
@@ -1116,6 +1149,39 @@ describe("install", () => {
     expect(removed).toEqual(["runner", "clerk", "inbox", "daily"]);
     expect(output).toContain("installed runner: every 15 minutes (launchd)");
     expect(output).toContain("installed inbox: kept running (launchd)");
+  });
+});
+
+describe("runner CLI", () => {
+  it("fails the same way with and without --json when a ticket was not claimed", async () => {
+    const run = vi.spyOn(PipelineRunner.prototype, "run").mockResolvedValue({ kind: "ran", claimed: [parseIssueRef("o/r#2")], failed: ["o/r#3: no worker"], notes: [] });
+    try {
+      const paths = await tempPaths();
+      const klyro = async (...args: string[]) => {
+        let output = "";
+        let failed = 0;
+        const deps = {
+          env: { GITHUB_TOKEN: "t" },
+          paths,
+          run: async () => ({ code: 127, stdout: "", stderr: "" }),
+          out: (t: string) => {
+            output += t;
+          },
+          fail: () => {
+            failed += 1;
+          },
+          interactive: async () => 0,
+        };
+        await buildProgram(deps).parseAsync(["node", "klyro", ...args]);
+        return { output, failed };
+      };
+      expect(await klyro("runner")).toEqual({ output: "claimed o/r#2\nnot claimed o/r#3: no worker\n", failed: 1 });
+      const json = await klyro("runner", "--json");
+      expect(JSON.parse(json.output)).toEqual({ kind: "ran", claimed: ["o/r#2"], failed: ["o/r#3: no worker"], notes: [] });
+      expect(json.failed).toBe(1);
+    } finally {
+      run.mockRestore();
+    }
   });
 });
 

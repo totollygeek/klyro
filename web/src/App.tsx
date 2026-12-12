@@ -1,4 +1,8 @@
 import { type MouseEvent, useEffect, useState } from "react";
+import type { AwayView } from "../../src/web/shared-actions";
+import { ActionHost, useActions } from "./action-dialog";
+import { api } from "./api";
+import { usePoll } from "./usePoll";
 import { Decisions } from "./views/Decisions";
 import { Now } from "./views/Now";
 import { Settings } from "./views/Settings";
@@ -59,25 +63,68 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
   };
 
   return (
-    <div className="shell">
-      <header className="top">
-        <span className="brand">Klyro</span>
-        <nav aria-label="Views">
-          {views.map((v) => (
-            <a key={v.path} href={v.path} aria-current={v.path === path ? "page" : undefined} onClick={(e) => go(e, v.path)}>
-              {v.label}
-            </a>
-          ))}
-        </nav>
-      </header>
-      <main>
-        {path === "/now" && <Now />}
-        {path === "/decisions" && <Decisions />}
-        {path === "/shipped" && <Shipped />}
-        {path === "/settings" && <Settings />}
-        {path === "/updates" && <Updates />}
-        {path === "/sessions" && <SessionsWorkspace remote={remote} />}
-      </main>
-    </div>
+    <ActionHost remote={remote}>
+      <div className="shell">
+        <header className="top">
+          <span className="brand">Klyro</span>
+          <nav aria-label="Views">
+            {views.map((v) => (
+              <a key={v.path} href={v.path} aria-current={v.path === path ? "page" : undefined} onClick={(e) => go(e, v.path)}>
+                {v.label}
+              </a>
+            ))}
+          </nav>
+          <AwayChip />
+        </header>
+        <main>
+          {path === "/now" && <Now />}
+          {path === "/decisions" && <Decisions />}
+          {path === "/shipped" && <Shipped />}
+          {path === "/settings" && <Settings />}
+          {path === "/updates" && <Updates />}
+          {path === "/sessions" && <SessionsWorkspace remote={remote} />}
+        </main>
+      </div>
+    </ActionHost>
+  );
+}
+
+/** Away mode in the header: on or off, why, the away hours, and a button to switch the owner's flag. */
+function AwayChip() {
+  const { ask } = useActions();
+  // Away mode also turns on by the clock, which no stream event reports: keep polling.
+  const polled = usePoll(() => api<AwayView>("/api/away"), 60_000, "", true);
+  const view = polled.data;
+  // A server without the away routes shows no chip.
+  if (view === undefined) return null;
+  const hours = view.hours !== null ? `away hours ${view.hours.start}–${view.hours.end} ${view.timeZone}` : "no away hours";
+  const state = !view.away ? "Away off" : view.why === "hours" ? "Away (away hours)" : "Away on";
+  const on = !(view.away && view.why === "flag");
+  // Away already, by the clock: the owner's flag keeps it on once the hours end.
+  const keep = view.away && view.why === "hours";
+  const label = keep ? "Keep on" : on ? "Turn on" : "Turn off";
+  return (
+    <span className={`away-chip${view.away ? " away-on" : ""}`}>
+      <span title={hours}>{state}</span>
+      <span className="muted small">{hours}</span>
+      <button
+        type="button"
+        className="secondary small-button"
+        onClick={() =>
+          ask({
+            title: keep ? "Keep away mode on after the away hours?" : on ? "Turn away mode on?" : "Turn away mode off?",
+            text: keep
+              ? "It is on now because of your away hours. This keeps it on after they end, until you type in a session or turn it off."
+              : on
+                ? "Sessions stop asking in chat and post to the decision inbox instead, until you type in a session or turn it off."
+                : "Inside your away hours it still turns on after 30 minutes without a prompt from you.",
+            build: () => ({ kind: "away", on }),
+            runLabel: label,
+          })
+        }
+      >
+        {label}
+      </button>
+    </span>
   );
 }

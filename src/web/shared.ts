@@ -1,7 +1,9 @@
 /**
  * Types and helpers shared by the server and the web app. This file imports
- * nothing, so the browser bundle can use it as it is.
+ * only the import-free shared-actions.ts, so the browser bundle can use it as it is.
  */
+
+import type { OwnerAction } from "./shared-actions.js";
 
 export type CheckStatus = "ok" | "warn" | "fail";
 export const TICKET_STATUSES = ["new", "ready", "working", "review", "held", "done"] as const;
@@ -14,6 +16,8 @@ export interface HealthItem {
   readonly name: string;
   readonly status: CheckStatus;
   readonly detail: string;
+  /** What the page offers to fix it. */
+  readonly actions?: readonly OwnerAction[];
 }
 
 /** One thing that waits for the owner, with where to deal with it. */
@@ -22,8 +26,10 @@ export interface NeedItem {
   readonly text: string;
   /** A path in this app (starts with "/") or a GitHub URL. */
   readonly link?: string;
-  /** A command to run in a terminal, such as attaching to a session. */
+  /** A terminal command to copy beside the buttons, such as attaching to a session at its folder-trust prompt. */
   readonly command?: string;
+  /** Buttons that deal with it on the page. */
+  readonly actions?: readonly OwnerAction[];
 }
 
 export interface TicketCard {
@@ -42,6 +48,8 @@ export interface TrackBoard {
   readonly title: string;
   readonly url: string;
   readonly paused: boolean;
+  /** The track's requireSignature switch: merge approvals are then signed answers in the inbox. */
+  readonly requireSignature: boolean;
   /** False when GitHub was rate limited and this is the last good copy. */
   readonly fresh: boolean;
   readonly fetchedAt?: string;

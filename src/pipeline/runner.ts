@@ -5,7 +5,8 @@ import { LockTimeoutError, withLock } from "../lock.js";
 import type { SessionService, SessionState } from "../sessions/service.js";
 import { createHash } from "node:crypto";
 import { BriefError, parseBrief } from "../tickets/brief.js";
-import { isStartable, type Ticket } from "../tickets/model.js";
+import { isStartable, type Ticket, whyNotStartable } from "../tickets/model.js";
+import { Refusal } from "../refusal.js";
 import { formatIssueRef, type IssueRef, parseIssueRef, sameIssue } from "../tickets/ref.js";
 import type { TrackRegistry } from "../tracks/registry.js";
 import type { TrackService } from "../tracks/service.js";
@@ -116,6 +117,57 @@ export class PipelineRunner {
     }
   }
 
+  /**
+   * Claims one named ticket now and starts its worker (`klyro runner
+   * --ticket`, and the web page's Start worker on a ready ticket), with every
+   * check a run makes: a free working slot, a fresh read of its track, the
+   * track not paused or closed, the ticket startable and its brief as the
+   * track's switches want it, then the ready-to-working claim and its
+   * `claimed` event. Each refusal says why.
+   */
+  async claimTicket(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef; session: string }> {
+    try {
+      return await withLock(join(this.deps.stateDir, "runner.lock"), { clock: this.deps.clock, waitMs: 0 }, () => this.claimTicketLocked(ref));
+    } catch (error) {
+      if (error instanceof LockTimeoutError) throw new Refusal("another runner is running; try again in a moment");
+      throw error;
+    }
+  }
+
+  private async claimTicketLocked(ref: IssueRef): Promise<{ track: IssueRef; ticket: IssueRef; session: string }> {
+    const name = formatIssueRef(ref);
+    const live = (await this.deps.sessions.list()).filter((v) => v.record.role === "worker" && LIVE.has(v.state));
+    if (live.some((v) => sameIssue(parseIssueRef(v.record.ref), ref))) throw new Refusal(`${name} already has a running worker`);
+    const limit = this.deps.config.maxWorkingSessions;
+    if (live.length >= limit) throw new Refusal(`${live.length} workers are running, the limit (${limit}); stop one or raise the limit`);
+    // Another track that cannot be read does not keep this ticket from starting.
+    const unread: string[] = [];
+    for (const entry of await this.deps.registry.list()) {
+      let view;
+      try {
+        view = await this.deps.tracks.read(entry.ref);
+      } catch (error) {
+        unread.push(`${formatIssueRef(entry.ref)} could not be read (${(error as Error).message})`);
+        continue;
+      }
+      const ticket = view.track.tickets.find((t) => sameIssue(t.ref, ref));
+      if (ticket === undefined) continue;
+      const track = formatIssueRef(entry.ref);
+      if (entry.switches.paused) throw new Refusal(`${track} is paused; resume it first`);
+      if (!view.fresh) throw new Refusal(`GitHub is rate limited; ${name} is not claimed from a cached copy`);
+      if (view.track.closed) throw new Refusal(`the track ${track} is closed`);
+      const why = whyNotStartable(ticket);
+      if (why !== undefined) throw new Refusal(`${name} cannot start: ${why}`);
+      const problem = await this.briefProblem(ticket.ref, entry.switches.requireBriefReview);
+      if (problem !== undefined) throw new Refusal(`${name} is not claimed: ${problem.why}`);
+      const result = await this.claim({ track: entry.ref, ticket });
+      if ("failed" in result) throw new Refusal(`${name}: ${result.failed}`);
+      return { track: entry.ref, ticket: ticket.ref, session: result.session };
+    }
+    if (unread.length > 0) throw new Refusal(`${name} was not found: ${unread.join("; ")}`);
+    throw new Refusal(`${name} is not a ticket of any track here`);
+  }
+
   private async runLocked(): Promise<RunnerOutcome> {
     const limit = this.deps.config.maxWorkingSessions;
     const { candidates, notes, working, unreviewed } = await this.peek();
@@ -126,8 +178,8 @@ export class PipelineRunner {
     const failed: string[] = [];
     for (const candidate of candidates.slice(0, limit - working)) {
       const result = await this.claim(candidate);
-      if (result === undefined) claimed.push(candidate.ticket.ref);
-      else failed.push(`${formatIssueRef(candidate.ticket.ref)}: ${result}`);
+      if ("session" in result) claimed.push(candidate.ticket.ref);
+      else failed.push(`${formatIssueRef(candidate.ticket.ref)}: ${result.failed}`);
     }
     return { kind: "ran", claimed, failed, notes };
   }
@@ -193,15 +245,15 @@ export class PipelineRunner {
     }
   }
 
-  /** Claims one ticket and starts its worker; returns why it failed, if it did. */
-  private async claim({ track, ticket }: Candidate): Promise<string | undefined> {
+  /** Claims one ticket and starts its worker: the session's name, or why it failed. */
+  private async claim({ track, ticket }: Candidate): Promise<{ session: string } | { failed: string }> {
     const ref = formatIssueRef(ticket.ref);
     try {
       // Re-read just before the write: refused unless it is still ready.
       await this.deps.tracks.setStatus(ticket.ref, "working", { from: ["ready"] });
     } catch (error) {
       // Someone else moved it first: nothing to undo and nothing to report.
-      return `not claimed: ${(error as Error).message}`;
+      return { failed: `not claimed: ${(error as Error).message}` };
     }
     let session;
     try {
@@ -214,10 +266,10 @@ export class PipelineRunner {
         (e: unknown) => `it could not be set back to ready (${(e as Error).message}); fix its label`,
       );
       await this.tell(track, { type: "claim-failed", ticket: ref, detail: `the worker for ${ref} did not start: ${why}; ${back}` });
-      return `worker did not start: ${why}`;
+      return { failed: `worker did not start: ${why}` };
     }
     await this.tell(track, { type: "claimed", ticket: ref, detail: `worker ${session.record.name} started on ${ref}` });
-    return undefined;
+    return { session: session.record.name };
   }
 
   /** An event that cannot be written is reported, never allowed to undo a claim. */

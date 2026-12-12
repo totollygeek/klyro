@@ -22,6 +22,23 @@ import { answerBody, challengeBody, emptyBody, passkeyOptionsBody, promptBody, p
 import type { WebViews } from "./views.js";
 import type { SessionTerminals } from "./terminal.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
+import { InvalidRequest, Refusal } from "../refusal.js";
+import type { AwayControl, PortalActions } from "./actions.js";
+import type {
+  awayBody,
+  clerkBody,
+  runnerBody,
+  sessionChooseBody,
+  sessionPeekBody,
+  sessionSendBody,
+  sessionStartBody,
+  sessionStopBody,
+  ticketIssueBody,
+  ticketStatusBody,
+  trackIssueBody,
+  withdrawBody,
+} from "./schemas-actions.js";
+import { actionCommand } from "./shared-actions.js";
 
 /** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
 export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
@@ -65,6 +82,10 @@ export interface InboxServerDeps {
   readonly feed?: LiveFeed;
   /** The web terminal: sessions' screens and their WebSocket; absent, its routes answer 404. */
   readonly terminal?: Pick<SessionTerminals, "screen" | "upgrade" | "close">;
+  /** The owner's actions (tracks, sessions, tickets, jobs); absent, their routes answer 404. */
+  readonly actions?: PortalActions;
+  /** Away mode; absent, its routes answer 404. */
+  readonly away?: AwayControl;
   /** 0 picks a free port (tests). */
   readonly port: number;
   /** The built web app; tests pass their own. */
@@ -209,7 +230,14 @@ export async function dispatch(req: IncomingMessage, res: ServerResponse, url: U
   } catch (error) {
     if (error instanceof HttpError) return fail(error.status, error.message);
     if (error instanceof SignatureError) return fail(403, error.message);
-    if (error instanceof DecisionError || error instanceof UpdateRefused) return fail(409, error.message);
+    if (
+      error instanceof DecisionError ||
+      error instanceof UpdateRefused ||
+      error instanceof Refusal
+    ) {
+      return fail(409, error.message);
+    }
+    if (error instanceof InvalidRequest) return fail(400, error.message);
     if (error instanceof ConfigError || error instanceof RegistryError || error instanceof IssueRefError || error instanceof RoleError) return fail(400, error.message.replace(/^[^:]*config: /, ""));
     throw error;
   }
@@ -315,6 +343,17 @@ function localHandlers(deps: Handling): Handlers {
             return updates.view();
           }
         : none,
+    ...actionHandlers(deps.actions, none),
+    postDecisionWithdraw: async ({ params, body }) => withdraw(deps.inbox, params.id ?? "", (body as z.infer<typeof withdrawBody>).reason),
+    getAway: async () => {
+      if (deps.away === undefined) throw new HttpError(404, "not found");
+      return deps.away.view();
+    },
+    postAway: async ({ body }) => {
+      if (deps.away === undefined) throw new HttpError(404, "not found");
+      const { on } = body as z.infer<typeof awayBody>;
+      return { command: actionCommand({ kind: "away", on }), away: await deps.away.set(on) };
+    },
     postPasskeyOptions: async ({ body }) => {
       if ((body as z.infer<typeof passkeyOptionsBody>).code !== undefined) throw new HttpError(400, "the localhost page registers its passkey without a code");
       return deps.signer.registrationOptions();
@@ -325,6 +364,50 @@ function localHandlers(deps: Handling): Handlers {
     },
   };
   return handlers;
+}
+
+/** The handlers of the localhost-only action routes, each calling the same service its `klyro` command does. */
+export function actionHandlers(actions: PortalActions | undefined, none: RouteHandler): Handlers {
+  const ids = ["postTrackAdd", "postTrackRemove", "postSessionStart", "postSessionStop", "postSessionSend", "postSessionChoose", "postSessionPeek", "postTicketStatus", "postTicketClaim", "postTicketApproveMerge", "postRunner", "postClerk"];
+  if (actions === undefined) return Object.fromEntries(ids.map((id) => [id, none]));
+  return {
+    postTrackAdd: async ({ body }) => actions.addTrack((body as z.infer<typeof trackIssueBody>).issue),
+    postTrackRemove: async ({ body }) => actions.removeTrack((body as z.infer<typeof trackIssueBody>).issue),
+    postSessionStart: async ({ body }) => {
+      const input = body as z.infer<typeof sessionStartBody>;
+      return actions.startSession(input.role, input.issue, input.track);
+    },
+    postSessionStop: async ({ body }) => {
+      const input = body as z.infer<typeof sessionStopBody>;
+      return actions.stopSession(input.session, { keepWorktree: input.keepWorktree, force: input.force });
+    },
+    postSessionSend: async ({ body }) => {
+      const input = body as z.infer<typeof sessionSendBody>;
+      return actions.sendSession(input.session, input.text);
+    },
+    postSessionChoose: async ({ body }) => {
+      const input = body as z.infer<typeof sessionChooseBody>;
+      return actions.chooseSession(input.session, input.option);
+    },
+    postSessionPeek: async ({ body }) => {
+      const input = body as z.infer<typeof sessionPeekBody>;
+      return actions.peekSession(input.session, input.lines);
+    },
+    postTicketStatus: async ({ body }) => {
+      const input = body as z.infer<typeof ticketStatusBody>;
+      return actions.setTicketStatus(input.issue, input.status);
+    },
+    postTicketClaim: async ({ body }) => actions.claimTicket((body as z.infer<typeof ticketIssueBody>).issue),
+    postTicketApproveMerge: async ({ body }) => actions.approveMerge((body as z.infer<typeof ticketIssueBody>).issue),
+    postRunner: async ({ body }) => actions.runRunner((body as z.infer<typeof runnerBody>).peek),
+    postClerk: async ({ body }) => actions.runClerk((body as z.infer<typeof clerkBody>).dryRun),
+  };
+}
+
+/** Takes back an open decision, as `klyro decision withdraw` does; both servers use it. */
+export async function withdraw(inbox: Pick<Inbox, "store">, id: string, reason: string): Promise<{ command: string; text: string }> {
+  await inbox.store.withdraw(id, reason);
+  return { command: actionCommand({ kind: "decision-withdraw", id, reason }), text: `Withdrew ${id}.` };
 }
 
 // Fails at startup, not on a request, if the table and the handlers ever disagree.
