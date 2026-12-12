@@ -266,6 +266,21 @@ describe("away mode in the header", () => {
     expect(posted("/api/away")).toEqual({ on: true });
     expect(await screen.findByText("Away on")).toBeTruthy();
   });
+
+  it("offers to keep away mode on after the hours while the away hours hold it on", async () => {
+    at("/now");
+    routes["GET /api/now"] = nowView();
+    routes["GET /api/away"] = { away: true, why: "hours", hours: { start: "23:00", end: "07:00" }, timeZone: "Europe/Sofia" };
+    routes["POST /api/away"] = { command: "klyro away on", away: { away: true, why: "flag", hours: null, timeZone: "UTC" } };
+    render(<App />);
+    expect(await screen.findByText("Away (away hours)")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Turn on" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Keep on" }));
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByText("Keep away mode on after the away hours?")).toBeTruthy();
+    await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Keep on" })));
+    expect(posted("/api/away")).toEqual({ on: true });
+  });
 });
 
 describe("decisions", () => {

@@ -100,6 +100,9 @@ function AwayChip() {
   const hours = view.hours !== null ? `away hours ${view.hours.start}–${view.hours.end} ${view.timeZone}` : "no away hours";
   const state = !view.away ? "Away off" : view.why === "hours" ? "Away (away hours)" : "Away on";
   const on = !(view.away && view.why === "flag");
+  // Away already, by the clock: the owner's flag keeps it on once the hours end.
+  const keep = view.away && view.why === "hours";
+  const label = keep ? "Keep on" : on ? "Turn on" : "Turn off";
   return (
     <span className={`away-chip${view.away ? " away-on" : ""}`}>
       <span title={hours}>{state}</span>
@@ -109,16 +112,18 @@ function AwayChip() {
         className="secondary small-button"
         onClick={() =>
           ask({
-            title: on ? "Turn away mode on?" : "Turn away mode off?",
-            text: on
-              ? "Sessions stop asking in chat and post to the decision inbox instead, until you type in a session or turn it off."
-              : "Inside your away hours it still turns on after 30 minutes without a prompt from you.",
+            title: keep ? "Keep away mode on after the away hours?" : on ? "Turn away mode on?" : "Turn away mode off?",
+            text: keep
+              ? "It is on now because of your away hours. This keeps it on after they end, until you type in a session or turn it off."
+              : on
+                ? "Sessions stop asking in chat and post to the decision inbox instead, until you type in a session or turn it off."
+                : "Inside your away hours it still turns on after 30 minutes without a prompt from you.",
             build: () => ({ kind: "away", on }),
-            runLabel: on ? "Turn on" : "Turn off",
+            runLabel: label,
           })
         }
       >
-        {on ? "Turn on" : "Turn off"}
+        {label}
       </button>
     </span>
   );
