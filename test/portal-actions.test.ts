@@ -179,6 +179,10 @@ describe("owner actions on the localhost page", () => {
     expect((await s.api("/api/sessions/choose", { session: "w-1", option: 12 })).status).toBe(400);
     expect((await s.api("/api/sessions/send", { session: "w-1", text: "   " })).status).toBe(400);
     expect((await s.api("/api/sessions/start", { role: "triage", issue: "o/r#1" })).status).toBe(400);
+    // Only a worker takes a track; a manager's is refused, not dropped.
+    const managed = await s.api("/api/sessions/start", { role: "manager", issue: "o/r#1", track: "o/r#1" });
+    expect(managed.status).toBe(400);
+    expect(JSON.stringify(managed.body)).toContain("only a worker takes a track");
     expect((await s.api("/api/jobs/runner", { peek: true, extra: 1 })).status).toBe(400);
     const busy = await s.api("/api/sessions/send", { session: "busy", text: "hi" });
     expect(busy).toEqual({ status: 409, body: { error: "busy shows a Claude Code menu waiting for a choice" } });

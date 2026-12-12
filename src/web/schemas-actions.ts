@@ -24,8 +24,11 @@ export const actionResultSchema = z
   .meta({ id: "ActionResult" });
 
 export const trackIssueBody = z.strictObject({ issue }).meta({ id: "TrackIssueRequest" });
-/** `track`, for a worker: the track its ticket belongs to, so its questions reach that track's manager. */
-export const sessionStartBody = z.strictObject({ role: z.enum(["manager", "worker"]), issue, track: issue.optional() }).meta({ id: "SessionStartRequest" });
+/** `track`, for a worker only, as in the CLI: the track its ticket belongs to, so its questions reach that track's manager. */
+export const sessionStartBody = z
+  .strictObject({ role: z.enum(["manager", "worker"]), issue, track: issue.optional() })
+  .refine((b) => b.role === "worker" || b.track === undefined, { message: "only a worker takes a track", path: ["track"] })
+  .meta({ id: "SessionStartRequest" });
 export const sessionStopBody = z
   .strictObject({ session, keepWorktree: z.boolean().default(false), force: z.boolean().default(false) })
   .meta({ id: "SessionStopRequest" });

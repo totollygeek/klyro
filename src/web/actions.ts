@@ -61,7 +61,7 @@ export function portalActions(deps: ContextDeps): PortalActions {
     startSession: async (role, issue, track) => {
       const ref = parseIssueRef(issue);
       const svc = await sessions();
-      const trackRef = role === "worker" && track !== undefined ? parseIssueRef(track) : undefined;
+      const trackRef = track !== undefined ? parseIssueRef(track) : undefined;
       const started = role === "worker" ? await svc.startWorker(ref, trackRef !== undefined ? { track: trackRef } : {}) : await svc.startManager(ref);
       const request = { kind: "session-start", role, issue: formatIssueRef(ref), ...(trackRef !== undefined ? { track: formatIssueRef(trackRef) } : {}) } as const;
       return result(request, `Started ${started.record.name}.`, { session: started.record.name });
