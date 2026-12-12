@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useState } from "react";
 import type { SettingsChange, SettingsView, SwitchKey, SwitchValues, WebConfigKey, WebSettings } from "../../../src/web/shared";
 import { EFFORTS, changeCommand } from "../../../src/web/shared";
+import { switchChangeSigned } from "../../../src/web/shared-admin";
 import { ago, api } from "../api";
 import { usePoll } from "../usePoll";
+import { AdminSections, signChange, useRemote } from "./Admin";
 import { Roles } from "./Roles";
 
 interface Result {
@@ -24,10 +26,14 @@ export function Settings() {
   const [result, setResult] = useState<Result>();
   const [view, setView] = useState<SettingsView>();
   useEffect(() => setView(polled.data), [polled.data]);
+  const [remote, setRemote, reloadRemote] = useRemote();
 
   const apply = async (change: SettingsChange) => {
     try {
-      const response = await api<{ command: string; settings: SettingsView }>("/api/settings", change);
+      // A track switch set to a value that loosens a safety check is signed once a passkey is registered.
+      const sign = change.kind === "switch" && switchChangeSigned(change.name, change.value) && remote?.passkey.registered === true;
+      const assertion = sign ? await signChange(change) : undefined;
+      const response = await api<{ command: string; settings: SettingsView }>("/api/settings", { ...change, ...(assertion !== undefined ? { assertion } : {}) });
       setView(response.settings);
       setResult({ text: `Ran: ${response.command}`, error: false });
     } catch (e) {
@@ -76,6 +82,7 @@ export function Settings() {
               </table>
             )}
           </section>
+          <AdminSections remote={remote} setRemote={setRemote} reload={reloadRemote} />
           <section aria-labelledby="changes">
             <h2 id="changes">Recent changes</h2>
             {view.log.length === 0 ? (
@@ -87,7 +94,7 @@ export function Settings() {
                     <code>{entry.command}</code>
                     {entry.note !== undefined && <span className="small">{entry.note}</span>}
                     <span className="muted small">
-                      {entry.by === "page" ? "from this page" : "from the terminal"}, {ago(entry.at)}
+                      {entry.by === "page" ? "from this page" : entry.by === "remote" ? "over Tailscale" : "from the terminal"}, {ago(entry.at)}
                     </span>
                   </li>
                 ))}

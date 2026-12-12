@@ -351,6 +351,34 @@ describe("guard for decisions", () => {
     // A worker asks its manager; decisions are the manager's.
     ["klyro decision wait cache", "worker"],
     ["curl -X POST -H 'X-Klyro: 1' -H 'Origin: http://localhost:6767' http://localhost:6767/api/settings -d '{}'", "manager"],
+    // The Health page and the admin sections of Settings are the owner's too.
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/config -d '{\"key\":\"sessions.sandbox.enabled\",\"value\":\"false\"}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/action -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/sign -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/passkey/replace -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/admin/remote/enroll -d '{}'", "worker"],
+    ["xh POST localhost:6767/api/health/run action=uninstall X-Klyro:1", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/v1/health/run -d '{\"action\":\"install\"}'", "triage"],
+    // The owner's actions on the page are the owner's too.
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tracks/add -d '{\"issue\":\"o/r#1\"}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/v1/tracks/remove -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/start -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/stop -d '{}'", "worker"],
+    ["xh POST localhost:6767/api/sessions/send session=w text=hi X-Klyro:1", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/choose -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/sessions/peek -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tickets/status -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tickets/claim -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/tickets/approve-merge -d '{}'", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/decisions/cache/withdraw -d '{}'", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/jobs/runner -d '{}'", "manager"],
+    ["wget --post-data '{}' http://localhost:6767/api/jobs/clerk", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' http://localhost:6767/api/away -d '{\"on\":true}'", "triage"],
+    // A shell separator straight after the URL still names the route.
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/v1/sessions/send|cat", "worker"],
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/sessions/choose;echo", "manager"],
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/away&&echo", "triage"],
+    ["curl -X POST -H 'X-Klyro: 1' -d '{}' localhost:6767/api/sessions/peek>out", "worker"],
   ])("refuses %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeDefined();
   });
@@ -360,6 +388,10 @@ describe("guard for decisions", () => {
     ["klyro decision wait cache", "manager"],
     ["klyro decision acted cache disk", "manager"],
     ["curl -s http://localhost:6767/api/decisions -H 'X-Klyro: 1'", "manager"],
+    ["curl -s http://localhost:6767/api/health", "manager"],
+    ["curl -s http://localhost:6767/api/sessions -H 'X-Klyro: 1'", "manager"],
+    ["curl -s http://localhost:6767/api/sessions/stop-1/screen -H 'X-Klyro: 1'", "manager"],
+    ["curl -s 'http://localhost:6767/api/v1/sessions/away/screen?ansi=1' -H 'X-Klyro: 1'", "worker"],
   ])("allows %s (%s)", (command, role) => {
     expect(guardBash(command, role)).toBeUndefined();
   });

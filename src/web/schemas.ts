@@ -281,7 +281,7 @@ export const signChallengeBody = z
     action: z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("settings"), change: settingsChange }), z.strictObject({ kind: z.literal("update") }), awayAction]),
   })
   .meta({ id: "SignChallengeRequest" });
-/** Registering a passkey; over Tailscale, `code` is the one-time code from `klyro remote enroll`. */
+/** Registering a passkey; over Tailscale, `code` is the one-time code from the local Settings page. */
 export const passkeyOptionsBody = z.strictObject({ code: z.string().max(40).optional() }).meta({ id: "PasskeyOptionsRequest" });
 export const registerBody = z
   .strictObject({ response: webauthnResponse, label: z.string().max(80).optional() })

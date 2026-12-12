@@ -108,7 +108,7 @@ export function updatesService(deps: ContextDeps): UpdatesService {
     stateDir: deps.paths.stateDir,
     run: deps.run,
     node: process.execPath,
-    launch: (argv) => detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths, env: deps.env }).detach(argv),
+    launch: (argv, options) => detectPlatform({ platform: process.platform, run: deps.run, paths: deps.paths, env: deps.env }).detach(argv, options),
   });
 }
 

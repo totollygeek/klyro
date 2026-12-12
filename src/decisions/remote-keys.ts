@@ -108,7 +108,8 @@ export class EnrollmentError extends Error {}
 
 /**
  * One-time codes that let a phone register a remote passkey. The owner makes
- * one with `klyro remote enroll` in a terminal on Klyro's machine, so a
+ * one on Klyro's local Settings page (signed with the local passkey) or with
+ * `klyro remote enroll` in a terminal on Klyro's machine, so a
  * device that only holds the owner's Tailscale login cannot add a key of its
  * own. A code is good for one registration, for ten minutes, and dies after
  * five wrong guesses.
@@ -136,7 +137,7 @@ export class EnrollmentStore {
       const current = await this.read();
       if (current === undefined || current.expires <= this.clock.now()) {
         await rm(this.file, { force: true });
-        throw new EnrollmentError("no enrollment code is waiting; run `klyro remote enroll` on Klyro's machine");
+        throw new EnrollmentError("no enrollment code is waiting; generate one on Klyro's local Settings page");
       }
       const given = Buffer.from(hashCode(normalizeCode(code)), "hex");
       if (!timingSafeEqual(given, Buffer.from(current.hash, "hex"))) {

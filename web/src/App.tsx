@@ -4,6 +4,8 @@ import { ActionHost, useActions } from "./action-dialog";
 import { api } from "./api";
 import { usePoll } from "./usePoll";
 import { Decisions } from "./views/Decisions";
+import { Health } from "./views/Health";
+import { Improve } from "./views/Improve";
 import { Now } from "./views/Now";
 import { Settings } from "./views/Settings";
 import { Shipped } from "./views/Shipped";
@@ -17,6 +19,8 @@ export const VIEWS = [
   { path: "/shipped", label: "Shipped" },
   { path: "/settings", label: "Settings" },
   { path: "/updates", label: "Updates" },
+  { path: "/health", label: "Health" },
+  { path: "/improve", label: "Improve" },
 ] as const;
 
 /** Over Tailscale only the inbox and the session list are served. */
@@ -83,6 +87,8 @@ export function App({ remote = isRemote(location.hostname) }: { remote?: boolean
           {path === "/settings" && <Settings />}
           {path === "/updates" && <Updates />}
           {path === "/sessions" && <SessionsWorkspace remote={remote} />}
+          {path === "/health" && <Health />}
+          {path === "/improve" && <Improve />}
         </main>
       </div>
     </ActionHost>

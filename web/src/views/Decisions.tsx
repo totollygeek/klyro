@@ -19,7 +19,7 @@ export function Decisions() {
 
   const registerPasskey = async () => {
     try {
-      // Over Tailscale a passkey is registered with a one-time code from `klyro remote enroll`.
+      // Over Tailscale a passkey is registered with a one-time code from the local Settings page.
       const options = await api("/api/passkey/options", data?.remote === true ? { code } : {});
       await api("/api/passkey/register", { response: await createPasskey(options) });
       setStatus({ text: "Passkey registered.", error: false });
@@ -79,7 +79,7 @@ export function Decisions() {
       )}
       {data !== undefined && !data.passkey && data.remote === true && (
         <div className="notice">
-          To sign answers from this device, run <code>klyro remote enroll</code> on Klyro's machine and enter the code.{" "}
+          To sign answers from this device, generate a code on Klyro's local Settings page and enter it here.{" "}
           <input aria-label="Enrollment code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="ABCDE-FGHJK" />{" "}
           <button type="button" disabled={code.trim() === ""} onClick={() => void registerPasskey()}>
             Register a passkey

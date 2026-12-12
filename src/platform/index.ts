@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { closeSync, openSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import type { Runner } from "../exec.js";
@@ -37,7 +38,7 @@ export function detectPlatform(deps: PlatformDeps): Platform {
       }),
       keepAwake: { wrap: (argv) => ["/usr/bin/caffeinate", "-i", ...argv] },
       // launchd stops a job's own process group; a new session is outside it.
-      detach: async (argv) => spawnDetached(argv),
+      detach: async (argv, options) => spawnDetached(argv, options?.log),
     };
   }
   if (deps.platform === "linux") {
@@ -55,8 +56,8 @@ export function detectPlatform(deps: PlatformDeps): Platform {
         available: async () => (await deps.run(INHIBIT[0], [...INHIBIT.slice(1), "true"], { timeoutMs: 10_000 })).code === 0,
       },
       // systemd stops everything in a unit's control group, a new session too: run it as a unit of its own.
-      detach: async (argv) => {
-        const result = await deps.run("systemd-run", systemdRunArgs(argv, deps.env ?? process.env, Date.now()), { timeoutMs: 30_000 });
+      detach: async (argv, options) => {
+        const result = await deps.run("systemd-run", systemdRunArgs(argv, deps.env ?? process.env, Date.now(), options?.log), { timeoutMs: 30_000 });
         if (result.code !== 0) throw new Error(`systemd-run failed: ${(result.stderr || result.stdout).trim()}`);
       },
     };
@@ -64,17 +65,21 @@ export function detectPlatform(deps: PlatformDeps): Platform {
   throw new UnsupportedPlatformError(deps.platform);
 }
 
-/** Starts `argv` in a session of its own, with no terminal and no pipes back to this process. */
-function spawnDetached(argv: readonly string[]): Promise<void> {
+/** Starts `argv` in a session of its own, with no terminal and no pipes back to this process; its output goes to `log` when given. */
+function spawnDetached(argv: readonly string[], log?: string): Promise<void> {
   const [program, ...args] = argv;
   if (program === undefined) return Promise.reject(new Error("nothing to start"));
-  return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { detached: true, stdio: "ignore" });
+  const out = log !== undefined ? openSync(log, "a", 0o600) : undefined;
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(program, args, { detached: true, stdio: out !== undefined ? ["ignore", out, out] : "ignore" });
     child.once("error", reject);
     child.once("spawn", () => {
       child.unref();
       resolve();
     });
+  }).finally(() => {
+    // The child holds its own copy of the file.
+    if (out !== undefined) closeSync(out);
   });
 }
 
@@ -85,9 +90,12 @@ function spawnDetached(argv: readonly string[]): Promise<void> {
  */
 const PASSED_ENV = /^(PATH|HOME|LANG|LC_[A-Z]+|KLYRO_[A-Z_]+|XDG_[A-Z_]+|CLAUDE_CONFIG_DIR)$/;
 
-export function systemdRunArgs(argv: readonly string[], env: Env, now: number): string[] {
+export function systemdRunArgs(argv: readonly string[], env: Env, now: number, log?: string): string[] {
   const passed = Object.entries(env)
     .filter((entry): entry is [string, string] => PASSED_ENV.test(entry[0]) && !SECRET_NAME.test(entry[0]) && entry[1] !== undefined)
     .map(([name, value]) => `--setenv=${name}=${value}`);
-  return ["--user", "--collect", "--quiet", `--unit=klyro-detached-${now}`, ...passed, "--", ...argv];
+  // systemd expands `%` specifiers in a property value: `%%` keeps the path literal.
+  const file = log?.replaceAll("%", "%%");
+  const output = file !== undefined ? [`--property=StandardOutput=append:${file}`, `--property=StandardError=append:${file}`] : [];
+  return ["--user", "--collect", "--quiet", `--unit=klyro-detached-${now}`, ...passed, ...output, "--", ...argv];
 }

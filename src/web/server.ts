@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type { z } from "zod";
 import type { Clock } from "../clock.js";
 import type { Inbox } from "../decisions/inbox.js";
-import { type PasskeyStore, SignatureError, Signer } from "../decisions/passkey.js";
+import { type PasskeyStore, SignatureError, type SignedAction, Signer } from "../decisions/passkey.js";
 import { DecisionError } from "../decisions/store.js";
 import { ConfigError } from "../config.js";
 import { isNotFound } from "../fsutil.js";
@@ -15,7 +15,7 @@ import { RegistryError } from "../tracks/registry.js";
 import { IssueRefError } from "../tickets/ref.js";
 import { checkAdditions, RoleError } from "../roles.js";
 import type { RolesView } from "./shared.js";
-import { API_ROUTES, apiPath, assertHandlers, type Handlers, matchRoute, openApiText, type RouteHandler, STREAMED } from "./api.js";
+import { ADMIN_ROUTE_IDS, API_ROUTES, apiPath, assertHandlers, type Handlers, matchRoute, openApiText, type RouteHandler, STREAMED } from "./api.js";
 import type { LiveFeed } from "./feed.js";
 import { withoutPaths } from "./paths-text.js";
 import { answerBody, challengeBody, emptyBody, passkeyOptionsBody, promptBody, promptChallengeBody, registerBody, roleSetBody, settingsBody } from "./schemas.js";
@@ -23,6 +23,9 @@ import type { WebViews } from "./views.js";
 import type { SessionTerminals } from "./terminal.js";
 import { UpdateRefused, type UpdatesService } from "../updates.js";
 import { InvalidRequest, Refusal } from "../refusal.js";
+import { TailscaleError } from "../remote/tailscale.js";
+import { EnrollmentError } from "../decisions/remote-keys.js";
+import { ServeConfigError } from "../remote/serve.js";
 import type { AwayControl, PortalActions } from "./actions.js";
 import type {
   awayBody,
@@ -39,12 +42,15 @@ import type {
   withdrawBody,
 } from "./schemas-actions.js";
 import { actionCommand } from "./shared-actions.js";
+import type { AdminService } from "./admin.js";
+import type { adminActionBody, adminChallengeBody, configSetBody, healthActionBody, signedBody } from "./schemas-admin.js";
+import { adminCommand, configChangeSigned, switchChangeSigned } from "./shared-admin.js";
 
 /** Where Vite writes the web app: dist/ui beside the compiled dist/web/server.js. */
 export const DEFAULT_UI_DIR = fileURLToPath(new URL("../ui/", import.meta.url));
 
 /** Paths the web app handles itself; each serves its index.html. */
-export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox", "/sessions"]);
+export const APP_ROUTES: ReadonlySet<string> = new Set(["/now", "/decisions", "/shipped", "/settings", "/updates", "/inbox", "/sessions", "/health", "/improve"]);
 
 const TYPES: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
@@ -86,6 +92,8 @@ export interface InboxServerDeps {
   readonly actions?: PortalActions;
   /** Away mode; absent, its routes answer 404. */
   readonly away?: AwayControl;
+  /** Health, Improve and the admin sections of Settings; absent, their routes answer 404. */
+  readonly admin?: AdminService;
   /** 0 picks a free port (tests). */
   readonly port: number;
   /** The built web app; tests pass their own. */
@@ -249,6 +257,11 @@ function localHandlers(deps: Handling): Handlers {
   const none: RouteHandler = async () => {
     throw new HttpError(404, "not found");
   };
+  const signed: SignedCheck = async (action, assertion, what) => {
+    if (!(await deps.signer.registered())) return;
+    if (assertion === undefined) throw new SignatureError(`${what} needs your passkey`);
+    await deps.signer.verifyAction(action, assertion as never);
+  };
   const handlers: Handlers = {
     getNow: async ({ query }) => deps.views.now({ refresh: query.get("refresh") === "1" }),
     getShipped: async () => deps.views.shipped(),
@@ -297,7 +310,13 @@ function localHandlers(deps: Handling): Handlers {
       return { ...result.view, told: result.told };
     },
     postSettings: async ({ body }) => {
-      const change = body as z.infer<typeof settingsBody>;
+      const { assertion, ...change } = body as z.infer<typeof settingsBody>;
+      // A track switch set to a value that loosens a safety check is signed once a passkey is registered.
+      if (change.kind === "switch" && switchChangeSigned(change.name, change.value)) {
+        await signed({ kind: "settings", change }, assertion, `setting ${change.name} to ${change.value.trim()}`);
+      }
+      // The schema allows only the page's own keys, none of them signed; the same check as /admin/config stands guard should that list grow.
+      if (change.kind === "config" && configChangeSigned(change.key)) await signed({ kind: "settings", change }, assertion, `changing ${change.key}`);
       const result =
         change.kind === "config"
           ? await deps.settings.setConfig(change.key, change.value, "page")
@@ -362,6 +381,7 @@ function localHandlers(deps: Handling): Handlers {
       await deps.signer.register((body as z.infer<typeof registerBody>).response as never);
       return { registered: true };
     },
+    ...adminHandlers(deps, signed),
   };
   return handlers;
 }
@@ -408,6 +428,99 @@ export function actionHandlers(actions: PortalActions | undefined, none: RouteHa
 export async function withdraw(inbox: Pick<Inbox, "store">, id: string, reason: string): Promise<{ command: string; text: string }> {
   await inbox.store.withdraw(id, reason);
   return { command: actionCommand({ kind: "decision-withdraw", id, reason }), text: `Withdrew ${id}.` };
+}
+
+/** Checks, once a passkey is registered, that `assertion` signs exactly `action`; with none registered, nothing is needed. */
+type SignedCheck = (action: SignedAction, assertion: unknown, what: string) => Promise<void>;
+
+/**
+ * The admin routes: Health, Improve, and the All settings, Passkey and
+ * Remote access sections of Settings. All are local-only. Each change that
+ * weakens a safety check is signed with the passkey once one is registered.
+ */
+function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
+  const admin = deps.admin;
+  if (admin === undefined) {
+    const none: RouteHandler = async () => {
+      throw new HttpError(404, "not found");
+    };
+    return Object.fromEntries(
+      ADMIN_ROUTE_IDS.map((id) => [id, none]),
+    );
+  }
+  const localUrl = `http://localhost:${deps.port}/now`;
+  // Tailscale, its serve config or an enrollment code refusing is the owner's to read (409); any other error stays a server error.
+  const refused = async <T>(fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      if (error instanceof TailscaleError || error instanceof ServeConfigError || error instanceof EnrollmentError) throw new Refusal(error.message);
+      throw error;
+    }
+  };
+  // A key or action that weakens a safety check needs a passkey to exist first: until then a local process could change it with nothing asked.
+  const signedAdmin: SignedCheck = async (action, assertion, what) => {
+    if (!(await deps.signer.registered())) throw new Refusal(`${what} needs your passkey; register one under Passkey in Settings first`);
+    await signed(action, assertion, what);
+  };
+  return {
+    getHealth: async ({ query }) => admin.health(query.get("refresh") === "1"),
+    postHealthAction: async ({ body }) => {
+      const { action, assertion } = body as z.infer<typeof healthActionBody>;
+      // Uninstalling stops every job and this page: once a passkey exists, a local process cannot do it unasked.
+      if (action === "uninstall") await signed({ kind: "admin", action: { id: "uninstall" } }, assertion, "klyro uninstall");
+      return admin.run(action);
+    },
+    getHealthJobs: async () => {
+      const run = await admin.jobs();
+      return run !== undefined ? { run } : {};
+    },
+    getImprove: async () => admin.improve(),
+    getConfig: async () => admin.config(await deps.signer.registered()),
+    postConfig: async ({ body }) => {
+      const { key, value, assertion } = body as z.infer<typeof configSetBody>;
+      // Only a key the page lists: a parent such as `sessions` would replace signed keys under it in one write.
+      const field = (await admin.config(false)).fields.find((f) => f.key === key);
+      if (field === undefined) throw new HttpError(400, `${key} is not a setting this page changes; pick one from the list`);
+      if (field.readOnly !== undefined) throw new HttpError(400, `${key}: ${field.readOnly}`);
+      // Every write is signed once a passkey exists; a key that weakens a safety check also needs one to exist.
+      await (configChangeSigned(key) ? signedAdmin : signed)({ kind: "settings", change: { kind: "config", key, value } }, assertion, `changing ${key}`);
+      const result = await deps.settings.setConfig(key, value, "page");
+      return { command: result.command, config: await admin.config(await deps.signer.registered()) };
+    },
+    getRemote: async () => admin.remote(localUrl),
+    postAdminChallenge: async ({ body }) => {
+      const { action } = body as z.infer<typeof adminChallengeBody>;
+      if (action.kind === "admin") return deps.signer.actionOptions({ kind: "admin", action: action.action });
+      // Signed as it came: it must equal the change the config or settings route checks the assertion against.
+      return deps.signer.actionOptions({ kind: "settings", change: action });
+    },
+    postAdminAction: async ({ body }) => {
+      const { action, assertion } = body as z.infer<typeof adminActionBody>;
+      const command = adminCommand(action);
+      // Turning remote access on opens a way in; turning it off or removing a key only closes one.
+      await (action.id === "remote-setup" ? signedAdmin : signed)({ kind: "admin", action }, assertion, command);
+      let lines: string[];
+      if (action.id === "remote-setup") lines = await refused(() => admin.remoteSetup(action.httpsPort));
+      else if (action.id === "remote-off") lines = await refused(() => admin.remoteOff());
+      else lines = await refused(() => admin.removeRemoteKey(action.key));
+      return { command, lines, remote: await admin.remote(localUrl) };
+    },
+    // Sign with the current passkey, then register the new one with the options this returns.
+    postPasskeyReplace: async ({ body }) => {
+      const { assertion } = body as z.infer<typeof signedBody>;
+      if (!(await deps.signer.registered())) throw new Refusal("no passkey is registered; register one under Passkey in Settings");
+      await signed({ kind: "admin", action: { id: "passkey-replace" } }, assertion, "replacing the passkey");
+      return { options: await deps.signer.replaceOptions() };
+    },
+    // A code lets a device sign as the owner, so it is always signed: a session that reaches this page cannot make one.
+    postRemoteEnroll: async ({ body }) => {
+      const { assertion } = body as z.infer<typeof signedBody>;
+      await signedAdmin({ kind: "admin", action: { id: "remote-enroll" } }, assertion, "an enrollment code");
+      const enrolled = await refused(() => admin.enroll());
+      return { command: adminCommand({ id: "remote-enroll" }), ...enrolled, remote: await admin.remote(localUrl) };
+    },
+  };
 }
 
 // Fails at startup, not on a request, if the table and the handlers ever disagree.

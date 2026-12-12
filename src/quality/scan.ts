@@ -57,10 +57,16 @@ export const VERSION_ARGS: Readonly<Record<ScannerName, readonly string[]>> = {
   semgrep: ["--version"],
 };
 
+/** The commands that install each scanner; any one of a tool's commands does. */
+export const INSTALL_COMMANDS: Readonly<Record<ScannerName, readonly string[]>> = {
+  gitleaks: ["brew install gitleaks"],
+  "osv-scanner": ["brew install osv-scanner"],
+  semgrep: ["pipx install semgrep", "brew install semgrep"],
+};
 export const INSTALL_HINTS: Readonly<Record<ScannerName, string>> = {
-  gitleaks: "brew install gitleaks",
-  "osv-scanner": "brew install osv-scanner",
-  semgrep: "pipx install semgrep (or brew install semgrep)",
+  gitleaks: INSTALL_COMMANDS.gitleaks.join(" or "),
+  "osv-scanner": INSTALL_COMMANDS["osv-scanner"].join(" or "),
+  semgrep: INSTALL_COMMANDS.semgrep.join(" or "),
 };
 
 const TIMEOUT_MS: Readonly<Record<ScannerName, number>> = {

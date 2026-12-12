@@ -25,6 +25,7 @@ import {
   type TrackBoard,
 } from "./shared.js";
 import type { OwnerAction } from "./shared-actions.js";
+import type { HealthCheck } from "./shared-admin.js";
 
 /** A track read from GitHub is reused this long, so a page left open does not use up the GraphQL limit. */
 export const TRACK_TTL_MS = 60_000;
@@ -39,7 +40,8 @@ export interface WebViewDeps {
   readonly sessions: () => Promise<Pick<SessionService, "list">>;
   readonly store: Pick<DecisionStore, "list">;
   readonly events: Pick<EventBus, "read" | "cursor">;
-  readonly doctor: () => Promise<readonly HealthItem[]>;
+  /** The setup checks with their fixes; the Now view shows them without the fixes, the Health view with them. */
+  readonly doctor: () => Promise<readonly HealthCheck[]>;
   readonly config: () => Promise<KlyroConfig>;
   readonly settings: Pick<SettingsService, "recent">;
   readonly clock: Clock;
@@ -55,7 +57,7 @@ interface Kept<T> {
 /** Builds what the Now, Shipped and Settings views show. */
 export class WebViews {
   private readonly boards = new Map<string, Kept<TrackBoard>>();
-  private health: Kept<readonly HealthItem[]> | undefined;
+  private health: Kept<readonly HealthCheck[]> | undefined;
 
   constructor(private readonly deps: WebViewDeps) {}
 
@@ -64,7 +66,7 @@ export class WebViews {
     const [boards, sessions, health, decisions] = await Promise.all([
       Promise.all(entries.map((entry) => this.board(entry, options.refresh === true))),
       this.sessionRows(),
-      this.healthChecks(options.refresh === true),
+      this.checks(options.refresh === true).then((checks) => checks.map(({ name, status, detail }): HealthItem => ({ name, status, detail }))),
       this.deps.store.list({ status: "open" }),
     ]);
     const managers = await Promise.all(
@@ -108,7 +110,11 @@ export class WebViews {
         needsYou.push({ kind: "session", text: `${s.name} waits for you to trust its folder`, command: s.attach, actions: sessionActions(s, ["open-terminal"]) });
       }
     }
-    for (const h of allHealth) {
+    // A setup check is fixed on the Health page; a manager's check names its own command.
+    for (const h of health) {
+      if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}`, link: "/health" });
+    }
+    for (const h of managers) {
       if (h.status !== "ok") needsYou.push({ kind: "health", text: `${h.name}: ${h.detail}`, ...(h.actions !== undefined ? { actions: h.actions } : {}) });
     }
 
@@ -231,7 +237,8 @@ export class WebViews {
     return items;
   }
 
-  private async healthChecks(refresh: boolean): Promise<readonly HealthItem[]> {
+  /** The setup checks, kept for HEALTH_TTL_MS unless `refresh`; the Now and Health views share them. */
+  async checks(refresh: boolean): Promise<readonly HealthCheck[]> {
     const now = this.deps.clock.now();
     if (!refresh && this.health !== undefined && now - this.health.at < HEALTH_TTL_MS) return this.health.value;
     try {

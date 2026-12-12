@@ -78,6 +78,8 @@ describe("buildSessionSettings", () => {
       network: { allowedDomains: [...DEFAULT_ALLOWED_DOMAINS, "*.example.com"], strictAllowlist: true },
     });
     expect(DEFAULT_ALLOWED_DOMAINS).toEqual(expect.arrayContaining(["github.com", "api.github.com", "*.githubusercontent.com", "registry.npmjs.org", "pypi.org", "proxy.golang.org", "crates.io"]));
+    // Never this machine: a worker must not reach Klyro's own local page and its unsigned routes.
+    expect(DEFAULT_ALLOWED_DOMAINS.filter((d) => /localhost|^127\.|^\[?::1|^\*$/.test(d))).toEqual([]);
     // Only the package managers' own caches, never a whole cache folder.
     const writes = (settings.sandbox as { filesystem: { allowWrite: string[] } }).filesystem.allowWrite;
     for (const cache of ["~/.cache/pip", "~/.zuke", "~/.cargo/registry"]) expect(writes).toContain(cache);

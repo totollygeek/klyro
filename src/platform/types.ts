@@ -43,7 +43,12 @@ export interface Platform {
    * the job that process runs in, stop: the web page's update re-installs the
    * jobs, which restarts the server it was started from.
    */
-  detach(argv: readonly string[]): Promise<void>;
+  detach(argv: readonly string[], options?: DetachOptions): Promise<void>;
+}
+
+export interface DetachOptions {
+  /** Appends the run's output here, so a run that fails before it records itself still leaves a reason. */
+  readonly log?: string;
 }
 
 export class UnsupportedPlatformError extends Error {

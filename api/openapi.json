@@ -693,7 +693,7 @@
     "/passkey/options": {
       "post": {
         "operationId": "postPasskeyOptions",
-        "summary": "Options to register a passkey on this page; over Tailscale it needs a code from `klyro remote enroll`",
+        "summary": "Options to register a passkey on this page; over Tailscale it needs a one-time code from the local Settings page",
         "description": "Served over Tailscale; an answer that needs a signature is signed with a passkey registered on the Tailscale page.",
         "x-klyro-remote": "allowed",
         "requestBody": {
@@ -1473,6 +1473,405 @@
           }
         }
       }
+    },
+    "/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "Every setup check with its status, detail and fixes",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "parameters": [
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "description": "1 runs the checks again now",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/run": {
+      "post": {
+        "operationId": "postHealthAction",
+        "summary": "Run one maintenance action: the same code as its klyro command; uninstall is signed once a passkey is registered",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HealthActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthActionResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health/jobs": {
+      "get": {
+        "operationId": "getHealthJobs",
+        "summary": "The last `klyro install` or `uninstall` the page started, and its output",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobsRunResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/improve": {
+      "get": {
+        "operationId": "getImprove",
+        "summary": "The friction log, the triage's runs and cost, and the newest scorecard",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImproveView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/config": {
+      "get": {
+        "operationId": "getConfig",
+        "summary": "Every config key with its type, value and default, and where the config and state live",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postConfig",
+        "summary": "Set one config key; signed once a passkey is registered, and a key that weakens a safety check needs one registered first",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfigSetRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfigSetResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/remote": {
+      "get": {
+        "operationId": "getRemote",
+        "summary": "Remote access, its addresses, the remote passkeys and the local passkey",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemoteView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/sign": {
+      "post": {
+        "operationId": "postAdminChallenge",
+        "summary": "Passkey options to sign one admin action, config key or track switch on this page",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminChallengeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebAuthnOptions"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/action": {
+      "post": {
+        "operationId": "postAdminAction",
+        "summary": "Set up or turn off remote access, or remove a remote passkey; signed once a passkey is registered",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminActionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/passkey/replace": {
+      "post": {
+        "operationId": "postPasskeyReplace",
+        "summary": "Options to register a new passkey in place of the current one, which signs this first",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignedRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PasskeyReplaceResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/admin/remote/enroll": {
+      "post": {
+        "operationId": "postRemoteEnroll",
+        "summary": "A one-time code that lets one device register a passkey on the Tailscale page; signed with the passkey",
+        "description": "Refused over Tailscale.",
+        "x-klyro-remote": "local-only",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignedRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1529,6 +1928,274 @@
         },
         "required": [
           "state"
+        ],
+        "additionalProperties": false
+      },
+      "AdminAction": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "remote-setup"
+              },
+              "httpsPort": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "remote-off"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "remote-key-remove"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 6,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "id",
+              "key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "passkey-replace"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "remote-enroll"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "uninstall"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "AdminActionRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "const": "remote-setup"
+                  },
+                  "httpsPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "const": "remote-off"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "const": "remote-key-remove"
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 6,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "id",
+                  "key"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "assertion": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "AdminChallengeRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "admin"
+                  },
+                  "action": {
+                    "$ref": "#/components/schemas/AdminAction"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "action"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "config"
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 100
+                  },
+                  "value": {
+                    "type": "string",
+                    "maxLength": 4000
+                  }
+                },
+                "required": [
+                  "kind",
+                  "key",
+                  "value"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "const": "switch"
+                  },
+                  "track": {
+                    "type": "string",
+                    "maxLength": 300
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 40
+                  },
+                  "value": {
+                    "type": "string",
+                    "maxLength": 20
+                  }
+                },
+                "required": [
+                  "kind",
+                  "track",
+                  "name",
+                  "value"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "AdminResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "remote": {
+            "$ref": "#/components/schemas/RemoteView"
+          }
+        },
+        "required": [
+          "command",
+          "lines",
+          "remote"
         ],
         "additionalProperties": false
       },
@@ -1749,6 +2416,96 @@
         ],
         "additionalProperties": false
       },
+      "CheckFix": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "action"
+              },
+              "action": {
+                "type": "string",
+                "enum": [
+                  "install",
+                  "uninstall",
+                  "janitor-run",
+                  "janitor-dry-run",
+                  "janitor-status",
+                  "snapshot",
+                  "triage",
+                  "triage-resume",
+                  "scorecard"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "action",
+              "label",
+              "command"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "page"
+              },
+              "page": {
+                "type": "string",
+                "enum": [
+                  "/updates",
+                  "/settings"
+                ]
+              },
+              "label": {
+                "type": "string"
+              },
+              "command": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "page",
+              "label",
+              "command"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "command"
+              },
+              "command": {
+                "type": "string"
+              },
+              "why": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "kind",
+              "command",
+              "why"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
       "ClerkRequest": {
         "type": "object",
         "properties": {
@@ -1757,6 +2514,138 @@
             "type": "boolean"
           }
         },
+        "additionalProperties": false
+      },
+      "ConfigField": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "boolean",
+              "integer",
+              "number",
+              "string",
+              "enum",
+              "list",
+              "object"
+            ]
+          },
+          "nullable": {
+            "type": "boolean"
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "min": {
+            "type": "number"
+          },
+          "max": {
+            "type": "number"
+          },
+          "value": {
+            "type": "string"
+          },
+          "default": {
+            "type": "string"
+          },
+          "set": {
+            "type": "boolean"
+          },
+          "signed": {
+            "type": "boolean"
+          },
+          "readOnly": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "group",
+          "type",
+          "nullable",
+          "value",
+          "set",
+          "signed"
+        ],
+        "additionalProperties": false
+      },
+      "ConfigSetRequest": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 4000
+          },
+          "assertion": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "additionalProperties": false
+      },
+      "ConfigSetResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "config": {
+            "$ref": "#/components/schemas/ConfigView"
+          }
+        },
+        "required": [
+          "command",
+          "config"
+        ],
+        "additionalProperties": false
+      },
+      "ConfigView": {
+        "type": "object",
+        "properties": {
+          "configFile": {
+            "type": "string"
+          },
+          "stateDir": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConfigField"
+            }
+          },
+          "passkey": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configFile",
+          "stateDir",
+          "fields",
+          "passkey"
+        ],
         "additionalProperties": false
       },
       "Decision": {
@@ -2077,6 +2966,35 @@
         "properties": {},
         "additionalProperties": false
       },
+      "EnrollResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "expires": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "url": {
+            "type": "string"
+          },
+          "remote": {
+            "$ref": "#/components/schemas/RemoteView"
+          }
+        },
+        "required": [
+          "command",
+          "code",
+          "expires",
+          "url",
+          "remote"
+        ],
+        "additionalProperties": false
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -2209,6 +3127,157 @@
           }
         ]
       },
+      "FrictionRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "session": {
+            "type": "string"
+          },
+          "what": {
+            "type": "string"
+          },
+          "workaround": {
+            "type": "string"
+          },
+          "cause": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "handled": {
+            "type": "object",
+            "properties": {
+              "outcome": {
+                "type": "string"
+              },
+              "detail": {
+                "type": "string"
+              },
+              "at": {
+                "type": "string"
+              },
+              "by": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "outcome",
+              "detail",
+              "at",
+              "by"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "session",
+          "what",
+          "workaround",
+          "cause",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false
+      },
+      "HealthActionRequest": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "install",
+              "uninstall",
+              "janitor-run",
+              "janitor-dry-run",
+              "janitor-status",
+              "snapshot",
+              "triage",
+              "triage-resume",
+              "scorecard"
+            ]
+          },
+          "assertion": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "additionalProperties": false
+      },
+      "HealthActionResult": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "started": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "command",
+          "ok",
+          "lines"
+        ],
+        "additionalProperties": false
+      },
+      "HealthCheck": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "fail"
+            ]
+          },
+          "detail": {
+            "type": "string"
+          },
+          "fixes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckFix"
+            }
+          }
+        },
+        "required": [
+          "name",
+          "status",
+          "detail"
+        ],
+        "additionalProperties": false
+      },
       "HealthItem": {
         "type": "object",
         "properties": {
@@ -2238,6 +3307,133 @@
           "status",
           "detail"
         ],
+        "additionalProperties": false
+      },
+      "HealthView": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HealthCheck"
+            }
+          },
+          "passkey": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "at",
+          "checks",
+          "passkey"
+        ],
+        "additionalProperties": false
+      },
+      "ImproveView": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "friction": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FrictionRow"
+            }
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "runs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TriageRunRow"
+            }
+          },
+          "triage": {
+            "type": "object",
+            "properties": {
+              "paused": {
+                "type": "boolean"
+              },
+              "idleRuns": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "stopAfter": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "paused",
+              "idleRuns",
+              "stopAfter"
+            ],
+            "additionalProperties": false
+          },
+          "scorecard": {
+            "type": "object",
+            "properties": {
+              "file": {
+                "type": "string"
+              },
+              "text": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "file",
+              "text"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "enabled",
+          "friction",
+          "pending",
+          "runs",
+          "triage"
+        ],
+        "additionalProperties": false
+      },
+      "JobsRunResponse": {
+        "type": "object",
+        "properties": {
+          "run": {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "string",
+                "description": "ISO 8601 time"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "command",
+              "startedAt",
+              "lines"
+            ],
+            "additionalProperties": false
+          }
+        },
         "additionalProperties": false
       },
       "NeedItem": {
@@ -2400,6 +3596,34 @@
         ],
         "additionalProperties": false
       },
+      "PasskeyReplaceResult": {
+        "type": "object",
+        "properties": {
+          "options": {
+            "$ref": "#/components/schemas/WebAuthnOptions"
+          }
+        },
+        "required": [
+          "options"
+        ],
+        "additionalProperties": false
+      },
+      "PasskeyStatus": {
+        "type": "object",
+        "properties": {
+          "registered": {
+            "type": "boolean"
+          },
+          "registeredAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          }
+        },
+        "required": [
+          "registered"
+        ],
+        "additionalProperties": false
+      },
       "PromptChallengeRequest": {
         "type": "object",
         "properties": {
@@ -2464,6 +3688,87 @@
           "added",
           "removed",
           "roles"
+        ],
+        "additionalProperties": false
+      },
+      "RemoteView": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "login": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "localUrl": {
+            "type": "string"
+          },
+          "remoteUrl": {
+            "type": "string"
+          },
+          "route": {
+            "type": "object",
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "ok",
+              "detail"
+            ],
+            "additionalProperties": false
+          },
+          "httpsPort": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "origin": {
+                  "type": "string"
+                },
+                "registeredAt": {
+                  "type": "string",
+                  "description": "ISO 8601 time"
+                }
+              },
+              "required": [
+                "id",
+                "label",
+                "origin",
+                "registeredAt"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "passkey": {
+            "$ref": "#/components/schemas/PasskeyStatus"
+          }
+        },
+        "required": [
+          "enabled",
+          "login",
+          "localUrl",
+          "httpsPort",
+          "keys",
+          "passkey"
         ],
         "additionalProperties": false
       },
@@ -3232,6 +4537,19 @@
         ],
         "additionalProperties": false
       },
+      "SignedRequest": {
+        "type": "object",
+        "properties": {
+          "assertion": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {}
+          }
+        },
+        "additionalProperties": false
+      },
       "SwitchValues": {
         "type": "object",
         "properties": {
@@ -3463,6 +4781,69 @@
         },
         "required": [
           "issue"
+        ],
+        "additionalProperties": false
+      },
+      "TriageRunRow": {
+        "type": "object",
+        "properties": {
+          "startedAt": {
+            "type": "string",
+            "description": "ISO 8601 time"
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "handled": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string"
+            },
+            "additionalProperties": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            }
+          },
+          "acted": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "usage": {
+            "type": "object",
+            "properties": {
+              "requests": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "inputTokens": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "outputTokens": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "requests",
+              "inputTokens",
+              "outputTokens"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "startedAt",
+          "pending",
+          "handled",
+          "acted"
         ],
         "additionalProperties": false
       },
