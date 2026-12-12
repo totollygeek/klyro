@@ -492,8 +492,8 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     postAdminChallenge: async ({ body }) => {
       const { action } = body as z.infer<typeof adminChallengeBody>;
       if (action.kind === "admin") return deps.signer.actionOptions({ kind: "admin", action: action.action });
-      const { kind: _kind, ...rest } = action;
-      return deps.signer.actionOptions({ kind: "settings", change: { kind: action.kind, ...rest } });
+      // Signed as it came: it must equal the change the config or settings route checks the assertion against.
+      return deps.signer.actionOptions({ kind: "settings", change: action });
     },
     postAdminAction: async ({ body }) => {
       const { action, assertion } = body as z.infer<typeof adminActionBody>;
