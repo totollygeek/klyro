@@ -497,7 +497,6 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     },
     postAdminAction: async ({ body }) => {
       const { action, assertion } = body as z.infer<typeof adminActionBody>;
-      if (action.id === "passkey-replace" || action.id === "remote-enroll" || action.id === "uninstall") throw new HttpError(400, `${action.id} has its own route`);
       const command = adminCommand(action);
       // Turning remote access on opens a way in; turning it off or removing a key only closes one.
       await (action.id === "remote-setup" ? signedAdmin : signed)({ kind: "admin", action }, assertion, command);

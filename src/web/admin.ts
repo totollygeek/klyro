@@ -84,7 +84,7 @@ export class AdminService {
     if (action === "install" || action === "uninstall") {
       const dir = join(this.deps.stateDir, JOBS_DIR);
       const log = join(dir, JOBS_LOG);
-      const busy = (started: string): ActionResult => ({ command, ok: false, lines: [`\`${started}\` started less than 2 minutes ago; wait for it, or read ${log}.`] });
+      const busy = (started: string): ActionResult => ({ command, ok: false, lines: [`\`${started}\` started less than ${JOBS_BUSY_MS / 60_000} minutes ago; wait for it, or read ${log}.`] });
       // The check and the record are one step under a lock, so two clicks cannot both start a run.
       let failed: ActionResult | undefined;
       try {

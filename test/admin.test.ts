@@ -335,7 +335,8 @@ describe("All settings", () => {
     const unsigned = await s.api("/api/health/run", { action: "uninstall" });
     expect(unsigned.status).toBe(403);
     expect(unsigned.body.error).toContain("needs your passkey");
-    expect((await s.api("/api/admin/action", { action: { id: "uninstall" } })).status).toBe(400);
+    // Each has its own route, so this one's schema does not list it.
+    for (const id of ["uninstall", "passkey-replace", "remote-enroll"]) expect((await s.api("/api/admin/action", { action: { id } })).status, id).toBe(400);
     const signed = await s.sign(key, { kind: "admin", action: { id: "uninstall" } });
     expect((await s.api("/api/health/run", { action: "uninstall", assertion: signed })).body).toMatchObject({ ok: true, started: true });
   });

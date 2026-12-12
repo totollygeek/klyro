@@ -104,7 +104,7 @@ export type SignedAction =
   | { readonly kind: "settings"; readonly change: Readonly<Record<string, unknown>> }
   | { readonly kind: "update" }
   | { readonly kind: "away"; readonly on: boolean }
-  /** An admin action on the localhost page, such as removing the passkey or turning remote access off (src/web/shared-admin.ts). */
+  /** An admin action on the localhost page, such as replacing the passkey or turning remote access off (src/web/shared-admin.ts). */
   | { readonly kind: "admin"; readonly action: Readonly<Record<string, unknown>> };
 
 /** One JSON text per action, whatever order its keys came in. */

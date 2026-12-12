@@ -114,14 +114,18 @@ export const remoteViewSchema = z
   })
   .meta({ id: "RemoteView" });
 
-/** An admin action to sign on the local page. */
+/** The actions `POST /admin/action` runs. */
+const remoteActions = [
+  z.strictObject({ id: z.literal("remote-setup"), httpsPort: z.number().int().min(1).max(65535).optional() }),
+  z.strictObject({ id: z.literal("remote-off") }),
+  z.strictObject({ id: z.literal("remote-key-remove"), key: z.string().min(6).max(200) }),
+] as const;
+/** An admin action to sign on the local page: those, and the ones with a route of their own. */
 export const adminActionSchema = z
   .discriminatedUnion("id", [
+    ...remoteActions,
     z.strictObject({ id: z.literal("passkey-replace") }),
-    z.strictObject({ id: z.literal("remote-setup"), httpsPort: z.number().int().min(1).max(65535).optional() }),
-    z.strictObject({ id: z.literal("remote-off") }),
     z.strictObject({ id: z.literal("remote-enroll") }),
-    z.strictObject({ id: z.literal("remote-key-remove"), key: z.string().min(6).max(200) }),
     z.strictObject({ id: z.literal("uninstall") }),
   ])
   .meta({ id: "AdminAction" });
@@ -135,9 +139,9 @@ export const adminChallengeBody = z
     ]),
   })
   .meta({ id: "AdminChallengeRequest" });
-/** An admin action, with the passkey's assertion over exactly it once a passkey is registered. */
+/** A remote access action, with the passkey's assertion over exactly it once a passkey is registered. */
 export const adminActionBody = z
-  .strictObject({ action: adminActionSchema, assertion: webauthnResponse.optional() })
+  .strictObject({ action: z.discriminatedUnion("id", remoteActions), assertion: webauthnResponse.optional() })
   .meta({ id: "AdminActionRequest" });
 export const adminResultSchema = z
   .strictObject({ command: z.string(), lines: z.array(z.string()), remote: remoteViewSchema })

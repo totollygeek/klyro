@@ -1756,7 +1756,7 @@
     "/admin/action": {
       "post": {
         "operationId": "postAdminAction",
-        "summary": "Remove the passkey, set up or turn off remote access, or remove a remote passkey; signed once a passkey is registered",
+        "summary": "Set up or turn off remote access, or remove a remote passkey; signed once a passkey is registered",
         "description": "Refused over Tailscale.",
         "x-klyro-remote": "local-only",
         "requestBody": {
@@ -1938,19 +1938,6 @@
             "properties": {
               "id": {
                 "type": "string",
-                "const": "passkey-replace"
-              }
-            },
-            "required": [
-              "id"
-            ],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "id": {
-                "type": "string",
                 "const": "remote-setup"
               },
               "httpsPort": {
@@ -1982,7 +1969,26 @@
             "properties": {
               "id": {
                 "type": "string",
-                "const": "remote-enroll"
+                "const": "remote-key-remove"
+              },
+              "key": {
+                "type": "string",
+                "minLength": 6,
+                "maxLength": 200
+              }
+            },
+            "required": [
+              "id",
+              "key"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "const": "passkey-replace"
               }
             },
             "required": [
@@ -1995,17 +2001,11 @@
             "properties": {
               "id": {
                 "type": "string",
-                "const": "remote-key-remove"
-              },
-              "key": {
-                "type": "string",
-                "minLength": 6,
-                "maxLength": 200
+                "const": "remote-enroll"
               }
             },
             "required": [
-              "id",
-              "key"
+              "id"
             ],
             "additionalProperties": false
           },
@@ -2028,7 +2028,58 @@
         "type": "object",
         "properties": {
           "action": {
-            "$ref": "#/components/schemas/AdminAction"
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "const": "remote-setup"
+                  },
+                  "httpsPort": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 65535
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "const": "remote-off"
+                  }
+                },
+                "required": [
+                  "id"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "const": "remote-key-remove"
+                  },
+                  "key": {
+                    "type": "string",
+                    "minLength": 6,
+                    "maxLength": 200
+                  }
+                },
+                "required": [
+                  "id",
+                  "key"
+                ],
+                "additionalProperties": false
+              }
+            ]
           },
           "assertion": {
             "type": "object",
