@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { type ContextDeps, createRunner, eventBus } from "../context.js";
+import { type ContextDeps, eventBus } from "../context.js";
 import type { KlyroEvent } from "../events/bus.js";
 import { installJobs, uninstallJobs, type InstallDeps } from "../install.js";
 import { formatIssueRef, parseIssueRef } from "../tickets/ref.js";
@@ -28,20 +28,10 @@ export function registerPipelineCommands(program: Command, deps: ContextDeps, io
         const claimed = await claimTicket(deps, ref);
         return print(options.json ? JSON.stringify({ claimed: formatIssueRef(ref), track: claimed.track, session: claimed.session }, null, 2) : claimed.text);
       }
-      if (!options.json) {
-        const result = await runnerOnce(deps, { peek: options.peek === true });
-        for (const line of result.lines) print(line);
-        if (result.failed) io.fail();
-        return;
-      }
-      const runner = await createRunner(deps);
-      if (options.peek) {
-        const peek = await runner.peek();
-        return print(JSON.stringify({ ...peek, candidates: peek.candidates.map((c) => ({ track: formatIssueRef(c.track), ticket: formatIssueRef(c.ticket.ref) })) }, null, 2));
-      }
-      const outcome = await runner.run();
-      const claimed = outcome.kind === "ran" ? { claimed: outcome.claimed.map(formatIssueRef) } : {};
-      print(JSON.stringify({ ...outcome, ...claimed }, null, 2));
+      const result = await runnerOnce(deps, { peek: options.peek === true });
+      if (options.json) print(JSON.stringify(result.json, null, 2));
+      else for (const line of result.lines) print(line);
+      if (result.failed) io.fail();
     });
 
   program

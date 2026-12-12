@@ -1,6 +1,6 @@
 import { useState } from "react";
 import type { DecisionsResponse, DecisionViewJson } from "../../../src/web/shared";
-import { useActions } from "../actions";
+import { useActions } from "../action-dialog";
 import { api } from "../api";
 import { createPasskey, signWithPasskey } from "../passkey";
 import { usePoll } from "../usePoll";

@@ -2,6 +2,7 @@ import { type ContextDeps, createClerk, createJanitor, createRunner, createTrack
 import { formatJanitorReport, type JanitorReport } from "../janitor/janitor.js";
 import { formatIssueRef, type IssueRef, sameIssue } from "../tickets/ref.js";
 import type { ClerkReport } from "./clerk.js";
+import type { RunnerOutcome } from "./runner.js";
 import { Refusal } from "../refusal.js";
 import { safeText } from "../text.js";
 
@@ -10,31 +11,40 @@ import { safeText } from "../text.js";
 
 /**
  * One runner run, or with `peek` what it would claim, as the lines
- * `klyro runner` prints; the web page's "Run runner now" shows the same.
+ * `klyro runner` prints, and as the value its `--json` prints; the web page's
+ * "Run runner now" shows the lines. `failed` says a ticket was not claimed.
  */
-export async function runnerOnce(deps: ContextDeps, options: { peek: boolean }): Promise<{ lines: string[]; failed: boolean }> {
+export async function runnerOnce(deps: ContextDeps, options: { peek: boolean }): Promise<{ lines: string[]; json: object; failed: boolean }> {
   const runner = await createRunner(deps);
-  const lines: string[] = [];
   if (options.peek) {
     const peek = await runner.peek();
+    const lines: string[] = [];
     for (const c of peek.candidates) lines.push(`CLAIMABLE ${formatIssueRef(c.ticket.ref)} ${formatIssueRef(c.track)}`);
     if (peek.candidates.length === 0) lines.push("NOTHING READY");
     for (const note of peek.notes) lines.push(`  ${safeText(note)}`);
-    return { lines, failed: false };
+    const candidates = peek.candidates.map((c) => ({ track: formatIssueRef(c.track), ticket: formatIssueRef(c.ticket.ref) }));
+    return { lines, json: { ...peek, candidates }, failed: false };
   }
   const outcome = await runner.run();
+  const lines = outcomeLines(outcome);
+  if (outcome.kind !== "ran") return { lines, json: outcome, failed: false };
+  return { lines, json: { ...outcome, claimed: outcome.claimed.map(formatIssueRef) }, failed: outcome.failed.length > 0 };
+}
+
+function outcomeLines(outcome: RunnerOutcome): string[] {
   switch (outcome.kind) {
     case "busy":
-      return { lines: ["Another runner is running; nothing to do."], failed: false };
+      return ["Another runner is running; nothing to do."];
     case "full":
-      return { lines: [`${outcome.working} workers running, the limit (${outcome.limit}); nothing claimed.`], failed: false };
+      return [`${outcome.working} workers running, the limit (${outcome.limit}); nothing claimed.`];
     case "nothing":
-      return { lines: ["NOTHING READY", ...outcome.notes.map((note) => `  ${safeText(note)}`)], failed: false };
+      return ["NOTHING READY", ...outcome.notes.map((note) => `  ${safeText(note)}`)];
     case "ran":
-      for (const ref of outcome.claimed) lines.push(`claimed ${formatIssueRef(ref)}`);
-      for (const line of outcome.failed) lines.push(`not claimed ${safeText(line)}`);
-      for (const note of outcome.notes) lines.push(`  ${safeText(note)}`);
-      return { lines, failed: outcome.failed.length > 0 };
+      return [
+        ...outcome.claimed.map((ref) => `claimed ${formatIssueRef(ref)}`),
+        ...outcome.failed.map((line) => `not claimed ${safeText(line)}`),
+        ...outcome.notes.map((note) => `  ${safeText(note)}`),
+      ];
   }
 }
 

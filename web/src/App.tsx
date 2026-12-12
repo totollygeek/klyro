@@ -1,6 +1,6 @@
 import { type MouseEvent, useEffect, useState } from "react";
 import type { AwayView } from "../../src/web/shared-actions";
-import { ActionHost, useActions } from "./actions";
+import { ActionHost, useActions } from "./action-dialog";
 import { api } from "./api";
 import { usePoll } from "./usePoll";
 import { Decisions } from "./views/Decisions";

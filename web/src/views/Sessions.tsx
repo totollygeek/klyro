@@ -1,7 +1,8 @@
 import type { SessionRow } from "../../../src/web/shared";
 import { activityText } from "../../../src/web/shared";
 import { terminalLink } from "../../../src/web/shared-actions";
-import { specs, useActions } from "../actions";
+import { useActions } from "../action-dialog";
+import { specs } from "../action-specs";
 import { ago } from "../api";
 
 /** What the State column says: what the session does, when known, else what tmux says. */

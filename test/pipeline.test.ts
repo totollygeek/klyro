@@ -1,6 +1,6 @@
 import { appendFile, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { buildProgram } from "../src/cli.js";
 import { EventBus, type KlyroEvent } from "../src/events/bus.js";
 import { createGitHubClient } from "../src/github/client.js";
@@ -1138,6 +1138,39 @@ describe("install", () => {
     expect(removed).toEqual(["runner", "clerk", "inbox", "daily"]);
     expect(output).toContain("installed runner: every 15 minutes (launchd)");
     expect(output).toContain("installed inbox: kept running (launchd)");
+  });
+});
+
+describe("runner CLI", () => {
+  it("fails the same way with and without --json when a ticket was not claimed", async () => {
+    const run = vi.spyOn(PipelineRunner.prototype, "run").mockResolvedValue({ kind: "ran", claimed: [parseIssueRef("o/r#2")], failed: ["o/r#3: no worker"], notes: [] });
+    try {
+      const paths = await tempPaths();
+      const klyro = async (...args: string[]) => {
+        let output = "";
+        let failed = 0;
+        const deps = {
+          env: { GITHUB_TOKEN: "t" },
+          paths,
+          run: async () => ({ code: 127, stdout: "", stderr: "" }),
+          out: (t: string) => {
+            output += t;
+          },
+          fail: () => {
+            failed += 1;
+          },
+          interactive: async () => 0,
+        };
+        await buildProgram(deps).parseAsync(["node", "klyro", ...args]);
+        return { output, failed };
+      };
+      expect(await klyro("runner")).toEqual({ output: "claimed o/r#2\nnot claimed o/r#3: no worker\n", failed: 1 });
+      const json = await klyro("runner", "--json");
+      expect(JSON.parse(json.output)).toEqual({ kind: "ran", claimed: ["o/r#2"], failed: ["o/r#3: no worker"], notes: [] });
+      expect(json.failed).toBe(1);
+    } finally {
+      run.mockRestore();
+    }
   });
 });
 
