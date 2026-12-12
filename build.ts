@@ -266,10 +266,11 @@ class KlyroBuild extends Build {
    * base's checkout, with the PR fetched as data (`push: "trusted"`). A PR
    * cannot change the reviewer that approves it or mint a token to approve
    * itself, and a change to the reviewers here takes effect once it is merged.
-   * The push job approves only when the PR's author and everyone who pushed
-   * its branch have write access, and never reviews a fork's PR. A command
-   * cancels a review still running on the PR, so one runs at a time. Egress is blocked to the hosts the launcher
-   * and npm need, plus each reviewer's provider host, which the generator adds.
+   * The push job approves only when the PR's author and everyone who pushed its
+   * branch have write access, and never reviews a fork's PR. A command cancels
+   * a review still running on the PR, so one runs at a time. Egress is blocked
+   * to the hosts the launcher and npm need, plus each reviewer's provider host,
+   * which the generator adds.
    */
   aiReview = aiReviewWorkflow({
     reviewers: [this.securityReview, this.generalReview],
