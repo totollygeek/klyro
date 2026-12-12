@@ -143,7 +143,8 @@ export function feedWatch(deps: ContextDeps): Array<{ readonly what: FeedChange;
     { what: "sessions", paths: [klyroFiles.sessions(stateDir)] },
     { what: "config", paths: [configFile, promptsDir(configDir), klyroFiles.passkey(stateDir), klyroFiles.remoteKeys(stateDir), klyroFiles.remoteServe(stateDir)] },
     { what: "away", paths: [awayFile(stateDir)] },
-    { what: "updates", paths: [join(update, UPDATE_FILES.status), join(update, UPDATE_FILES.requested), join(update, UPDATE_FILES.log), join(deps.root ?? CLONE_ROOT, ".git", "FETCH_HEAD")] },
+    // Not update.log: a run adds to it all the time, and the Updates page reads it on its own timer while one runs.
+    { what: "updates", paths: [join(update, UPDATE_FILES.status), join(update, UPDATE_FILES.requested), join(deps.root ?? CLONE_ROOT, ".git", "FETCH_HEAD")] },
     { what: "improve", paths: [frictionFile(stateDir), triageRunsFile(stateDir), triageResumedFile(stateDir), reportsDir(stateDir)] },
   ];
 }

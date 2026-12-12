@@ -5,7 +5,7 @@ import { AwayMode } from "../src/away.js";
 import { type ContextDeps, feedWatch } from "../src/context.js";
 import { writeAdditions } from "../src/roles.js";
 import { recordTriageStart, resumeTriage } from "../src/triage-cost.js";
-import { recordRequested, updateDir } from "../src/updates.js";
+import { recordRequested, UPDATE_FILES, updateDir } from "../src/updates.js";
 import { FakeClock, tempDir } from "./helpers.js";
 
 /** Every file under `dir`, as full paths. */
@@ -37,5 +37,7 @@ describe("feedWatch", () => {
       [join(updateDir(stateDir), "requested.json").slice(stateDir.length)]: "updates",
       "/prompts/worker.md": "config",
     });
+    // A running update adds to its log all the time; watching it would reload Now and Updates at every look.
+    expect(groupOf(join(updateDir(stateDir), UPDATE_FILES.log))).toBeUndefined();
   });
 });
