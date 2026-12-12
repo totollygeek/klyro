@@ -152,7 +152,7 @@ export const enrollResultSchema = z
 /** A request whose only content is the passkey's assertion over it. */
 export const signedBody = z.strictObject({ assertion: webauthnResponse.optional() }).meta({ id: "SignedRequest" });
 export const passkeyReplaceResult = z
-  .strictObject({ command: z.string(), options: webauthnOptionsSchema })
+  .strictObject({ options: webauthnOptionsSchema })
   .meta({ id: "PasskeyReplaceResult" });
 
 type Matches<S, T> = [Mutable<S>] extends [Mutable<T>] ? ([Mutable<T>] extends [Mutable<S>] ? true : false) : false;

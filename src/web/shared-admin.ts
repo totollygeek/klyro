@@ -68,7 +68,7 @@ export interface ActionResult {
   readonly command: string;
   readonly ok: boolean;
   readonly lines: readonly string[];
-  /** Set when the action runs on in the background (install, uninstall); its output goes to `log`. */
+  /** Set when the action runs on in the background (install, uninstall); `GET /health/jobs` (`JobsRun`) has its output. */
   readonly started?: boolean;
 }
 
@@ -221,12 +221,13 @@ export type AdminAction =
   | { readonly id: "remote-key-remove"; readonly key: string }
   | { readonly id: "uninstall" };
 
-/** The klyro command an admin action runs, as the owner would type it. */
-export function adminCommand(action: AdminAction): string {
+/**
+ * The klyro command an admin action runs, as the owner would type it. No
+ * command replaces the passkey: the terminal only removes it (`klyro passkey
+ * remove`).
+ */
+export function adminCommand(action: Exclude<AdminAction, { readonly id: "passkey-replace" }>): string {
   switch (action.id) {
-    case "passkey-replace":
-      // No command does this: the terminal only removes the passkey (`klyro passkey remove`).
-      return "no klyro command: the passkey is replaced only on this page";
     case "remote-setup":
       return action.httpsPort !== undefined ? `klyro remote setup --https-port ${action.httpsPort}` : "klyro remote setup";
     case "remote-off":

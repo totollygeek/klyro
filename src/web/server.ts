@@ -511,7 +511,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
       const { assertion } = body as z.infer<typeof signedBody>;
       if (!(await deps.signer.registered())) throw new Refusal("no passkey is registered; register one under Passkey in Settings");
       await signed({ kind: "admin", action: { id: "passkey-replace" } }, assertion, "replacing the passkey");
-      return { command: adminCommand({ id: "passkey-replace" }), options: await deps.signer.replaceOptions() };
+      return { options: await deps.signer.replaceOptions() };
     },
     // A code lets a device sign as the owner, so it is always signed: a session that reaches this page cannot make one.
     postRemoteEnroll: async ({ body }) => {

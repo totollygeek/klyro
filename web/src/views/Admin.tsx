@@ -256,7 +256,7 @@ function PasskeySection({ remote, reload }: { remote: RemoteView | undefined; re
     if (!confirm("Replace your passkey? You sign once with the current one, then register the new one. Answers signed with the old one stop counting as signed.")) return;
     try {
       const assertion = await signChange({ kind: "admin", action: { id: "passkey-replace" } });
-      const answer = await api<{ command: string; options: unknown }>("/api/admin/passkey/replace", { assertion });
+      const answer = await api<{ options: unknown }>("/api/admin/passkey/replace", { assertion });
       await api("/api/passkey/register", { response: await createPasskey(answer.options) });
       setResult({ text: "Replaced the passkey.", error: false });
     } catch (e) {

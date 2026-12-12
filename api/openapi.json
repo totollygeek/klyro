@@ -3599,15 +3599,11 @@
       "PasskeyReplaceResult": {
         "type": "object",
         "properties": {
-          "command": {
-            "type": "string"
-          },
           "options": {
             "$ref": "#/components/schemas/WebAuthnOptions"
           }
         },
         "required": [
-          "command",
           "options"
         ],
         "additionalProperties": false

@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import type { Clock } from "../clock.js";
 import { isNotFound, writeFileAtomic } from "../fsutil.js";
+import type { AdminAction } from "../web/shared-admin.js";
 import type { AnswerSignature, Decision } from "./model.js";
 import { MAX_REMOTE_KEYS, type RemoteKeyStore } from "./remote-keys.js";
 
@@ -105,7 +106,7 @@ export type SignedAction =
   | { readonly kind: "update" }
   | { readonly kind: "away"; readonly on: boolean }
   /** An admin action on the localhost page, such as replacing the passkey or turning remote access off (src/web/shared-admin.ts). */
-  | { readonly kind: "admin"; readonly action: Readonly<Record<string, unknown>> };
+  | { readonly kind: "admin"; readonly action: AdminAction };
 
 /** One JSON text per action, whatever order its keys came in. */
 export function canonicalAction(action: SignedAction): string {
