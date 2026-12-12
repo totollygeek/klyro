@@ -346,7 +346,7 @@ describe("All settings", () => {
     // Before a passkey exists a signed key is refused: nothing on this machine changes it with nothing asked.
     const early = await s.api("/api/admin/config", { key: "sessions.network.allow", value: '["a.example"]' });
     expect(early.status).toBe(409);
-    expect(JSON.stringify(early.body)).toContain("register one on the Decisions page first");
+    expect(JSON.stringify(early.body)).toContain("register one under Passkey in Settings first");
     expect((await s.api("/api/admin/action", { action: { id: "remote-setup", httpsPort: 8443 } })).status).toBe(409);
     expect(s.serveCalls).toEqual([]);
     // A key that weakens nothing needs no passkey.

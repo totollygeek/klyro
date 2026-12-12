@@ -460,7 +460,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
   };
   // A key or action that weakens a safety check needs a passkey to exist first: until then a local process could change it with nothing asked.
   const signedAdmin: SignedCheck = async (action, assertion, what) => {
-    if (!(await deps.signer.registered())) throw new Refusal(`${what} needs your passkey; register one on the Decisions page first`);
+    if (!(await deps.signer.registered())) throw new Refusal(`${what} needs your passkey; register one under Passkey in Settings first`);
     await signed(action, assertion, what);
   };
   return {
@@ -509,7 +509,7 @@ function adminHandlers(deps: Handling, signed: SignedCheck): Handlers {
     // Sign with the current passkey, then register the new one with the options this returns.
     postPasskeyReplace: async ({ body }) => {
       const { assertion } = body as z.infer<typeof signedBody>;
-      if (!(await deps.signer.registered())) throw new Refusal("no passkey is registered; register one on the Decisions page");
+      if (!(await deps.signer.registered())) throw new Refusal("no passkey is registered; register one under Passkey in Settings");
       await signed({ kind: "admin", action: { id: "passkey-replace" } }, assertion, "replacing the passkey");
       return { command: adminCommand({ id: "passkey-replace" }), options: await deps.signer.replaceOptions() };
     },

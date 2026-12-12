@@ -69,7 +69,7 @@ function AllSettings({ passkey }: { passkey: boolean }) {
     const command = configCommand(field.key, value);
     // The server refuses a signed key until a passkey exists, so nothing on this machine changes it unasked.
     if (field.signed && !(view?.passkey ?? passkey)) {
-      setResult({ text: `Not changed: ${field.key} needs your passkey; register one on the Decisions page first, or run ${command} in a terminal.`, error: true });
+      setResult({ text: `Not changed: ${field.key} needs your passkey; register one under Passkey in Settings first, or run ${command} in a terminal.`, error: true });
       return;
     }
     try {
@@ -380,7 +380,7 @@ function RemoteSection({ remote, setRemote }: { remote: RemoteView | undefined; 
               <button
                 type="button"
                 disabled={!passkey}
-                title={passkey ? undefined : "Register your passkey on the Decisions page first"}
+                title={passkey ? undefined : "Register your passkey under Passkey in Settings first"}
                 onClick={() => void act(setup, remote.enabled ? undefined : "Turn remote access on? Devices signed in to your Tailscale login can then read Klyro and answer decisions.")}
               >
                 {remote.enabled ? "Set up again" : "Set up"}
