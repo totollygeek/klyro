@@ -30,8 +30,10 @@ export function Health() {
     const answer = await api<{ run?: JobsRun }>("/api/health/jobs").catch(() => ({ run: undefined }));
     setJobs(answer.run);
   };
-  // The last install's output is read with the checks.
-  useEffect(() => void loadJobs(), [polled.data]);
+  // The last install's output is read after each answer about the checks, a failed one included.
+  useEffect(() => {
+    if (polled.data !== undefined || polled.error !== undefined) void loadJobs();
+  }, [polled.data, polled.error]);
   // While a background install runs, its output is read again every few seconds.
   const following = result?.started === true;
   useEffect(() => {

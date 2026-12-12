@@ -471,6 +471,8 @@ describe("Health", () => {
     routes["POST /api/health/run"] = { command: "klyro triage", ok: true, lines: ["triage: started klyro-triage for 2 entries"] };
     render(<App />);
     expect(await screen.findByText("runner not scheduled")).toBeTruthy();
+    // Read once, with the first answer about the checks.
+    expect(calls.filter((c) => c.path === "/api/health/jobs")).toHaveLength(1);
     // What only the owner can do is a command to copy, with why.
     expect(screen.getByText("gh auth login")).toBeTruthy();
     expect(screen.getByText(/only you can do that/)).toBeTruthy();

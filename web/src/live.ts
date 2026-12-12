@@ -18,7 +18,7 @@ const TOPICS: ReadonlySet<string> = new Set<Topic>(["decision", "session", "merg
  */
 type Listener = (local: boolean, topics: ReadonlySet<Topic>) => void;
 
-/** "live" while the stream is open, "connecting" before the first answer, "reconnecting" after it dropped. */
+/** "live" while the stream is open, "connecting" before the first answer, "reconnecting" after an attempt failed or it dropped. */
 export type LiveState = "connecting" | "live" | "reconnecting";
 
 const listeners = new Set<Listener>();
