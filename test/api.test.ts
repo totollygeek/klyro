@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -9,8 +9,8 @@ import { EventBus } from "../src/events/bus.js";
 import { parseIssueRef } from "../src/tickets/ref.js";
 import { TrackRegistry } from "../src/tracks/registry.js";
 import { API_PREFIX, API_ROUTES, apiPath, assertHandlers, buildOpenApi, matchRoute, openApiText } from "../src/web/api.js";
-import { FEED_HEARTBEAT_MS, FEED_POLL_MS, LiveFeed, MAX_LISTENERS } from "../src/web/feed.js";
-import { feedEventSchema } from "../src/web/schemas.js";
+import { FEED_HEARTBEAT_MS, FEED_POLL_MS, LiveFeed, type LiveFeedDeps, MAX_LISTENERS } from "../src/web/feed.js";
+import { type FeedEvent, feedEventSchema } from "../src/web/schemas.js";
 import { sampleDecision } from "./decision-fixtures.js";
 import { FakeClock, tempDir } from "./helpers.js";
 
@@ -85,7 +85,7 @@ function fakeStream(headers: Record<string, string> = {}) {
   return { req, res, written, events, status: () => status, close: () => (req as unknown as EventEmitter).emit("close") };
 }
 
-async function feedWorld() {
+async function feedWorld(options: Pick<LiveFeedDeps, "watch" | "stamp"> = {}) {
   const dir = await tempDir();
   const clock = new FakeClock();
   const store = new DecisionStore({ dir: join(dir, "decisions"), clock });
@@ -100,6 +100,7 @@ async function feedWorld() {
     registry,
     events,
     clock,
+    ...options,
     every: () => {
       timers++;
       return () => void stopped++;
@@ -130,11 +131,14 @@ describe("the live event stream", () => {
     await w.store.answer("old", { chosen: "disk", note: "", by: "cli" });
     await w.feed.poll();
     await w.feed.poll();
-    expect(s.events().map((e) => [e.id, e.event, e.data.type === "decision" ? `${e.data.change} ${e.data.id}` : e.data.type === "session" ? e.data.change : e.data.pr])).toEqual([
+    const shown = (d: FeedEvent) => (d.type === "decision" ? `${d.change} ${d.id}` : d.type === "session" ? d.change : d.type === "merged" ? d.pr : d.what);
+    expect(s.events().map((e) => [e.id, e.event, shown(e.data)])).toEqual([
       [1, "decision", "posted deploy"],
       [2, "session", "worker-waiting"],
       [3, "merged", "o/r#10"],
-      [4, "decision", "answered old"],
+      // The claim has no event of its own: it changes the track's board.
+      [4, "changed", "tracks"],
+      [5, "decision", "answered old"],
     ]);
 
     s.close();
@@ -190,6 +194,61 @@ describe("the live event stream", () => {
     expect(extra.status()).toBe(503);
     for (const s of streams) s.close();
     await Promise.all(serving);
+  });
+
+  it("sends one changed event per group when a watched file changes, and learns the files on its first look", async () => {
+    const stamps = new Map<string, string>([["/c/config.json", "1"], ["/s/sessions.json", "1"]]);
+    const w = await feedWorld({
+      watch: [
+        { what: "config", paths: ["/c/config.json", "/c/prompts"] },
+        { what: "sessions", paths: ["/s/sessions.json"] },
+        { what: "improve", paths: ["/s/friction.log"] },
+      ],
+      stamp: async (path) => stamps.get(path) ?? "",
+    });
+    const s = fakeStream();
+    const serving = w.feed.serve(s.req, s.res);
+    await w.feed.poll();
+    await w.feed.poll();
+    expect(s.events()).toEqual([]);
+    stamps.set("/c/config.json", "2");
+    stamps.set("/c/prompts", "1");
+    stamps.set("/s/friction.log", "1");
+    await w.feed.poll();
+    await w.feed.poll();
+    stamps.delete("/s/sessions.json");
+    await w.feed.poll();
+    expect(s.events().map((e) => e.data.type === "changed" && e.data.what)).toEqual(["config", "improve", "sessions"]);
+    s.close();
+    await serving;
+    // A new first look after everyone left learns the files again: nothing from the gap is sent.
+    stamps.set("/c/config.json", "3");
+    const again = fakeStream();
+    const serving2 = w.feed.serve(again.req, again.res);
+    await w.feed.poll();
+    expect(again.events()).toEqual([]);
+    again.close();
+    await serving2;
+  });
+
+  it("stamps real files by default: a write, a new file and a removal each count", async () => {
+    const dir = await tempDir();
+    const file = join(dir, "config.json");
+    await writeFile(file, "{}");
+    const w = await feedWorld({ watch: [{ what: "config", paths: [file, join(dir, "prompts")] }] });
+    const s = fakeStream();
+    const serving = w.feed.serve(s.req, s.res);
+    await w.feed.poll();
+    await writeFile(file, '{"timeZone":"UTC"}');
+    await w.feed.poll();
+    await mkdir(join(dir, "prompts"));
+    await w.feed.poll();
+    await rm(file);
+    await w.feed.poll();
+    await w.feed.poll();
+    expect(s.events().map((e) => e.data.type === "changed" && e.data.what)).toEqual(["config", "config", "config"]);
+    s.close();
+    await serving;
   });
 
   it("starts telling a track's events only after its first read, also for a track added later", async () => {

@@ -18,7 +18,8 @@ const CONFIRM: Partial<Record<HealthAction, string>> = {
 const MAINTENANCE: readonly HealthAction[] = ["install", "janitor-dry-run", "janitor-run", "janitor-status", "snapshot", "triage", "triage-resume", "scorecard", "uninstall"];
 
 export function Health() {
-  const polled = usePoll(() => api<HealthView>("/api/health"), 60_000);
+  // No event says a check changed, so the page reads them every minute while it shows; the server runs them at most every five minutes.
+  const polled = usePoll(() => api<HealthView>("/api/health"), 60_000, { on: [], always: true });
   const [view, setView] = useState<HealthView>();
   const [result, setResult] = useState<ActionResult>();
   const [busy, setBusy] = useState<HealthAction | "refresh">();
@@ -29,7 +30,10 @@ export function Health() {
     const answer = await api<{ run?: JobsRun }>("/api/health/jobs").catch(() => ({ run: undefined }));
     setJobs(answer.run);
   };
-  useEffect(() => void loadJobs(), []);
+  // The last install's output is read after each answer about the checks, a failed one included.
+  useEffect(() => {
+    if (polled.data !== undefined || polled.error !== undefined) void loadJobs();
+  }, [polled.data, polled.error]);
   // While a background install runs, its output is read again every few seconds.
   const following = result?.started === true;
   useEffect(() => {
@@ -38,7 +42,8 @@ export function Health() {
     return () => clearInterval(timer);
   }, [following]);
 
-  const refresh = async () => {
+  // Runs the checks now, past the server's five-minute cache: the page reads them on its own, but not sooner.
+  const recheck = async () => {
     setBusy("refresh");
     try {
       setView(await api<HealthView>("/api/health?refresh=1"));
@@ -74,7 +79,7 @@ export function Health() {
         <h1>Health</h1>
         <div className="head-tools">
           {view !== undefined && <span className="muted">Checked {ago(view.at)}</span>}
-          <button type="button" className="secondary" disabled={busy !== undefined} onClick={() => void refresh()}>
+          <button type="button" className="secondary" disabled={busy !== undefined} onClick={() => void recheck()}>
             {busy === "refresh" ? "Checking…" : "Re-run checks"}
           </button>
         </div>

@@ -1,10 +1,10 @@
-import { readdir, writeFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import type { Clock } from "./clock.js";
 import type { DecisionStore } from "./decisions/store.js";
 import type { EventBus, KlyroEvent } from "./events/bus.js";
 import type { FrictionEntry, FrictionLog } from "./friction.js";
-import { ensurePrivateDir } from "./fsutil.js";
+import { ensurePrivateDir, writeFileAtomic } from "./fsutil.js";
 import { localDate } from "./snapshot.js";
 import type { TrackRegistry } from "./tracks/registry.js";
 import { describeRun, type TriageRun } from "./triage-cost.js";
@@ -118,11 +118,16 @@ export function stageTimes(events: readonly KlyroEvent[], from: number, to: numb
   return { merged, ...(b !== undefined ? { building: b } : {}), ...(r !== undefined ? { review: r } : {}), ...(o !== undefined ? { owner: o } : {}) };
 }
 
+/** `<state>/reports`: the weekly scorecards. */
+export function reportsDir(stateDir: string): string {
+  return join(stateDir, "reports");
+}
+
 /** Writes reports/scorecard-<date>.md for the last `days` days against the `days` before. */
 export async function writeScorecard(deps: ScorecardDeps, options: { days?: number; ifDue?: boolean } = {}): Promise<{ file?: string; skipped?: string; text?: string }> {
   const days = options.days ?? 7;
   const now = deps.clock.now();
-  const dir = join(deps.stateDir, "reports");
+  const dir = reportsDir(deps.stateDir);
   if (options.ifDue === true) {
     const recent = (await readdir(dir).catch(() => [] as string[])).some((name) => {
       const date = /^scorecard-(\d{4}-\d{2}-\d{2})\.md$/.exec(name)?.[1];
@@ -205,6 +210,7 @@ export async function writeScorecard(deps: ScorecardDeps, options: { days?: numb
   const text = lines.join("\n");
   await ensurePrivateDir(dir);
   const file = join(dir, `scorecard-${date}.md`);
-  await writeFile(file, text, { mode: 0o600 });
+  // A rename, so the feed's one stat of reports/ sees a rewrite of the same day's card too.
+  await writeFileAtomic(file, text, 0o600);
   return { file, text };
 }

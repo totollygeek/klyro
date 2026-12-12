@@ -33,6 +33,11 @@ export interface AwayState {
   readonly since?: string;
 }
 
+/** `<state>/away`: present while away mode is on. */
+export function awayFile(stateDir: string): string {
+  return join(stateDir, "away");
+}
+
 /**
  * Away mode: the owner set it with `klyro away on`, or it is
  * inside their away hours and they have typed nothing for half an hour.
@@ -45,7 +50,7 @@ export class AwayMode {
   ) {}
 
   private get flagFile(): string {
-    return join(this.deps.stateDir, "away");
+    return awayFile(this.deps.stateDir);
   }
 
   private get promptFile(): string {

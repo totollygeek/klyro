@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import type { AdminAction, ConfigField, ConfigView, RemoteView } from "../../../src/web/shared-admin";
 import { adminCommand, configCommand } from "../../../src/web/shared-admin";
 import { ago, api } from "../api";
 import { createPasskey, signWithPasskey } from "../passkey";
+import { usePoll } from "../usePoll";
 import { useDraft } from "./Settings";
 
 interface Result {
@@ -21,18 +22,15 @@ export async function signChange(request: SignRequest): Promise<unknown> {
   return signWithPasskey(await api("/api/admin/sign", { action: request }));
 }
 
-/** Loads the remote access view, which also says whether a passkey is registered. */
+/** Loads the remote access view, which also says whether a passkey is registered; again when the passkeys or remote access change. */
 export function useRemote(): [RemoteView | undefined, (view: RemoteView) => void, () => Promise<void>] {
+  // A failed read leaves the last view: the sections say so when they have nothing to show.
+  const polled = usePoll(() => api<RemoteView>("/api/admin/remote"), 60_000, { on: ["config"] });
   const [view, setView] = useState<RemoteView>();
-  const load = useCallback(async () => {
-    try {
-      setView(await api<RemoteView>("/api/admin/remote"));
-    } catch {
-      // The sections say so when they have nothing to show.
-    }
-  }, []);
-  useEffect(() => void load(), [load]);
-  return [view, setView, load];
+  useEffect(() => {
+    if (polled.data !== undefined) setView(polled.data);
+  }, [polled.data]);
+  return [view, setView, polled.reload];
 }
 
 /**
@@ -52,18 +50,13 @@ export function AdminSections({ remote, setRemote, reload }: { remote: RemoteVie
 }
 
 function AllSettings({ passkey }: { passkey: boolean }) {
+  const polled = usePoll(() => api<ConfigView>("/api/admin/config"), 60_000, { key: String(passkey), on: ["config"] });
   const [view, setView] = useState<ConfigView>();
-  const [error, setError] = useState<string>();
+  const error = polled.error;
   const [result, setResult] = useState<Result>();
-  const load = useCallback(async () => {
-    try {
-      setView(await api<ConfigView>("/api/admin/config"));
-      setError(undefined);
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }, []);
-  useEffect(() => void load(), [load, passkey]);
+  useEffect(() => {
+    if (polled.data !== undefined) setView(polled.data);
+  }, [polled.data]);
 
   const save = async (field: ConfigField, value: string) => {
     const command = configCommand(field.key, value);

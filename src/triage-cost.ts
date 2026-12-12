@@ -7,8 +7,15 @@ import type { Env } from "./paths.js";
 
 /** The triage session's name, as tmux and `klyro friction handle` know it. */
 export const TRIAGE_SESSION = "klyro-triage";
-const RUNS_FILE = "triage-runs.jsonl";
-const RESUMED_FILE = "triage.resumed";
+/** `<state>/triage-runs.jsonl`: one line per triage run. */
+export function triageRunsFile(stateDir: string): string {
+  return join(stateDir, "triage-runs.jsonl");
+}
+
+/** `<state>/triage.resumed`: when the owner last resumed triage. */
+export function triageResumedFile(stateDir: string): string {
+  return join(stateDir, "triage.resumed");
+}
 /** Outcomes that count as acting on a finding: a fix, a PR or an issue. Duplicates and declines do not. */
 const ACTED: ReadonlySet<Outcome> = new Set(["fixed", "pr", "issue"]);
 
@@ -33,7 +40,7 @@ export interface TriageRun {
 
 export async function recordTriageStart(stateDir: string, at: number, pending: number): Promise<void> {
   await ensurePrivateDir(stateDir);
-  await appendFile(join(stateDir, RUNS_FILE), `${JSON.stringify({ at, pending })}\n`, { mode: 0o600 });
+  await appendFile(triageRunsFile(stateDir), `${JSON.stringify({ at, pending })}\n`, { mode: 0o600 });
 }
 
 /** Where Claude Code keeps its transcripts. */
@@ -117,14 +124,14 @@ export function triagePause(runs: readonly TriageRun[], stopAfter: number, resum
 }
 
 export async function readResumedAt(stateDir: string): Promise<number> {
-  const text = await readFile(join(stateDir, RESUMED_FILE), "utf8").catch(() => "");
+  const text = await readFile(triageResumedFile(stateDir), "utf8").catch(() => "");
   const at = Number(text.trim());
   return Number.isFinite(at) && text.trim() !== "" ? at : Number.NEGATIVE_INFINITY;
 }
 
 export async function resumeTriage(stateDir: string, at: number): Promise<void> {
   await ensurePrivateDir(stateDir);
-  await writeFile(join(stateDir, RESUMED_FILE), `${at}\n`, { mode: 0o600 });
+  await writeFile(triageResumedFile(stateDir), `${at}\n`, { mode: 0o600 });
 }
 
 /** One line per run, for the scorecard: what it handled against what it spent. */
@@ -142,7 +149,7 @@ function thousands(n: number): string {
 }
 
 async function readStarts(stateDir: string): Promise<Array<{ at: number; pending: number }>> {
-  const text = await readFile(join(stateDir, RUNS_FILE), "utf8").catch(() => "");
+  const text = await readFile(triageRunsFile(stateDir), "utf8").catch(() => "");
   const starts: Array<{ at: number; pending: number }> = [];
   for (const line of text.split("\n")) {
     if (line.trim() === "") continue;

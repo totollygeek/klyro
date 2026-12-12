@@ -37,17 +37,9 @@ function shownCards(status: string, cards: readonly TicketCard[]): readonly Tick
 }
 
 export function Now() {
-  const polled = usePoll(() => api<NowView>("/api/now"), 30_000);
-  const [refreshError, setRefreshError] = useState<string>();
-  const refresh = async () => {
-    try {
-      await api<NowView>("/api/now?refresh=1");
-      setRefreshError(undefined);
-    } catch (e) {
-      setRefreshError((e as Error).message);
-    }
-    await polled.reload();
-  };
+  // GitHub's labels and the setup checks send no event, so the board is also read every 30 seconds while the tab shows;
+  // the server reads a track from GitHub at most once a minute and runs the checks at most every five.
+  const polled = usePoll(() => api<NowView>("/api/now"), 30_000, { always: true });
   const data = polled.data;
   const waiting = data?.needsYou.length ?? 0;
   // The tab's title counts what needs the owner, so it shows from another tab.
@@ -61,13 +53,9 @@ export function Now() {
         <div className="head-tools">
           {data !== undefined && <span className="muted">Updated {ago(data.at)}</span>}
           <Jobs />
-          <button type="button" className="secondary" disabled={polled.loading} onClick={() => void refresh()}>
-            Refresh
-          </button>
         </div>
       </div>
       {polled.error !== undefined && <p className="status error">Could not load: {polled.error}</p>}
-      {refreshError !== undefined && <p className="status error">Could not refresh: {refreshError}</p>}
       {data === undefined && polled.error === undefined && <p className="muted">Loading…</p>}
       {data !== undefined && (
         <>

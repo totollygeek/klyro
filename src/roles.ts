@@ -80,8 +80,13 @@ export async function checkRole(pluginDir: string, role: string): Promise<void> 
   if (!names.includes(role)) throw new RoleError(`"${role}" is not a role; roles are ${names.join(", ")}`);
 }
 
+/** `<config>/prompts`: each role's additions. */
+export function promptsDir(configDir: string): string {
+  return join(configDir, "prompts");
+}
+
 export function additionsFile(configDir: string, role: string): string {
-  return join(configDir, "prompts", `${role}.md`);
+  return join(promptsDir(configDir), `${role}.md`);
 }
 
 /** The owner's additions for one role; "" when there are none. */
@@ -329,7 +334,7 @@ export async function writeAdditions(configDir: string, role: string, additions:
     await rm(file, { force: true });
     return;
   }
-  await ensurePrivateDir(join(configDir, "prompts"));
+  await ensurePrivateDir(promptsDir(configDir));
   await writeFileAtomic(file, `${additions}\n`);
 }
 

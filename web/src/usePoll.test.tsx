@@ -9,7 +9,7 @@ let loads = 0;
 let open = false;
 
 function Probe({ always = false }: { always?: boolean }) {
-  usePoll(async () => ++loads, 1_000, "", always);
+  usePoll(async () => ++loads, 1_000, { always });
   return <input aria-label="note" type="text" />;
 }
 

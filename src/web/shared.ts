@@ -321,6 +321,10 @@ export interface SessionsResponse {
   readonly error?: string;
 }
 
+/** What the live stream's `changed` event names: data a view shows that has no event of its own (SPEC "Live updates"). */
+export const FEED_CHANGES = ["tracks", "switches", "sessions", "config", "away", "updates", "improve"] as const;
+export type FeedChange = (typeof FEED_CHANGES)[number];
+
 /** What a changelog entry says a PR did. */
 export const CHANGE_TYPES = ["feature", "fix", "change"] as const;
 export type ChangeType = (typeof CHANGE_TYPES)[number];

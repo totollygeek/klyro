@@ -15,7 +15,7 @@ export function Decisions() {
   const [status, setStatus] = useState<Status>();
   const [busy, setBusy] = useState(false);
   const [code, setCode] = useState("");
-  const polled = usePoll(() => api<DecisionsResponse>(`/api/decisions${all ? "?all=1" : ""}`), 15_000, String(all));
+  const polled = usePoll(() => api<DecisionsResponse>(`/api/decisions${all ? "?all=1" : ""}`), 15_000, { key: String(all), on: ["decision"] });
 
   const registerPasskey = async () => {
     try {

@@ -8,6 +8,7 @@ import type { EnrollmentStore, RemoteKeyStore } from "../decisions/remote-keys.j
 import type { FrictionEntry } from "../friction.js";
 import { ensurePrivateDir, writeFileAtomic } from "../fsutil.js";
 import { type RemoteAdminDeps, remoteOff, remoteSetup, remoteState } from "../remote/admin.js";
+import { reportsDir } from "../scorecard.js";
 import type { TriageRun } from "../triage-cost.js";
 import {
   type ActionResult,
@@ -177,7 +178,7 @@ export class AdminService {
   }
 
   private async newestScorecard(): Promise<{ file: string; text: string } | undefined> {
-    const dir = join(this.deps.stateDir, "reports");
+    const dir = reportsDir(this.deps.stateDir);
     const names = (await readdir(dir).catch(() => [] as string[])).filter((n) => /^scorecard-\d{4}-\d{2}-\d{2}\.md$/.test(n)).sort();
     const newest = names.at(-1);
     if (newest === undefined) return undefined;

@@ -4,6 +4,7 @@ import {
   CHANGE_TYPES,
   type DecisionsResponse,
   type DecisionViewJson,
+  FEED_CHANGES,
 
   type NowView,
   type RolesView,
@@ -343,6 +344,15 @@ export const feedEventSchema = z
       at: iso,
     }),
     z.strictObject({ type: z.literal("merged"), track: z.string(), ticket: z.string().optional(), pr: z.string().optional(), detail: z.string(), at: iso }),
+    z.strictObject({
+      type: z.literal("changed"),
+      /**
+       * What a view shows changed on disk, with no event of its own: `tracks` (a track's other events, clerk.json),
+       * `switches` (tracks.json: the tracks and their switches), `sessions` (sessions.json), `config` (config, prompts, passkeys, remote access), `away`, `updates`, `improve` (friction, triage, scorecard).
+       */
+      what: z.enum(FEED_CHANGES),
+      at: iso,
+    }),
   ])
   .meta({ id: "FeedEvent" });
 export type FeedEvent = z.infer<typeof feedEventSchema>;
