@@ -135,6 +135,7 @@ SPEC.md "Threat model" and "Session sandbox" are the reference. In short:
 - One change per PR, with its changelog entry. The PR body says what changed and why, what was reviewed, the findings declined or deferred with their reason, and what was not verified on a real machine (real Claude Code, Docker, Tailscale, a phone).
 - A change of scope, behaviour or a security boundary updates SPEC.md in the same PR.
 - Keep `./zuke` green before pushing; CI runs the same check.
+- Every push to a PR starts an AI review that approves the PR or requests changes, so batch the fixes for a review's findings into one push. Comment `@totollybot review` only when there is nothing to push: after answering findings without a code change, or when the review failed to run. After a push it would cancel the review already running and pay for a second one.
 
 ## Token cost
 
