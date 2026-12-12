@@ -193,14 +193,13 @@ class KlyroBuild extends Build {
 
   /**
    * The settings both reviewers share, so they cannot drift apart.
-   * On a comment-started run (`@totollybot review`), which runs the default
-   * branch's build with the App's key, a clean review approves the pull
-   * request as totollybot and open findings request changes; that approval is
-   * the one the `main` ruleset requires. The run on a push executes the pull
-   * request's own build, so it never holds the key and never decides. Klyro's
-   * clerk counts the approval too: on a track with `auto_merge` on a green PR
-   * merges on the AI review alone; with it off (the default) the clerk asks
-   * the owner first.
+   * On a pull request, the run a push starts and the one a `@totollybot
+   * review` comment starts both run the base's build with the App's key and
+   * read the pull request as data. A clean review approves it as totollybot
+   * and open findings request changes; that approval is the one the `main`
+   * ruleset requires. Klyro's clerk counts the approval too: on a track with
+   * `auto_merge` on a green PR merges on the AI review alone; with it off (the
+   * default) the clerk asks the owner first.
    */
   #reviewer(r: Reviewer): Reviewer {
     const configured = (
@@ -216,7 +215,7 @@ class KlyroBuild extends Build {
         .commentToken(this.reviewToken)
         // The Claude Code CLI is not handed the App's credentials.
         .withholdEnv(this.botAppId, this.botAppKey)
-        // A comment-started run sets ZUKE_REVIEW_PR and reviews that PR instead.
+        // A run in CI sets ZUKE_REVIEW_PR and reviews that PR instead.
         .diff((d) => d.base(EnvTasks.get("ZUKE_REVIEW_BASE") ?? `origin/${reviewBaseBranch()}`))
         .maxDiffTokens(60_000)
         // Read from the diff base, so a PR cannot rewrite the rules it is judged by.
@@ -227,7 +226,7 @@ class KlyroBuild extends Build {
         // review and `@totollybot accept <id> <reason>` accepts a finding.
         .discussion((d) => d.threads().commands("@totollybot"))
     );
-    // Only a comment-started run (ZUKE_REVIEW_PR set) runs main's build with the App's key.
+    // Only a run in CI (ZUKE_REVIEW_PR set) has the App's key; a local one never decides.
     return EnvTasks.get("ZUKE_REVIEW_PR") === undefined ? configured : configured.approve((a) => a.requestChanges(true));
   }
 
@@ -259,25 +258,25 @@ class KlyroBuild extends Build {
 
   /**
    * Writes .github/workflows/ai-review.yml from the reviewers above: a job on
-   * every pull request, and one that a `@totollybot` command comment from
-   * someone with push access starts.
+   * every push to a pull request, and one that a `@totollybot` command comment
+   * from someone with push access starts.
    *
-   * The App's credentials go to the command job only. It reviews from main's
-   * checkout with the PR fetched as data, so a PR's own code never runs with
-   * the key and cannot mint a token to approve itself. The pull-request job
-   * therefore posts as github-actions[bot] and cannot resolve threads; a
-   * `@totollybot review` comment posts as the App and resolves them.
-   *
-   * The pull-request job does hold the model keys and runs the PR's own
-   * build: accepted while only the owner and Klyro's sessions push branches.
-   * A fork's PR gets no secrets. Egress is blocked to the hosts the launcher
+   * Both hold the App's credentials and the model keys, so neither runs the
+   * pull request's code: the push job runs on `pull_request_target`, from the
+   * base's checkout, with the PR fetched as data (`push: "trusted"`). A PR
+   * cannot change the reviewer that approves it or mint a token to approve
+   * itself, and a change to the reviewers here takes effect once it is merged.
+   * The push job approves only when the PR's author and everyone who pushed
+   * its branch have write access, and never reviews a fork's PR. A command
+   * cancels a review still running on the PR, so one runs at a time. Egress is blocked to the hosts the launcher
    * and npm need, plus each reviewer's provider host, which the generator adds.
    */
   aiReview = aiReviewWorkflow({
     reviewers: [this.securityReview, this.generalReview],
     baseBranch: "main",
     fetchBase: false,
-    // The App's key goes only to the comment-started job, which runs the default branch's build.
+    // Runs the base's build, never the PR's, so it may hold the App's key and approve.
+    push: "trusted",
     command: (c) => c.secrets(this.botAppId, this.botAppKey),
     egress: "block",
     allowedEndpoints: [
