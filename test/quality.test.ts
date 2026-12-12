@@ -488,6 +488,9 @@ describe("the PR body section", () => {
     expect(inline("x".repeat(20), 10)).toBe(`${"x".repeat(9)}…`);
     // Removing one marker must not join the halves of another, and file paths are cleaned too.
     expect(inline("<!<!---->-- x", 50)).not.toContain("<!--");
+    // `--!>` ends a comment as `-->` does, also when removing a marker forms one.
+    expect(inline("a --!> b --> c", 50)).toBe("a b c");
+    expect(inline("a --<!--!> b", 50)).toBe("a b");
     const pathy = findings([{ ...REVIEW_FINDING, file: "src/<!-- /klyro:review -->a.ts" }]);
     expect(renderBlock({ kind: "review", file: pathy, settlement: settle({ kind: "review", file: pathy, requiredScanners: [], history: [] }), head: HEAD })).not.toContain("<!--");
   });

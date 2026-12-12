@@ -318,10 +318,10 @@ function dispositionText(f: Finding): string {
 export function inline(text: string, max: number): string {
   // Control and bidi characters could hide or reorder what a reader sees.
   let flat = text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g, " ");
-  // Until none is left: removing one may join the halves of another.
+  // Until none is left: removing one may join the halves of another. A browser ends a comment at `--!>` too.
   for (let last = ""; last !== flat; ) {
     last = flat;
-    flat = flat.replace(/<!--|-->/g, "");
+    flat = flat.replace(/<!--|--!?>/g, "");
   }
   flat = flat
     .replace(/@(?=[A-Za-z0-9])/g, "@​")
